@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Loader2 } from "lucide-react";
 import { formatInvokeErr } from "../features/chat/formatInvokeErr";
 import { acquireMatrixMedia } from "../features/chat/media";
+import { plainVideoStreamUrl } from "../features/chat/videoStreamUrl";
 import { useTheme } from "../theme/ThemeContext";
 import { inlineMediaAspectBoxStyle } from "../utils/inlineMediaLayout";
 
@@ -23,27 +24,27 @@ interface MessageMatrixVideoProps {
 
 export default function MessageMatrixVideo({ request, ...props }: MessageMatrixVideoProps) {
   const requestKey = JSON.stringify(request) ?? "";
-  return <MatrixVideoPlayer key={requestKey} requestKey={requestKey} {...props} />;
+  const streamUrl = IS_MACOS ? null : plainVideoStreamUrl(request, MATRIX_MEDIA_URL_PREFIX, props.mimeType);
+  return <MatrixVideoPlayer key={requestKey} requestKey={requestKey} streamUrl={streamUrl} {...props} />;
 }
 
 function MatrixVideoPlayer({
   requestKey,
+  streamUrl,
   metaWidth,
   metaHeight,
-  mimeType,
-}: Omit<MessageMatrixVideoProps, "request"> & { requestKey: string }) {
+}: Omit<MessageMatrixVideoProps, "request"> & { requestKey: string; streamUrl: string | null }) {
   const { palette, typography, spacing } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [visible, setVisible] = useState(!IS_MACOS);
+  const [visible, setVisible] = useState(streamUrl !== null);
   const [localSrc, setLocalSrc] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [useCompat, setUseCompat] = useState(false);
   const [ready, setReady] = useState(false);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
 
-  // Timeline rows also mount outside the scroll viewport. Start macOS video
-  // downloads as their rows come into view.
+  // Start full-file downloads when their timeline rows come into view.
   useEffect(() => {
     if (visible) return;
     const container = containerRef.current;
@@ -62,7 +63,7 @@ function MatrixVideoPlayer({
   }, [visible]);
 
   useEffect(() => {
-    if (!IS_MACOS || !visible || errorDetail) return;
+    if (streamUrl || !visible || errorDetail) return;
 
     let request: unknown;
     try {
@@ -72,11 +73,12 @@ function MatrixVideoPlayer({
       return;
     }
 
-    // AVFoundation reads many small byte ranges, including from the end of
-    // the file. Serve those reads from one cached download.
-    const media = acquireMatrixMedia(request);
+    // WebKitGTK's compatibility path downloads, decrypts and converts in Rust.
+    // Other webviews can play the leased attachment file directly.
+    const media = HAS_COMPAT_ROUTE ? null : acquireMatrixMedia(request);
+    const path = media ? media.path : invoke<string>("get_compatible_video_path", { request });
     let cancelled = false;
-    media.path
+    path
       .then((path) => {
         if (!cancelled) setLocalSrc(convertFileSrc(path));
       })
@@ -85,16 +87,11 @@ function MatrixVideoPlayer({
       });
     return () => {
       cancelled = true;
-      media.dispose();
+      media?.dispose();
     };
-  }, [requestKey, visible, errorDetail]);
+  }, [requestKey, streamUrl, visible, errorDetail]);
 
-  const ext =
-    mimeType === "video/webm" ? "webm" : mimeType === "video/quicktime" ? "mov" : "mp4";
-  const compatSuffix = useCompat ? "&compat=1" : "";
-  const src = IS_MACOS
-    ? localSrc
-    : requestKey && `${MATRIX_MEDIA_URL_PREFIX}/download.${ext}?request=${encodeURIComponent(requestKey)}${compatSuffix}`;
+  const src = streamUrl ? (useCompat ? `${streamUrl}&compat=1` : streamUrl) : localSrc;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -168,8 +165,8 @@ function MatrixVideoPlayer({
           onLoadedData={() => setReady(true)}
           onCanPlay={() => setReady(true)}
           onError={({ currentTarget: video }) => {
-            console.warn("[matrix video] playback failed", video.error?.code, video.error?.message);
-            if (HAS_COMPAT_ROUTE && !useCompat) {
+            console.warn("[matrix video] playback failed", video.error?.code);
+            if (streamUrl && HAS_COMPAT_ROUTE && !useCompat) {
               setReady(false);
               setUseCompat(true);
             } else {

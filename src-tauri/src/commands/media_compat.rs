@@ -36,9 +36,6 @@ pub(super) async fn serve_compat_media(
     range_header: Option<&str>,
 ) -> tauri::http::Response<Vec<u8>> {
     let key = compat_cache_key(params);
-    let lock = compat_lock(&key);
-    let _held = lock.lock().await;
-
     let output = match ensure_compat_file(state, client, params, &key).await {
         Ok(path) => path,
         Err(e) => {
@@ -47,6 +44,18 @@ pub(super) async fn serve_compat_media(
         }
     };
     serve_file_range(&output, range_header)
+}
+
+/// Encrypted video descriptors arrive over IPC, so only an opaque local file
+/// path is exposed to WebKitGTK during playback.
+#[tauri::command]
+pub(crate) async fn get_compatible_video_path(
+    state: tauri::State<'_, Arc<AppState>>,
+    request: MediaRequestParameters,
+) -> Result<PathBuf, String> {
+    let client = super::get_client(&state).await?;
+    let key = crate::attachments::request_key(&request)?;
+    ensure_compat_file(&state, &client, &request, &key).await
 }
 
 fn compat_cache_key(params: &MediaRequestParameters) -> String {
@@ -75,6 +84,8 @@ async fn ensure_compat_file(
     params: &MediaRequestParameters,
     key: &str,
 ) -> Result<PathBuf, String> {
+    let lock = compat_lock(key);
+    let _held = lock.lock().await;
     let dir = super::temp_dir();
     for ext in ["webm", "mp4"] {
         let cached = dir.join(format!("pax_video_compat_{key}.{ext}"));

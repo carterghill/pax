@@ -144,6 +144,34 @@ fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     })
 }
 
+fn plain_video_request(query: Option<&str>) -> Result<MediaRequestParameters, &'static str> {
+    const INVALID: &str = "Expected a plain Matrix media URI";
+    let value = query_param(query, "mxc").ok_or(INVALID)?;
+    let (server, media_id) = value
+        .strip_prefix("mxc://")
+        .and_then(|s| s.split_once('/'))
+        .ok_or(INVALID)?;
+    // Ruma stores the slash offset (including the scheme) in one byte.
+    if server.len() > 249 || media_id.is_empty() {
+        return Err(INVALID);
+    }
+    let mxc = matrix_sdk::ruma::OwnedMxcUri::from(value);
+    mxc.validate().map_err(|_| INVALID)?;
+    Ok(MediaRequestParameters {
+        source: MediaSource::Plain(mxc),
+        format: MediaFormat::File,
+    })
+}
+
+fn request_diagnostics(request: &tauri::http::Request<Vec<u8>>) -> String {
+    // Older players put encrypted attachment descriptors in the query.
+    format!(
+        "method={} range_requested={}",
+        request.method(),
+        request.headers().contains_key(RANGE),
+    )
+}
+
 pub(super) fn parse_media_byte_range(range_header: &str) -> Option<MediaByteRange> {
     let range = range_header.strip_prefix("bytes=")?;
     let first_range = range.split(',').next()?.trim();
@@ -268,8 +296,6 @@ pub async fn handle_matrix_media_protocol_request(
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
     let started_at = Instant::now();
-    let inbound_method = request.method().clone();
-    let inbound_uri = request.uri().to_string();
     let inbound_range = request
         .headers()
         .get("range")
@@ -277,24 +303,14 @@ pub async fn handle_matrix_media_protocol_request(
         .map(str::to_owned);
     let parsed_range = inbound_range.as_deref().and_then(parse_media_byte_range);
     log::info!(
-        "[matrix media stream] inbound method={} uri={} range={}",
-        inbound_method,
-        inbound_uri,
-        inbound_range.as_deref().unwrap_or("<none>"),
+        "[matrix media stream] inbound {}",
+        request_diagnostics(&request)
     );
-
-    let request_json = match query_param(request.uri().query(), "request") {
-        Some(value) => value,
-        None => {
-            log::warn!("[matrix media stream] reject: missing request");
-            return media_protocol_response(400, "missing request");
-        }
-    };
-    let params: MediaRequestParameters = match serde_json::from_str(&request_json) {
+    let params = match plain_video_request(request.uri().query()) {
         Ok(params) => params,
         Err(e) => {
-            log::warn!("[matrix media stream] reject: invalid media request: {e}");
-            return media_protocol_response(400, format!("invalid media request: {e}"));
+            log::warn!("[matrix media stream] reject: {e}");
+            return media_protocol_response(400, e);
         }
     };
     let state = app.state::<Arc<AppState>>();
@@ -354,21 +370,15 @@ pub async fn handle_matrix_media_protocol_request(
             .version(Version::HTTP_11)
             .timeout(MATRIX_IMAGE_FULL_FETCH_TIMEOUT)
             .bearer_auth(&access_token);
-        if let Some(range) = parsed_range {
-            outbound = outbound.header(RANGE, media_range_header(range));
-        } else if let Some(range) = inbound_range.as_deref() {
+        let normalized_range = parsed_range.map(media_range_header);
+        if let Some(range) = normalized_range.as_deref().or(inbound_range.as_deref()) {
             outbound = outbound.header(RANGE, range);
         }
-        let outbound_range_log = parsed_range
-            .map(media_range_header)
-            .or_else(|| inbound_range.clone())
-            .unwrap_or_else(|| "<none>".to_string());
         log::info!(
-            "[matrix media stream] outbound attempt={} endpoint={} inbound_range={} outbound_range={}",
+            "[matrix media stream] outbound attempt={} endpoint={} normalized_range={}",
             attempt + 1,
             endpoint,
-            inbound_range.as_deref().unwrap_or("<none>"),
-            outbound_range_log,
+            normalized_range.as_deref().unwrap_or("<none>"),
         );
 
         let resp = match outbound.send().await {
@@ -546,4 +556,53 @@ pub async fn handle_matrix_media_protocol_request(
         started_at.elapsed().as_millis(),
     );
     media_protocol_response(last_status, last_body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_descriptor_is_absent_from_request_diagnostics_and_rejection() {
+        let params: MediaRequestParameters = serde_json::from_value(serde_json::json!({
+            "source": { "file": {
+                "url": "mxc://example.org/video", "v": "v2", "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+                "key": { "kty": "oct", "alg": "A256CTR", "key_ops": ["encrypt", "decrypt"],
+                         "ext": true, "k": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE" },
+                "hashes": { "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+            } },
+            "format": "File"
+        }))
+        .unwrap();
+        let descriptor = serde_json::to_string(&params).unwrap();
+        let encoded = urlencoding::encode(&descriptor);
+        for query in [
+            format!("request={encoded}&compat=1"),
+            format!("mxc={encoded}"),
+        ] {
+            let request = tauri::http::Request::builder()
+                .uri(format!("paxmatrixmedia://localhost/download.mp4?{query}"))
+                .header(RANGE, "bytes=0-1023")
+                .body(Vec::new())
+                .unwrap();
+            assert_eq!(
+                request_diagnostics(&request),
+                "method=GET range_requested=true"
+            );
+            assert_eq!(
+                plain_video_request(request.uri().query()).unwrap_err(),
+                "Expected a plain Matrix media URI"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_stream_and_compat_requests_resolve_the_original_media() {
+        let params =
+            plain_video_request(Some("mxc=mxc%3A%2F%2Fexample.org%2Fvideo&compat=1")).unwrap();
+        assert!(
+            matches!(params.source, MediaSource::Plain(uri) if uri.as_str() == "mxc://example.org/video")
+        );
+        assert!(matches!(params.format, MediaFormat::File));
+    }
 }

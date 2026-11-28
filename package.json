@@ -12,7 +12,7 @@
     "build:mac": "tauri build --bundles app,dmg",
     "build:linux": "bash scripts/linux/build.sh",
     "build:windows": "node scripts/build-windows.mjs",
-    "test:attachments": "node --test src/data/AttachmentLease.test.mjs",
+    "test:attachments": "node --test src/data/AttachmentLease.test.mjs src/features/chat/videoStreamUrl.test.mjs",
     "test:composer": "node --test src/features/chat/composer/clipboardImage.test.mjs",
     "test:unavailable-messages": "node --test src/features/chat/messages/unavailableMessages.test.mjs",
     "test:timeline": "node --test src/features/chat/messages/callHistory.test.mjs src/features/chat/messages/timelinePagination.test.mjs",
