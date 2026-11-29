@@ -1,3 +1,4 @@
+import { moderateMember } from "../utils/spaceModeration";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -66,8 +67,6 @@ interface SpaceSettingsDialogProps {
   spaceId: string;
   /** Shown in header while loading or if name missing */
   titleFallback: string;
-  /** Space room plus every room in the tree (for kick/ban scope); from client room list. */
-  moderationSpaceTreeRoomIds?: string[] | null;
   onClose: () => void;
   onSaved: () => void | Promise<void>;
 }
@@ -75,7 +74,6 @@ interface SpaceSettingsDialogProps {
 export default function SpaceSettingsDialog({
   spaceId,
   titleFallback,
-  moderationSpaceTreeRoomIds = null,
   onClose,
   onSaved,
 }: SpaceSettingsDialogProps) {
@@ -277,61 +275,24 @@ export default function SpaceSettingsDialog({
     [memberData.joined],
   );
 
-  const runModeration = useCallback(
-    async (scope: "space" | "room") => {
-      if (!moderationDialog) return;
-      const { kind, userId } = moderationDialog;
-
-      if (kind === "unban") {
-        setModerationBusy(true);
-        setUnbanBusyId(userId);
-        setMembersError(null);
-        try {
-          const useTree =
-            scope === "space" &&
-            moderationSpaceTreeRoomIds &&
-            moderationSpaceTreeRoomIds.length > 0;
-          if (useTree) {
-            await invoke("unban_user_from_space_tree", { spaceId, userId });
-          } else {
-            await invoke("unban_user", { roomId: spaceId, userId });
-          }
-          await loadManagementMembers();
-        } catch (e) {
-          setMembersError(String(e));
-        } finally {
-          setModerationBusy(false);
-          setUnbanBusyId(null);
-          setModerationDialog(null);
-        }
-        return;
-      }
-
-      const roomIds =
-        scope === "space" && moderationSpaceTreeRoomIds && moderationSpaceTreeRoomIds.length > 0
-          ? moderationSpaceTreeRoomIds
-          : [spaceId];
-      setModerationBusy(true);
-      try {
-        for (const rid of roomIds) {
-          try {
-            if (kind === "kick") {
-              await invoke("kick_user", { roomId: rid, userId, reason: null });
-            } else {
-              await invoke("ban_user", { roomId: rid, userId, reason: null });
-            }
-          } catch (e) {
-            console.error(`Moderation failed for room ${rid}:`, e);
-          }
-        }
-        await loadManagementMembers();
-      } finally {
-        setModerationBusy(false);
-        setModerationDialog(null);
-      }
-    },
-    [moderationDialog, moderationSpaceTreeRoomIds, spaceId, loadManagementMembers],
-  );
+  const runModeration = useCallback(async (scope: "space" | "room") => {
+    if (!moderationDialog || moderationBusy) return;
+    const { kind, userId } = moderationDialog;
+    setModerationBusy(true);
+    if (kind === "unban") setUnbanBusyId(userId);
+    let failure: string | null = null;
+    try {
+      await moderateMember(kind, userId, spaceId, scope === "space" ? spaceId : null);
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      await loadManagementMembers();
+      if (failure) setMembersError(failure);
+      setModerationBusy(false);
+      setUnbanBusyId(null);
+      setModerationDialog(null);
+    }
+  }, [moderationDialog, moderationBusy, spaceId, loadManagementMembers]);
 
   const buildPatch = useCallback(() => {
     if (!snap || !perm) return null;
@@ -1132,8 +1093,9 @@ export default function SpaceSettingsDialog({
                     </div>
                   )}
                   {membersError && (
-                    <div
+                    <div role="alert"
                       style={{
+                        whiteSpace: "pre-wrap",
                         marginTop: spacing.unit * 3,
                         padding: `${spacing.unit * 2}px ${spacing.unit * 3}px`,
                         borderRadius: 8,
@@ -1233,7 +1195,7 @@ export default function SpaceSettingsDialog({
         kind={moderationDialog.kind}
         targetDisplayName={moderationDialog.displayName}
         currentRoomName={headerTitle}
-        showSpaceScope={!!moderationSpaceTreeRoomIds?.length}
+        showSpaceScope
         spaceName={headerTitle}
         onSpaceScope={() => void runModeration("space")}
         onRoomOnly={() => void runModeration("room")}

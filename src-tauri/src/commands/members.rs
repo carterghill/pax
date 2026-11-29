@@ -12,7 +12,7 @@ use crate::types::{
 };
 use crate::AppState;
 
-use super::{fmt_error_chain, get_authed_client, get_client, resolve_room, AuthedClient};
+use super::{fmt_error_chain, get_authed_client, get_client, resolve_room};
 use matrix_sdk::ruma::api::client::profile::get_profile::v3::Request as GetProfileRequest;
 use matrix_sdk::ruma::api::client::profile::{AvatarUrl, DisplayName};
 use matrix_sdk::ruma::events::room::member::MembershipState;
@@ -772,7 +772,7 @@ pub async fn get_invite_suggestions(
     Ok(out)
 }
 
-async fn room_membership_action(
+pub(super) async fn room_membership_action(
     http_client: &reqwest::Client,
     homeserver: &str,
     access_token: &str,
@@ -952,85 +952,13 @@ pub async fn unban_user(
     .await
 }
 
-async fn get_space_tree_room_ids(
-    http_client: &reqwest::Client,
-    ac: &AuthedClient,
-    space_id: &str,
-) -> Result<Vec<String>, String> {
-    let encoded_room = urlencoding::encode(space_id);
-    let url = format!(
-        "{}/_matrix/client/v1/rooms/{}/hierarchy?limit=200",
-        ac.homeserver, encoded_room
-    );
-
-    let resp = http_client
-        .get(&url)
-        .timeout(Duration::from_secs(15))
-        .bearer_auth(&ac.access_token)
-        .send()
-        .await
-        .map_err(|e| format!("Hierarchy request failed: {}", fmt_error_chain(&e)))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Hierarchy request failed ({status}): {text}"));
-    }
-
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse hierarchy response: {e}"))?;
-
-    let mut room_ids = vec![space_id.to_string()];
-    if let Some(rooms) = body["rooms"].as_array() {
-        for room_data in rooms {
-            if let Some(room_id) = room_data["room_id"].as_str() {
-                if room_id != space_id {
-                    room_ids.push(room_id.to_string());
-                }
-            }
-        }
-    }
-
-    Ok(room_ids)
-}
-
 #[tauri::command]
 pub async fn unban_user_from_space_tree(
     state: State<'_, Arc<AppState>>,
     space_id: String,
     user_id: String,
 ) -> Result<(), String> {
-    let ac = get_authed_client(&state).await?;
-    let room_ids = get_space_tree_room_ids(&state.http_client, &ac, &space_id).await?;
-
-    let mut failures = Vec::new();
-    for room_id in room_ids {
-        if let Err(e) = room_membership_action(
-            &state.http_client,
-            &ac.homeserver,
-            &ac.access_token,
-            &room_id,
-            "unban",
-            &user_id,
-            None,
-        )
-        .await
-        {
-            failures.push(format!("{room_id}: {e}"));
-        }
-    }
-
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Unbanned in some rooms, but failed in {} room(s): {}",
-            failures.len(),
-            failures.join(" | ")
-        ))
-    }
+    super::space_tree::moderate_space_tree(state, space_id, user_id, super::space_tree::ModerationAction::Unban).await
 }
 
 #[cfg(test)]

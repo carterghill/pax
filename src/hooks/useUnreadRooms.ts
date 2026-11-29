@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { spaceDescendants } from "../utils/spaceTree.ts";
 import type { Room } from "../types/matrix";
 
 /**
@@ -226,10 +227,10 @@ export interface SpaceUnreadRollupApi {
  * with `m.space.child` pointers at members.  To light up a space icon we have
  * to walk its tree and OR/sum over children.  Nested spaces recurse.
  *
- * The walker is top-down from a space root through `roomsBySpace(spaceId)`,
+ * The walker is top-down from a space root through `childrenBySpace(spaceId)`,
  * matching how the sidebar already organises rooms — we do NOT maintain a
  * separate parent→child index here because Pax's `useRooms` already has one
- * and exposes it via `roomsBySpace`.
+ * and exposes it via `childrenBySpace`.
  *
  * Cycles: Matrix allows a room to declare multiple parent spaces, but `m.space`
  * hierarchies should be acyclic per the spec.  We still guard against cycles
@@ -248,7 +249,7 @@ export interface SpaceUnreadRollupApi {
  */
 export function useSpaceUnreadRollup(
   spaces: readonly RoomForRollup[],
-  roomsBySpace: (spaceId: string | null) => readonly RoomForRollup[],
+  childrenBySpace: (spaceId: string | null) => readonly RoomForRollup[],
   roomUnread: UnreadRoomsApi,
   /**
    * Which rooms are effectively muted.  Called per-room during rollup;
@@ -268,22 +269,12 @@ export function useSpaceUnreadRollup(
 
   const isSpaceUnread = useCallback(
     (spaceId: string): boolean => {
-      const visited = new Set<string>();
-      const walk = (sid: string): boolean => {
-        if (visited.has(sid)) return false;
-        visited.add(sid);
-        for (const child of roomsBySpace(sid)) {
-          if (child.isSpace) {
-            if (walk(child.id)) return true;
-          } else {
-            if (isUnread(child.id)) return true;
-          }
-        }
-        return false;
-      };
-      return walk(spaceId);
+      for (const child of spaceDescendants(spaceId, childrenBySpace)) {
+        if (!child.isSpace && isUnread(child.id)) return true;
+      }
+      return false;
     },
-    [roomsBySpace, isUnread],
+    [childrenBySpace, isUnread],
   );
 
   /**
@@ -314,47 +305,27 @@ export function useSpaceUnreadRollup(
 
   const spaceMentionCount = useCallback(
     (spaceId: string): number => {
-      const visited = new Set<string>();
       let total = 0;
-      const walk = (sid: string) => {
-        if (visited.has(sid)) return;
-        visited.add(sid);
-        for (const child of roomsBySpace(sid)) {
-          if (child.isSpace) {
-            walk(child.id);
-          } else {
-            total += mentionCount(child.id);
-          }
-        }
-      };
-      walk(spaceId);
+      for (const child of spaceDescendants(spaceId, childrenBySpace)) {
+        if (!child.isSpace) total += mentionCount(child.id);
+      }
       return total;
     },
-    [roomsBySpace, mentionCount],
+    [childrenBySpace, mentionCount],
   );
 
   const effectiveSpaceMentionCount = useCallback(
     (spaceId: string): number => {
-      const visited = new Set<string>();
       let total = 0;
-      const walk = (sid: string) => {
-        if (visited.has(sid)) return;
-        visited.add(sid);
-        for (const child of roomsBySpace(sid)) {
-          if (child.isSpace) {
-            walk(child.id);
-          } else {
-            total += roomBadgeCount(child);
-          }
-        }
-      };
-      walk(spaceId);
+      for (const child of spaceDescendants(spaceId, childrenBySpace)) {
+        if (!child.isSpace) total += roomBadgeCount(child);
+      }
       return total;
     },
-    [roomsBySpace, roomBadgeCount],
+    [childrenBySpace, roomBadgeCount],
   );
 
-  // "Home rooms" are rooms with no joined-space parent.  `roomsBySpace(null)`
+  // "Home rooms" are rooms with no joined-space parent.  `childrenBySpace(null)`
   // returns rooms with an empty `parentSpaceIds`; to catch rooms that have
   // parents pointing only at unjoined spaces, we also include rooms whose
   // every declared parent is outside our joined-space set.
@@ -367,12 +338,12 @@ export function useSpaceUnreadRollup(
       seen.add(r.id);
       rooms.push(r);
     };
-    for (const r of roomsBySpace(null)) add(r);
+    for (const r of childrenBySpace(null)) add(r);
     // Catch rooms orphaned from the user's joined spaces (parents point at
     // spaces the user isn't in).  These wouldn't be reachable by walking
     // `joinedSpaceIdSet`, so we surface them under Home instead.
     for (const sp of spaces) {
-      for (const r of roomsBySpace(sp.id)) {
+      for (const r of childrenBySpace(sp.id)) {
         if (r.isSpace) continue;
         const hasJoinedParent = r.parentSpaceIds.some((pid) =>
           joinedSpaceIdSet.has(pid),
@@ -381,7 +352,7 @@ export function useSpaceUnreadRollup(
       }
     }
     return rooms;
-  }, [roomsBySpace, spaces, joinedSpaceIdSet]);
+  }, [childrenBySpace, spaces, joinedSpaceIdSet]);
 
   const isHomeUnread = useCallback(() => {
     for (const room of homeRooms) if (isUnread(room.id)) return true;

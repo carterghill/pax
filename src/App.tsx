@@ -783,7 +783,7 @@ function AuthedApp({
   const {
     rooms,
     spaces,
-    roomsBySpace,
+    roomsBySpace, childrenBySpace,
     getRoom,
     fetchRooms,
     markInviteSeen,
@@ -831,7 +831,7 @@ function AuthedApp({
       <MainLayout
         userId={userId}
         onSignOut={() => setSignOutRequested(true)}
-        rooms={{ rooms, spaces, roomsBySpace, getRoom, fetchRooms, markInviteSeen, upsertOptimisticRoom }}
+        rooms={{ rooms, spaces, roomsBySpace, childrenBySpace, getRoom, fetchRooms, markInviteSeen, upsertOptimisticRoom }}
         joinedInviteRoomId={joinedInviteRoomId}
         onInviteRoomOpened={onInviteRoomOpened}
       />

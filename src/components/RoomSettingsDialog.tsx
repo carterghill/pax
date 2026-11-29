@@ -1,3 +1,4 @@
+import { moderateMember } from "../utils/spaceModeration";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Loader2, Users, Shield, Bell, Rss, Settings as SettingsIcon } from "lucide-react";
@@ -75,11 +76,9 @@ export interface RoomSettingsDialogProps {
   isRss?: boolean;
   onClose: () => void;
   onUpgraded: (roomId: string) => void;
-  /** Room ids in the active space tree (for kick/ban/unban scope). */
-  moderationSpaceTreeRoomIds?: string[] | null;
   /** Space display name for the scope dialog. */
   moderationSpaceName?: string | null;
-  /** Root space room id for `unban_user_from_space_tree` (active space when the room is in its tree). */
+  /** Active space when the selected room is in its hierarchy. */
   moderationSpaceRootId?: string | null;
 }
 
@@ -89,7 +88,6 @@ export default function RoomSettingsDialog({
   isRss = false,
   onClose,
   onUpgraded,
-  moderationSpaceTreeRoomIds = null,
   moderationSpaceName = null,
   moderationSpaceRootId = null,
 }: RoomSettingsDialogProps) {
@@ -241,71 +239,24 @@ export default function RoomSettingsDialog({
     [memberData.joined],
   );
 
-  const runModeration = useCallback(
-    async (scope: "space" | "room") => {
-      if (!moderationDialog) return;
-      const { kind, userId } = moderationDialog;
-
-      if (kind === "unban") {
-        setModerationBusy(true);
-        setUnbanBusyId(userId);
-        setMembersError(null);
-        try {
-          const useTree =
-            scope === "space" &&
-            moderationSpaceTreeRoomIds &&
-            moderationSpaceTreeRoomIds.length > 0 &&
-            moderationSpaceRootId;
-          if (useTree) {
-            await invoke("unban_user_from_space_tree", {
-              spaceId: moderationSpaceRootId,
-              userId,
-            });
-          } else {
-            await invoke("unban_user", { roomId, userId });
-          }
-          await loadManagementMembers();
-        } catch (e) {
-          setMembersError(String(e));
-        } finally {
-          setModerationBusy(false);
-          setUnbanBusyId(null);
-          setModerationDialog(null);
-        }
-        return;
-      }
-
-      const roomIds =
-        scope === "space" && moderationSpaceTreeRoomIds && moderationSpaceTreeRoomIds.length > 0
-          ? moderationSpaceTreeRoomIds
-          : [roomId];
-      setModerationBusy(true);
-      try {
-        for (const rid of roomIds) {
-          try {
-            if (kind === "kick") {
-              await invoke("kick_user", { roomId: rid, userId, reason: null });
-            } else {
-              await invoke("ban_user", { roomId: rid, userId, reason: null });
-            }
-          } catch (e) {
-            console.error(`Moderation failed for room ${rid}:`, e);
-          }
-        }
-        await loadManagementMembers();
-      } finally {
-        setModerationBusy(false);
-        setModerationDialog(null);
-      }
-    },
-    [
-      moderationDialog,
-      moderationSpaceTreeRoomIds,
-      moderationSpaceRootId,
-      roomId,
-      loadManagementMembers,
-    ],
-  );
+  const runModeration = useCallback(async (scope: "space" | "room") => {
+    if (!moderationDialog || moderationBusy) return;
+    const { kind, userId } = moderationDialog;
+    setModerationBusy(true);
+    if (kind === "unban") setUnbanBusyId(userId);
+    let failure: string | null = null;
+    try {
+      await moderateMember(kind, userId, roomId, scope === "space" ? moderationSpaceRootId : null);
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      await loadManagementMembers();
+      if (failure) setMembersError(failure);
+      setModerationBusy(false);
+      setUnbanBusyId(null);
+      setModerationDialog(null);
+    }
+  }, [moderationDialog, moderationBusy, roomId, moderationSpaceRootId, loadManagementMembers]);
 
   async function handleSaveGeneral() {
     if (!canSaveGeneral || saving) return;
@@ -973,8 +924,9 @@ export default function RoomSettingsDialog({
                       </div>
                     )}
                     {membersError && (
-                      <div
+                      <div role="alert"
                         style={{
+                          whiteSpace: "pre-wrap",
                           marginTop: spacing.unit * 3,
                           padding: `${spacing.unit * 2}px ${spacing.unit * 3}px`,
                           borderRadius: 8,
@@ -1087,7 +1039,7 @@ export default function RoomSettingsDialog({
           kind={moderationDialog.kind}
           targetDisplayName={moderationDialog.displayName}
           currentRoomName={headerTitle}
-          showSpaceScope={!!moderationSpaceTreeRoomIds?.length}
+          showSpaceScope={!!moderationSpaceRootId}
           spaceName={scopeDialogSpaceLabel}
           onSpaceScope={() => void runModeration("space")}
           onRoomOnly={() => void runModeration("room")}

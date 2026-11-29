@@ -1,11 +1,10 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Compass, Plus, Settings, Volume2 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import type { Room } from "../types/matrix";
-import { collectRoomIdsInSpaceTree } from "../utils/spaceModeration";
 import { spaceInitialAvatarBackground } from "../utils/userAvatarColor";
 import CreateSpaceDialog from "./CreateSpaceDialog";
 import CreateRoomDialog from "./CreateRoomDialog";
@@ -22,8 +21,6 @@ type RoomsChangedPayload = {
 
 interface SpaceSidebarProps {
   spaces: Room[];
-  /** Used to kick/ban across the whole space tree from space settings. */
-  roomsBySpace: (spaceId: string | null) => Room[];
   activeSpaceId: string | null;
   /** Top-level space to show as selected when the user is inside a nested sub-space. */
   spaceHighlightId: string | null;
@@ -321,7 +318,6 @@ function SpaceIconRow({
 
 export default function SpaceSidebar({
   spaces,
-  roomsBySpace,
   activeSpaceId,
   spaceHighlightId,
   onSelectSpace,
@@ -402,7 +398,7 @@ export default function SpaceSidebar({
     spaceName: string;
   } | null>(null);
   const [inviteSpace, setInviteSpace] = useState<{ id: string; name: string } | null>(null);
-  const [leaveSpace, setLeaveSpace] = useState<{ id: string; name: string } | null>(null);
+  const [leaveSpace, setLeaveSpace] = useState<{ id: string; name: string; remaining?: string[] } | null>(null);
   const [leaveSpaceOnlyAdmin, setLeaveSpaceOnlyAdmin] = useState<boolean | null>(null);
   const [leaveSpaceError, setLeaveSpaceError] = useState<string | null>(null);
   const [leaveSpaceSubmitting, setLeaveSpaceSubmitting] = useState(false);
@@ -654,12 +650,6 @@ export default function SpaceSidebar({
     };
   }, [spaceContextMenu?.spaceId]);
 
-  const moderationSpaceTreeRoomIds = useMemo(() => {
-    if (!spaceSettingsTarget) return null;
-    const ids = collectRoomIdsInSpaceTree(spaceSettingsTarget.spaceId, roomsBySpace);
-    return ids.length > 0 ? ids : null;
-  }, [spaceSettingsTarget, roomsBySpace]);
-
   const handleLeaveSpaceOnly = useCallback(async () => {
     if (!leaveSpace) return;
     setLeaveSpaceError(null);
@@ -684,21 +674,24 @@ export default function SpaceSidebar({
     setLeaveSpaceSubmitKind("all");
     setLeaveSpaceSubmitting(true);
     try {
-      const ids = collectRoomIdsInSpaceTree(leaveSpace.id, roomsBySpace);
-      const ordered = [...ids].reverse();
-      for (const roomId of ordered) {
-        await invoke("leave_room", { roomId });
+      const result = await invoke<{ left: string[]; remaining: string[]; error: string | null }>("leave_space_tree", {
+        spaceId: leaveSpace.id, remaining: leaveSpace.remaining,
+      });
+      if (result.left.length) onRoomsLeft?.(result.left);
+      if (result.error) {
+        setLeaveSpace({ ...leaveSpace, remaining: result.remaining });
+        setLeaveSpaceError(result.error);
+      } else {
+        setLeaveSpace(null);
       }
-      onRoomsLeft?.(ordered);
       await onSpacesChanged();
-      setLeaveSpace(null);
     } catch (e) {
       setLeaveSpaceError(String(e));
     } finally {
       setLeaveSpaceSubmitting(false);
       setLeaveSpaceSubmitKind(null);
     }
-  }, [leaveSpace, roomsBySpace, onRoomsLeft, onSpacesChanged]);
+  }, [leaveSpace, onRoomsLeft, onSpacesChanged]);
 
   return (
     <>
@@ -1144,7 +1137,6 @@ export default function SpaceSidebar({
         <SpaceSettingsDialog
           spaceId={spaceSettingsTarget.spaceId}
           titleFallback={spaceSettingsTarget.spaceName}
-          moderationSpaceTreeRoomIds={moderationSpaceTreeRoomIds}
           onClose={() => setSpaceSettingsTarget(null)}
           onSaved={() => onSpacesChanged()}
         />
@@ -1167,6 +1159,7 @@ export default function SpaceSidebar({
           onlyAdminWarning={leaveSpaceOnlyAdmin}
           leaving={leaveSpaceSubmitting}
           submittingKind={leaveSpaceSubmitKind}
+          remainingCount={leaveSpace.remaining?.length}
           error={leaveSpaceError}
           onLeaveSpaceOnly={handleLeaveSpaceOnly}
           onLeaveSpaceAndAllRooms={handleLeaveSpaceAndAllRooms}

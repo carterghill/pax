@@ -567,6 +567,8 @@ pub fn run() {
             commands::members::ban_user,
             commands::members::unban_user,
             commands::members::unban_user_from_space_tree,
+            commands::space_tree::moderate_space_tree,
+            commands::space_tree::leave_space_tree,
             commands::members::get_member_moderation_permissions,
             commands::voice_matrix::get_voice_participants,
             commands::voice_matrix::get_all_voice_participants,

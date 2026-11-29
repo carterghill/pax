@@ -192,7 +192,8 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<ServerState>>) {
     let header = String::from_utf8_lossy(&bytes[..header_len]);
     let mut first = header.lines().next().unwrap().split_whitespace();
     let method = first.next().unwrap();
-    let path = urlencoding::decode(first.next().unwrap().split('?').next().unwrap())
+    let request_target = first.next().unwrap();
+    let path = urlencoding::decode(request_target.split('?').next().unwrap())
         .unwrap()
         .into_owned();
     let body: Value =
@@ -212,6 +213,8 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<ServerState>>) {
                 401,
                 json!({"errcode":"M_UNKNOWN_TOKEN", "error":"Expired access token", "soft_logout":true}),
             )
+        } else if let Some(response) = state.route_overrides.get(&(method.into(), request_target.into())) {
+            response.clone()
         } else {
             respond(&mut state, method, &path, &body)
         }

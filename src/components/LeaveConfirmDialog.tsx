@@ -21,6 +21,7 @@ type LeaveConfirmDialogProps =
       kind: "space";
       /** Which space action is in flight; drives which button shows the spinner */
       submittingKind: "only" | "all" | null;
+      remainingCount?: number;
       onLeaveSpaceOnly: () => void;
       onLeaveSpaceAndAllRooms: () => void;
     });
@@ -249,9 +250,7 @@ export default function LeaveConfirmDialog(props: LeaveConfirmDialogProps) {
                     <Loader2 size={16} style={{ animation: "spin 0.8s linear infinite" }} />
                     Leaving…
                   </>
-                ) : (
-                  "Leave space and all rooms"
-                )}
+                ) : props.remainingCount ? `Retry remaining rooms (${props.remainingCount})` : "Leave space and all rooms"}
               </button>
             </div>
           ) : (

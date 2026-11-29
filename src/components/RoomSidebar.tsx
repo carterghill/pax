@@ -29,7 +29,6 @@ import VolumeContextMenu from "./VolumeContextMenu";
 import RoomContextMenu from "./RoomContextMenu";
 import RoomSettingsDialog from "./RoomSettingsDialog";
 import RssFeedsDialog from "./RssFeedsDialog";
-import { collectRoomIdsInSpaceTree } from "../utils/spaceModeration";
 import InviteDialog from "./InviteDialog";
 import LeaveConfirmDialog from "./LeaveConfirmDialog";
 import ParentSpacesDialog from "./ParentSpacesDialog";
@@ -206,7 +205,7 @@ interface RoomSidebarProps {
   onLeftRoom?: (roomId: string) => void;
   /** Active space (for moderation scope in room settings when the room is in its tree). */
   activeSpaceId: string | null;
-  roomsBySpace: (spaceId: string | null) => Room[];
+  activeSpaceRoomIds: ReadonlySet<string>;
   /** Global home list (no space): show add/join room above DMs and rooms. */
   showHomeAddRoom?: boolean;
   onRoomsChanged?: (payload?: RoomsChangedPayload) => void | Promise<void>;
@@ -671,7 +670,7 @@ export default function RoomSidebar({
   callBar,
   onLeftRoom,
   activeSpaceId,
-  roomsBySpace,
+  activeSpaceRoomIds,
   showHomeAddRoom = false,
   onRoomsChanged,
   parentSpace = null,
@@ -725,23 +724,8 @@ export default function RoomSidebar({
     if (!showHomeAddRoom) setShowAddRoomDialog(false);
   }, [showHomeAddRoom]);
 
-  const moderationSpaceTreeRoomIds = useMemo(() => {
-    if (!settingsRoom || isOneToOneChatUi(settingsRoom)) return null;
-    if (!activeSpaceId) return null;
-    const inTree =
-      settingsRoom.id === activeSpaceId ||
-      settingsRoom.parentSpaceIds.includes(activeSpaceId);
-    if (!inTree) return null;
-    return collectRoomIdsInSpaceTree(activeSpaceId, roomsBySpace);
-  }, [settingsRoom, activeSpaceId, roomsBySpace]);
-
-  const moderationSpaceRootId =
-    settingsRoom &&
-    activeSpaceId &&
-    !isOneToOneChatUi(settingsRoom) &&
-    (settingsRoom.id === activeSpaceId || settingsRoom.parentSpaceIds.includes(activeSpaceId))
-      ? activeSpaceId
-      : null;
+  const moderationSpaceRootId = settingsRoom && !isOneToOneChatUi(settingsRoom) && activeSpaceRoomIds.has(settingsRoom.id)
+    ? activeSpaceId : null;
 
   const moderationSpaceName =
     moderationSpaceRootId && activeSpaceId
@@ -1864,7 +1848,6 @@ export default function RoomSidebar({
           roomId={settingsRoom.id}
           roomName={settingsRoom.name}
           isRss={settingsRoom.isRss}
-          moderationSpaceTreeRoomIds={moderationSpaceTreeRoomIds}
           moderationSpaceName={moderationSpaceName}
           moderationSpaceRootId={moderationSpaceRootId}
           onClose={() => setSettingsRoomId(null)}

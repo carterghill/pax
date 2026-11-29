@@ -37,7 +37,7 @@ import {
   normalizeUserId,
   pendingDmRoomId,
 } from "../utils/matrix";
-import { collectRoomIdsInSpaceTree } from "../utils/spaceModeration";
+import { spaceDescendants } from "../utils/spaceTree";
 import { setAppNotificationCount } from "../utils/appBadge";
 import { sortBySpaceChildOrder } from "../utils/spaceChildOrdering";
 import { useLivekitVoiceSnapshots } from "../hooks/useLivekitVoiceSnapshots";
@@ -124,7 +124,7 @@ interface MainLayoutProps {
 export default function MainLayout({
   userId,
   onSignOut,
-  rooms: { rooms, spaces, roomsBySpace, getRoom, fetchRooms, markInviteSeen, upsertOptimisticRoom },
+  rooms: { rooms, spaces, roomsBySpace, childrenBySpace, getRoom, fetchRooms, markInviteSeen, upsertOptimisticRoom },
   joinedInviteRoomId,
   onInviteRoomOpened,
 }: MainLayoutProps) {
@@ -185,7 +185,7 @@ export default function MainLayout({
   );
 
   // Space-level rollup.  Spaces don't have unread state of their own — we walk
-  // each space's descendant tree and OR/sum its rooms.  `roomsBySpace` is the
+  // each space's descendant tree and OR/sum its rooms.  `childrenBySpace` is the
   // tree edges (direct children), `spaces` is the flat list of joined spaces.
   const {
     isSpaceUnread,
@@ -193,7 +193,7 @@ export default function MainLayout({
     roomBadgeCount,
     effectiveSpaceMentionCount,
     effectiveHomeMentionCount,
-  } = useSpaceUnreadRollup(spaces, roomsBySpace, roomUnread, isRoomEffectivelyMuted);
+  } = useSpaceUnreadRollup(spaces, childrenBySpace, roomUnread, isRoomEffectivelyMuted);
 
   const { dot, count } = useMemo(() => {
     const hasUnread =
@@ -692,13 +692,16 @@ export default function MainLayout({
   const permissionsRoomId = activeRoom?.membership === "joined" && !activeRoom.upgradePending ? activeRoom.id : undefined;
   const callPermissions = useRoomCallPermissions(permissionsRoomId, activeDmPeer, !!activeRoom?.isDirect && !activeDmPeer);
 
-  const moderationSpaceTreeRoomIds = useMemo(() => {
-    if (!activeSpaceId || !activeRoom || isOneToOneChatUi(activeRoom)) return null;
-    const inTree =
-      activeRoom.id === activeSpaceId || activeRoom.parentSpaceIds.includes(activeSpaceId);
-    if (!inTree) return null;
-    return collectRoomIdsInSpaceTree(activeSpaceId, roomsBySpace);
-  }, [activeRoom, activeSpaceId, roomsBySpace]);
+  const activeDescendants = useMemo(
+    () => activeSpaceId ? Array.from(spaceDescendants(activeSpaceId, childrenBySpace)) : [],
+    [activeSpaceId, childrenBySpace],
+  );
+  const activeSpaceRoomIds = useMemo(
+    () => new Set([...(activeSpaceId ? [activeSpaceId] : []), ...activeDescendants.map((room) => room.id)]),
+    [activeSpaceId, activeDescendants],
+  );
+  const moderationSpaceRootId = activeRoom && !isOneToOneChatUi(activeRoom) && activeSpaceRoomIds.has(activeRoom.id)
+    ? activeSpaceId : null;
 
   const moderationSpaceName = useMemo(() => {
     if (!activeSpaceId) return null;
@@ -736,24 +739,11 @@ export default function MainLayout({
   const showingDraftDm =
     !!pendingDm && draftRoomId !== null && activeRoomId === draftRoomId;
 
-  // Collect voice room IDs in the current space (and any expandable
-  // sub-space interiors below it) for participant tracking.
-  const voiceRoomIds = useMemo(() => {
-    const ids: string[] = [];
-    const pushVoice = (list: Room[]) => {
-      for (const r of list) {
-        if (r.roomType === VOICE_ROOM_TYPE) ids.push(r.id);
-      }
-    };
-    pushVoice(visibleRooms);
-    // Sub-space interiors (always included, regardless of whether the user
-    // has the section currently expanded) so participants are tracked even
-    // for collapsed sections.
-    for (const ss of childJoinedSubspaces) {
-      pushVoice(roomsBySpace(ss.id));
-    }
-    return ids;
-  }, [visibleRooms, childJoinedSubspaces, roomsBySpace]);
+  const voiceRoomIds = useMemo(
+    () => (activeSpaceId ? activeDescendants : visibleRooms)
+      .filter((room) => room.roomType === VOICE_ROOM_TYPE).map((room) => room.id),
+    [activeSpaceId, activeDescendants, visibleRooms],
+  );
   const { participantsInScope: voiceParticipants, allParticipantsByRoom } =
     useVoiceParticipants(voiceRoomIds);
 
@@ -762,12 +752,11 @@ export default function MainLayout({
     const out: Partial<Record<string, "others" | "self">> = {};
     for (const space of topLevelSpaces) {
       if (space.membership !== "joined") continue;
-      const treeIds = collectRoomIdsInSpaceTree(space.id, roomsBySpace);
       let hasAny = false;
       let selfIn = false;
-      for (const rid of treeIds) {
-        const room = getRoom(rid);
-        if (!room || room.roomType !== VOICE_ROOM_TYPE) continue;
+      for (const room of spaceDescendants(space.id, childrenBySpace)) {
+        if (room.roomType !== VOICE_ROOM_TYPE) continue;
+        const rid = room.id;
         const parts = allParticipantsByRoom[rid] ?? [];
         if (parts.length === 0) continue;
         hasAny = true;
@@ -778,7 +767,7 @@ export default function MainLayout({
       }
     }
     return out;
-  }, [topLevelSpaces, roomsBySpace, getRoom, allParticipantsByRoom, voiceCall.connectedRoomId]);
+  }, [topLevelSpaces, childrenBySpace, allParticipantsByRoom, voiceCall.connectedRoomId]);
 
   const voicePresence = useLivekitVoiceSnapshots(voiceRoomIds, voiceCall.connectedRoomId, userId);
   const voiceParticipantStatesByRoom = useVoiceParticipantStates(
@@ -1341,7 +1330,6 @@ export default function MainLayout({
   const spaceSidebarEl = (
     <SpaceSidebar
       spaces={topLevelSpaces}
-      roomsBySpace={roomsBySpace}
       activeSpaceId={activeSpaceId}
       spaceHighlightId={spaceSidebarHighlightId}
       onSelectSpace={handleSelectSpace}
@@ -1419,7 +1407,7 @@ export default function MainLayout({
         audioControls={audioControls}
         onLeftRoom={handleLeftRoom}
         activeSpaceId={activeSpaceId}
-        roomsBySpace={roomsBySpace}
+        activeSpaceRoomIds={activeSpaceRoomIds}
         showHomeAddRoom={activeSpaceId === null}
         onRoomsChanged={handleSpacesChanged}
         parentSpace={parentSpaceNav}
@@ -1641,7 +1629,7 @@ export default function MainLayout({
                 }}
                 callUnavailable={headerCallUnavailable}
                 callContent={inlineCallContent}
-                moderationSpaceTreeRoomIds={moderationSpaceTreeRoomIds}
+                moderationSpaceRootId={moderationSpaceRootId}
                 moderationSpaceName={moderationSpaceName}
                 onOpenNavigation={openMobileNavDrawer}
               />

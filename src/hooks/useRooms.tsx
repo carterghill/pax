@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { indexSpaceChildren } from "../utils/spaceTree";
 import { Room } from "../types/matrix";
 import { loadPersistedRooms, savePersistedRooms } from "../utils/roomsCache";
 import { useUserAvatarStoreOptional, type UserAvatarStore } from "../context/UserAvatarStore";
@@ -158,6 +159,7 @@ function mergeFetchedRoomsPreserveNames(
 export type RoomsForLayout = {
   rooms: Room[];
   spaces: Room[];
+  childrenBySpace: (spaceId: string | null) => Room[];
   roomsBySpace: (spaceId: string | null) => Room[];
   getRoom: (roomId: string, includeHistory?: boolean) => Room | null;
   fetchRooms: () => Promise<Room[]>;
@@ -396,36 +398,7 @@ export function useRooms(userId: string | null) {
   ), [roomsById]);
   const spaces = useMemo(() => rooms.filter((r) => r.isSpace), [rooms]);
 
-  const roomsBySpaceMap = useMemo(() => {
-    const map = new Map<string, Room[]>();
-    const homeRooms: Room[] = [];
-
-    for (const room of rooms) {
-      if (room.isSpace) continue;
-
-      if (room.parentSpaceIds.length === 0) {
-        homeRooms.push(room);
-        continue;
-      }
-
-      for (const parentSpaceId of room.parentSpaceIds) {
-        const current = map.get(parentSpaceId);
-        if (current) {
-          current.push(room);
-        } else {
-          map.set(parentSpaceId, [room]);
-        }
-      }
-    }
-
-    map.set("", homeRooms);
-    return map;
-  }, [rooms]);
-
-  const roomsBySpace = useCallback(
-    (spaceId: string | null) => roomsBySpaceMap.get(spaceId ?? "") ?? [],
-    [roomsBySpaceMap]
-  );
+  const { roomsBySpace, childrenBySpace } = useMemo(() => indexSpaceChildren(rooms), [rooms]);
 
   const getRoom = useCallback((roomId: string, includeHistory = false) => {
     const room = roomsById.get(roomId);
@@ -437,6 +410,7 @@ export function useRooms(userId: string | null) {
     rooms,
     spaces,
     roomsBySpace,
+    childrenBySpace,
     getRoom,
     fetchRooms,
     markInviteSeen,

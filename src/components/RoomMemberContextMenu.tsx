@@ -1,3 +1,4 @@
+import { moderateMember } from "../utils/spaceModeration";
 import { useRoomCallPermissions } from "../hooks/useRoomCallPermissions";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -18,7 +19,7 @@ interface RoomMemberContextMenuProps {
   roomId: string;
   roomName: string;
   currentUserId: string;
-  moderationSpaceTreeRoomIds: string[] | null;
+  moderationSpaceRootId: string | null;
   moderationSpaceName: string | null;
   onClose: () => void;
   onOpenProfile: (userId: string) => void;
@@ -30,7 +31,7 @@ export default function RoomMemberContextMenu({
   roomId,
   roomName,
   currentUserId,
-  moderationSpaceTreeRoomIds,
+  moderationSpaceRootId,
   moderationSpaceName,
   onClose,
   onOpenProfile,
@@ -46,6 +47,7 @@ export default function RoomMemberContextMenu({
     target: MemberMenuTarget;
   } | null>(null);
   const [moderationBusy, setModerationBusy] = useState(false);
+  const [moderationError, setModerationError] = useState<string | null>(null);
   const permissions = useRoomCallPermissions(target && onCallMember ? roomId : undefined, target?.userId);
   const isSelf = target?.userId === currentUserId;
 
@@ -63,28 +65,21 @@ export default function RoomMemberContextMenu({
 
   const chooseModeration = (kind: "kick" | "ban") => {
     if (!target) return;
+    setModerationError(null);
     setModeration({ kind, target });
     onClose();
   };
 
-  const runModeration = async (roomIds: string[]) => {
+  const runModeration = async (spaceId?: string | null) => {
     if (!moderation || moderationBusy) return;
     setModerationBusy(true);
     try {
-      for (const id of roomIds) {
-        try {
-          await invoke(moderation.kind === "kick" ? "kick_user" : "ban_user", {
-            roomId: id,
-            userId: moderation.target.userId,
-            reason: null,
-          });
-        } catch (error) {
-          console.error(`Moderation failed for room ${id}:`, error);
-        }
-      }
+      await moderateMember(moderation.kind, moderation.target.userId, roomId, spaceId);
+      setModeration(null);
+    } catch (error) {
+      setModerationError(String(error));
     } finally {
       setModerationBusy(false);
-      setModeration(null);
     }
   };
 
@@ -118,11 +113,12 @@ export default function RoomMemberContextMenu({
           kind={moderation.kind}
           targetDisplayName={moderation.target.displayName}
           currentRoomName={roomName}
-          showSpaceScope={!!moderationSpaceTreeRoomIds?.length}
+          showSpaceScope={!!moderationSpaceRootId}
           spaceName={moderationSpaceName}
           busy={moderationBusy}
-          onSpaceScope={() => void runModeration(moderationSpaceTreeRoomIds ?? [roomId])}
-          onRoomOnly={() => void runModeration([roomId])}
+          error={moderationError}
+          onSpaceScope={() => void runModeration(moderationSpaceRootId)}
+          onRoomOnly={() => void runModeration()}
           onCancel={() => { if (!moderationBusy) setModeration(null); }}
         />
       )}

@@ -1,21 +1,8 @@
-import type { Room } from "../types/matrix";
+import { invoke } from "@tauri-apps/api/core";
 
-/**
- * Space room id plus every room in the space tree (channels and nested sub-spaces).
- * Used for kick/ban across an entire space from the client.
- */
-export function collectRoomIdsInSpaceTree(
-  rootSpaceId: string,
-  roomsBySpace: (spaceId: string | null) => Room[],
-): string[] {
-  const ids = new Set<string>();
-  const walk = (sid: string) => {
-    ids.add(sid);
-    for (const r of roomsBySpace(sid)) {
-      ids.add(r.id);
-      if (r.isSpace) walk(r.id);
-    }
-  };
-  walk(rootSpaceId);
-  return [...ids];
+export function moderateMember(
+  action: "kick" | "ban" | "unban", userId: string, roomId: string, spaceId?: string | null,
+) {
+  if (spaceId) return invoke<void>("moderate_space_tree", { action, userId, spaceId });
+  return invoke<void>(`${action}_user`, { roomId, userId, reason: null });
 }

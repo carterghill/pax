@@ -16,6 +16,7 @@ export interface ModerationScopeDialogProps {
   onRoomOnly: () => void;
   onCancel: () => void;
   busy?: boolean;
+  error?: string | null;
 }
 
 export default function ModerationScopeDialog({
@@ -28,6 +29,7 @@ export default function ModerationScopeDialog({
   onRoomOnly,
   onCancel,
   busy = false,
+  error,
 }: ModerationScopeDialogProps) {
   const { palette, typography, spacing } = useTheme();
 
@@ -74,7 +76,7 @@ export default function ModerationScopeDialog({
               lineHeight: 1.3,
             }}
           >
-            {verb} {targetDisplayName}?
+            {error ? `${verb} result for ${targetDisplayName}` : `${verb} ${targetDisplayName}?`}
           </h2>
           <button
             type="button"
@@ -100,17 +102,16 @@ export default function ModerationScopeDialog({
         </div>
 
         <div style={{ padding: spacing.unit * 3, fontSize: typography.fontSizeSmall, color: palette.textSecondary, lineHeight: 1.55 }}>
-          {hasSpace ? (
+          {error ? <div role="alert" style={{ whiteSpace: "pre-wrap" }}>{error}</div> : hasSpace ? (
             isUnban ? (
               <>
-                Choose whether to unban them only in this space room ({currentRoomName}), or lift bans
-                across the whole space &quot;{spaceLabel}&quot; (including every room and sub-space in it).
+                Choose whether to unban them in {currentRoomName} only, or lift bans in the rooms
+                and subspaces visible to you in &quot;{spaceLabel}&quot;.
               </>
             ) : (
               <>
                 Choose whether to {verbLower} them only from this room ({currentRoomName}), or from the
-                whole space &quot;{spaceLabel}&quot; (including every room and sub-space in it) where you have
-                permission.
+                rooms and subspaces visible to you in &quot;{spaceLabel}&quot; where you have permission.
               </>
             )
           ) : isUnban ? (
@@ -130,7 +131,7 @@ export default function ModerationScopeDialog({
             padding: `0 ${spacing.unit * 3}px ${spacing.unit * 3}px`,
           }}
         >
-          {hasSpace && (
+          {hasSpace && !error && (
             <button
               type="button"
               disabled={busy}
@@ -152,7 +153,7 @@ export default function ModerationScopeDialog({
               {isUnban ? "Unban from space and all rooms" : `${verb} from space and all rooms`}
             </button>
           )}
-          <button
+          {!error && <button
             type="button"
             disabled={busy}
             onClick={onRoomOnly}
@@ -170,8 +171,8 @@ export default function ModerationScopeDialog({
               fontFamily: typography.fontFamily,
             }}
           >
-            {isUnban ? "Unban from this space only" : `${verb} from this room only`}
-          </button>
+            {`${verb} from this room only`}
+          </button>}
           <button
             type="button"
             disabled={busy}
@@ -189,7 +190,7 @@ export default function ModerationScopeDialog({
               fontFamily: typography.fontFamily,
             }}
           >
-            Cancel
+            {error ? "Close" : "Cancel"}
           </button>
         </div>
     </Dialog>

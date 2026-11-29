@@ -66,8 +66,8 @@ interface ChatViewProps {
   /** Opened from a system notification: scroll this timeline event after the room is active. */
   notificationJump?: { roomId: string; eventId: string } | null;
   onNotificationJumpConsumed?: () => void;
-  /** Space tree room ids when the active room is under a space (for kick/ban scope). */
-  moderationSpaceTreeRoomIds?: string[] | null;
+  /** Root of the active space when the selected room belongs to its hierarchy. */
+  moderationSpaceRootId?: string | null;
   moderationSpaceName?: string | null;
   room?: Room;
   draftDm?: { peerUserId: string; displayNameHint: string } | null;
@@ -184,7 +184,7 @@ export default function ChatView({
   callContent,
   notificationJump = null,
   onNotificationJumpConsumed,
-  moderationSpaceTreeRoomIds = null,
+  moderationSpaceRootId = null,
   moderationSpaceName = null,
   onDraftDmResolved,
   onCancelDraftDm,
@@ -1013,7 +1013,7 @@ export default function ChatView({
         roomId={activeRoom.id}
         roomName={activeRoom.name}
         currentUserId={userId}
-        moderationSpaceTreeRoomIds={moderationSpaceTreeRoomIds}
+        moderationSpaceRootId={moderationSpaceRootId}
         moderationSpaceName={moderationSpaceName}
         onClose={closeMemberMenu}
         onOpenProfile={setMessageSenderProfileUserId}
