@@ -3,12 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { indexSpaceChildren } from "../utils/spaceTree";
 import { Room } from "../types/matrix";
-import { loadPersistedRooms, savePersistedRooms } from "../utils/roomsCache";
+import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, withStableRoomName, type FetchedRoom } from "../utils/roomsCache";
 import { useUserAvatarStoreOptional, type UserAvatarStore } from "../context/UserAvatarStore";
 import { avatarSrc } from "../utils/avatarSrc";
-
-/** Matches the Rust fallback in `get_rooms` when the SDK has no m.room.name yet. */
-const GENERIC_UNNAMED = "Unnamed";
 
 /**
  * Upper bound on how long we wait for DM peer avatars to fetch +
@@ -92,70 +89,6 @@ async function waitForDmAvatarsDecoded(
   );
 }
 
-function isPlaceholderRoomName(name: string): boolean {
-  return !name.trim() || name === GENERIC_UNNAMED;
-}
-
-/** Keep the last non-placeholder name while sync fills in canonical room state. */
-function withStableRoomDisplayName(
-  previous: Room | undefined,
-  incoming: Room
-): Room {
-  if (!previous || previous.id !== incoming.id) return incoming;
-  if (incoming.hasExplicitName || !isPlaceholderRoomName(incoming.name)) return incoming;
-  if (!isPlaceholderRoomName(previous.name)) {
-    return { ...incoming, name: previous.name };
-  }
-  return incoming;
-}
-
-/**
- * Remote space relationships can briefly disappear from the SDK store while
- * sync catches up. Keep the last known parent/order data in that specific
- * empty-parent case so sub-spaces do not flash as top-level spaces.
- */
-function withStableRoomTopology(
-  previous: Room | undefined,
-  incoming: Room
-): Room {
-  if (!previous || previous.id !== incoming.id) return incoming;
-  if (incoming.parentSpaceIds.length > 0 || previous.parentSpaceIds.length === 0) {
-    return incoming;
-  }
-  return {
-    ...incoming,
-    parentSpaceIds: previous.parentSpaceIds,
-    spaceChildOrders:
-      Object.keys(incoming.spaceChildOrders ?? {}).length > 0
-        ? incoming.spaceChildOrders
-        : previous.spaceChildOrders,
-  };
-}
-
-function withStableRoomDisplayNameAndTopology(
-  previous: Room | undefined,
-  incoming: Room
-): Room {
-  return withStableRoomTopology(
-    previous,
-    withStableRoomDisplayName(previous, incoming)
-  );
-}
-
-function mergeFetchedRoomsPreserveNames(
-  previousList: Room[],
-  incomingList: Room[]
-): Room[] {
-  const prevById = new Map(previousList.map((r) => [r.id, r]));
-  return incomingList.map((room) => {
-    const previous = prevById.get(room.id);
-    const merged = withStableRoomDisplayNameAndTopology(previous, room);
-    return room.membership === "invited" && previous?.membership === "invited" && previous.inviteSeen
-      ? { ...merged, inviteSeen: true }
-      : merged;
-  });
-}
-
 export type RoomsForLayout = {
   rooms: Room[];
   spaces: Room[];
@@ -171,10 +104,9 @@ export function useRooms(userId: string | null) {
   const [fetchedRooms, setFetchedRooms] = useState<Room[]>([]);
   const [optimisticRooms, setOptimisticRooms] = useState<Room[]>([]);
   const [initialLoadComplete, setInitialLoadComplete] = useState(() => !userId);
-  const fetchingRef = useRef(false);
-  /** Latest optimistic rows for merge during fetch (state is async). */
+  const refreshSession = useRef({ userId, fetching: false });
+  const fetchedRoomsRef = useRef<Room[]>([]);
   const optimisticRoomsRef = useRef<Room[]>([]);
-  optimisticRoomsRef.current = optimisticRooms;
 
   // For 1:1 DMs, `get_rooms` returns the peer's avatar on the room row —
   // prime the global store so every <UserAvatar userId={peer}/> instance
@@ -191,68 +123,53 @@ export function useRooms(userId: string | null) {
     },
     [userAvatarStore],
   );
-  const primeDmPeerAvatarsRef = useRef(primeDmPeerAvatars);
-  primeDmPeerAvatarsRef.current = primeDmPeerAvatars;
-
-  const mergeRooms = useCallback((serverRooms: Room[], pendingRooms: Room[]) => {
-    const pendingById = new Map(pendingRooms.map((r) => [r.id, r]));
-    const mergedServer = serverRooms.map((room) =>
-      withStableRoomDisplayNameAndTopology(pendingById.get(room.id), room)
-    );
-    const serverIds = new Set(serverRooms.map((r) => r.id));
-    const orphanPending = pendingRooms.filter((r) => !serverIds.has(r.id));
-    return [...mergedServer, ...orphanPending];
-  }, []);
-
-  const fetchRooms = useCallback(async (): Promise<Room[]> => {
-    if (!userId || fetchingRef.current) return [];
-    fetchingRef.current = true;
-
+  const refreshRooms = useCallback(async (prepaint: boolean): Promise<Room[]> => {
+    const session = refreshSession.current;
+    if (!userId || session.userId !== userId || session.fetching) return [];
+    session.fetching = true;
     try {
-      const list = await invoke<Room[]>("get_rooms");
+      const list = await invoke<FetchedRoom[]>("get_rooms");
+      if (session !== refreshSession.current) return [];
       primeDmPeerAvatars(list);
-      const optById = new Map(
-        optimisticRoomsRef.current.map((r) => [r.id, r])
-      );
-      const listWithOptNames = list.map((room) =>
-        withStableRoomDisplayNameAndTopology(optById.get(room.id), room)
-      );
+      if (prepaint) {
+        await waitForDmAvatarsDecoded(list, userAvatarStore);
+        if (session !== refreshSession.current) return [];
+      }
 
-      let mergedFetched: Room[] = [];
-      setFetchedRooms((prevFetched) => {
-        mergedFetched = mergeFetchedRoomsPreserveNames(prevFetched, listWithOptNames);
-        savePersistedRooms(userId, mergedFetched);
-        return mergedFetched;
-      });
-
-      let nextOptimistic: Room[] = [];
-      setOptimisticRooms((prev) => {
-        nextOptimistic = prev.filter((p) => !list.some((r) => r.id === p.id));
-        return nextOptimistic;
-      });
-
-      return mergeRooms(mergedFetched, nextOptimistic);
-    } catch (e) {
-      console.error("Failed to fetch rooms:", e);
+      const optimistic = optimisticRoomsRef.current;
+      const merged = mergeRoomSnapshot(fetchedRoomsRef.current, list, optimistic);
+      const fetchedIds = new Set(merged.map((room) => room.id));
+      const pending = optimistic.filter((room) => !fetchedIds.has(room.id));
+      fetchedRoomsRef.current = merged;
+      optimisticRoomsRef.current = pending;
+      setFetchedRooms(merged);
+      setOptimisticRooms(pending);
+      savePersistedRooms(userId, merged);
+      return [...merged, ...pending];
+    } catch (error) {
+      console.error("Failed to fetch rooms:", error);
       return [];
     } finally {
-      fetchingRef.current = false;
+      session.fetching = false;
     }
-  }, [userId, mergeRooms]);
+  }, [userId, primeDmPeerAvatars, userAvatarStore]);
+  const fetchRooms = useCallback(() => refreshRooms(false), [refreshRooms]);
 
   const upsertOptimisticRoom = useCallback((room: Room) => {
-    setOptimisticRooms((prev) => [room, ...prev.filter((existing) => existing.id !== room.id)]);
+    const pending = [room, ...optimisticRoomsRef.current.filter((existing) => existing.id !== room.id)];
+    optimisticRoomsRef.current = pending;
+    setOptimisticRooms(pending);
   }, []);
 
   const markInviteSeen = useCallback((roomId: string) => {
     if (!userId) return;
-    setFetchedRooms((prev) => {
-      const invite = prev.find((room) => room.id === roomId);
-      if (invite?.membership !== "invited" || invite.inviteSeen) return prev;
-      const next = prev.map((room) => room === invite ? { ...room, inviteSeen: true } : room);
-      savePersistedRooms(userId, next);
-      return next;
-    });
+    const rooms = fetchedRoomsRef.current;
+    const invite = rooms.find((room) => room.id === roomId);
+    if (invite?.membership !== "invited" || invite.inviteSeen) return;
+    const next = rooms.map((room) => room === invite ? { ...room, inviteSeen: true } : room);
+    fetchedRoomsRef.current = next;
+    setFetchedRooms(next);
+    savePersistedRooms(userId, next);
   }, [userId]);
 
   // Hydrate from disk so "Loading rooms…" can skip when we have a
@@ -267,112 +184,69 @@ export function useRooms(userId: string | null) {
   // decode resolves on the next microtask; if they're still in
   // flight we hold the loading screen briefly rather than flash.
   useLayoutEffect(() => {
-    if (!userId) return;
+    refreshSession.current = { userId, fetching: false };
+    const cached = userId ? loadPersistedRooms(userId) : null;
+    fetchedRoomsRef.current = cached ?? [];
+    optimisticRoomsRef.current = [];
+    setFetchedRooms(fetchedRoomsRef.current);
     setOptimisticRooms([]);
-    const cached = loadPersistedRooms(userId);
-    if (!cached) {
-      // Cold start — the async effect below owns the decode wait.
-      setInitialLoadComplete(false);
-      return;
-    }
-    setFetchedRooms(cached);
-    setInitialLoadComplete(false);
+    setInitialLoadComplete(!userId);
     let cancelled = false;
-    // Resolve DM peer avatar paths from the hydrated store (warm
-    // restart) or from the cached room rows (the rows were
-    // stripped on persist, so this will usually be a no-op, but
-    // keep it defensive) and await decode.
-    waitForDmAvatarsDecoded(cached, userAvatarStore).then(() => {
+    if (cached) {
+      void waitForDmAvatarsDecoded(cached, userAvatarStore).then(() => {
+        if (!cancelled) setInitialLoadComplete(true);
+      });
+    }
+    return () => {
+      cancelled = true;
+      refreshSession.current = { userId: null, fetching: false };
+    };
+  }, [userId, userAvatarStore]);
+
+  // The first sync can contain a leave or unlink that happened while Pax was
+  // closed. Register before reading so that update cannot race the warm cache.
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshWhenIdle = () => {
+      if (cancelled) return;
+      if (refreshSession.current.fetching) timer = setTimeout(refreshWhenIdle, 500);
+      else void fetchRooms();
+    };
+    const schedule = () => {
+      if (cancelled) return;
+      clearTimeout(timer);
+      timer = setTimeout(refreshWhenIdle, 500);
+    };
+    const listeners = ["rooms-changed", "sync-ready"].map((event) => listen(event, schedule));
+    void Promise.allSettled(listeners).then(async () => {
+      if (cancelled) return;
+      await refreshRooms(true);
       if (!cancelled) setInitialLoadComplete(true);
     });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      for (const listener of listeners) void listener.then((unlisten) => unlisten(), () => {});
     };
-  }, [userId, userAvatarStore]);
+  }, [userId, fetchRooms, refreshRooms]);
 
-  // Always refresh from the server (parallel + faster on the Rust side; cache is stale-while-revalidate).
-  useEffect(() => {
-    if (!userId) {
-      setFetchedRooms([]);
-      setOptimisticRooms([]);
-      setInitialLoadComplete(true);
-      return;
-    }
-
-    let cancelled = false;
-    fetchingRef.current = true;
-
-    (async () => {
-      try {
-        const list = await invoke<Room[]>("get_rooms");
-        if (cancelled) return;
-
-        // Prime the avatar store with every DM peer path we just
-        // learned about — this is what `<UserAvatar>` looks up on
-        // mount, and priming before render means first paint is
-        // already store-hit.
-        primeDmPeerAvatarsRef.current(list);
-
-        // Wait for the browser to actually fetch + decode every
-        // DM avatar the sidebar is about to render. This is the
-        // structural fix for the sidebar flash: we'd been flipping
-        // `initialLoadComplete` the moment `get_rooms` returned,
-        // but that meant React rendered the sidebar with `<img
-        // src>` attributes whose bytes hadn't landed yet. The
-        // Tauri asset-protocol fetch + PNG decode of a 28px
-        // avatar takes a handful of ms, but long enough that the
-        // `<img>` paints an empty box on first layout — which on
-        // a circular colored container reads visually as the
-        // initials fallback even when no initials are actually
-        // being rendered. Holding the loading screen for that
-        // decode round-trip trades ~100-200ms of "Loading..." for
-        // zero flash.
-        await waitForDmAvatarsDecoded(list, userAvatarStore);
-        if (cancelled) return;
-
-        setFetchedRooms((prev) => {
-          const merged = mergeFetchedRoomsPreserveNames(prev, list);
-          savePersistedRooms(userId, merged);
-          return merged;
-        });
-      } catch (e) {
-        console.error("Failed to fetch rooms:", e);
-      } finally {
-        fetchingRef.current = false;
-        if (!cancelled) setInitialLoadComplete(true);
+  const allRooms = useMemo(() => {
+    if (!optimisticRooms.length) return fetchedRooms;
+    const pending = new Map(optimisticRooms.map((room) => [room.id, room]));
+    const rooms = fetchedRooms.map((room) => {
+      const optimistic = pending.get(room.id);
+      pending.delete(room.id);
+      const named = withStableRoomName(optimistic, room);
+      // A locally acknowledged link can arrive before the next sync refresh.
+      if (!named.parentSpaceIds.length && optimistic?.parentSpaceIds.length) {
+        return { ...named, parentSpaceIds: optimistic.parentSpaceIds, spaceChildOrders: optimistic.spaceChildOrders };
       }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [userId, userAvatarStore]);
-
-  // Re-fetch whenever the sync loop signals a change (debounced to coalesce rapid events)
-  useEffect(() => {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (fetchingRef.current) {
-        debounceTimer = setTimeout(refresh, 500);
-      } else {
-        void fetchRooms();
-      }
-    };
-    const unlisten = listen("rooms-changed", () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(refresh, 500);
+      return named;
     });
-
-    return () => {
-      unlisten.then((fn) => fn());
-      if (debounceTimer) clearTimeout(debounceTimer);
-    };
-  }, [fetchRooms]);
-
-  const allRooms = useMemo(
-    () => mergeRooms(fetchedRooms, optimisticRooms),
-    [fetchedRooms, optimisticRooms, mergeRooms]
-  );
+    return [...rooms, ...pending.values()];
+  }, [fetchedRooms, optimisticRooms]);
 
   const roomsById = useMemo(() => {
     const byId = new Map(allRooms.map((room) => [room.id, room]));

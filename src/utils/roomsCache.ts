@@ -8,6 +8,53 @@ type PersistedPayload = {
   rooms: Room[];
 };
 
+// This flag belongs to the space whose children Rust read. It is valid only
+// for that refresh and is discarded before the room rows are cached.
+export type FetchedRoom = Room & { spaceChildrenIncomplete?: boolean };
+
+function isPlaceholderName(name: string): boolean {
+  return !name.trim() || name === "Unnamed";
+}
+
+export function withStableRoomName(previous: Room | undefined, room: Room): Room {
+  if (previous && !room.hasExplicitName && isPlaceholderName(room.name) && !isPlaceholderName(previous.name)) {
+    return { ...room, name: previous.name };
+  }
+  return room;
+}
+
+/** Only an incomplete read of a still-joined parent can carry an old child link forward. */
+export function mergeRoomSnapshot(previous: Room[], incoming: FetchedRoom[], optimistic: Room[]): Room[] {
+  const previousById = new Map(previous.map((room) => [room.id, room]));
+  const optimisticById = new Map(optimistic.map((room) => [room.id, room]));
+  const incomplete = new Set(incoming
+    .filter((room) => room.isSpace && room.membership === "joined" && room.spaceChildrenIncomplete)
+    .map((space) => space.id));
+
+  return incoming.map(({ spaceChildrenIncomplete: _incomplete, ...row }) => {
+    const cached = previousById.get(row.id);
+    const pending = optimisticById.get(row.id);
+    const room = withStableRoomName(cached, withStableRoomName(pending, row));
+    if (room.membership === "invited" && cached?.membership === "invited" && cached.inviteSeen) {
+      room.inviteSeen = true;
+    }
+    if (incomplete.size) {
+      const parents = new Set(room.parentSpaceIds);
+      for (const source of [pending, cached]) {
+        for (const parent of source?.parentSpaceIds ?? []) {
+          if (incomplete.has(parent) && !parents.has(parent)) {
+            parents.add(parent);
+            const order = source?.spaceChildOrders?.[parent];
+            if (order) room.spaceChildOrders = { ...room.spaceChildOrders, [parent]: order };
+          }
+        }
+      }
+      if (parents.size !== room.parentSpaceIds.length) room.parentSpaceIds = [...parents].sort();
+    }
+    return room;
+  });
+}
+
 function isRoom(x: unknown): x is Room {
   if (!x || typeof x !== "object") return false;
   const r = x as Record<string, unknown>;
@@ -44,7 +91,20 @@ export function loadPersistedRooms(userId: string): Room[] | null {
       return null;
     }
     if (!parsed.rooms.every(isRoom)) return null;
-    return parsed.rooms;
+    // Older v2 snapshots could keep the ID of a space the user had left.
+    // Repair those links even if the first refresh after reopening is offline.
+    const joinedSpaces = new Set(parsed.rooms
+      .filter((room) => room.isSpace && room.membership === "joined")
+      .map((room) => room.id));
+    return parsed.rooms.map((room) => {
+      const parents = room.parentSpaceIds.filter((id) => joinedSpaces.has(id));
+      if (parents.length === room.parentSpaceIds.length) return room;
+      const orders = { ...room.spaceChildOrders };
+      for (const id of room.parentSpaceIds) {
+        if (!joinedSpaces.has(id)) delete orders[id];
+      }
+      return { ...room, parentSpaceIds: parents, spaceChildOrders: orders };
+    });
   } catch {
     try {
       localStorage.removeItem(STORAGE_KEY);

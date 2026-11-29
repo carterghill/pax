@@ -1,6 +1,9 @@
 //! Direct relationships from the local sync store. Sidebar flattening is a
 //! presentation concern; notification inheritance uses these direct edges.
 
+mod sync;
+pub(crate) use sync::SpaceChildSync;
+
 use std::{
     collections::{BTreeMap, HashMap},
     time::Duration,

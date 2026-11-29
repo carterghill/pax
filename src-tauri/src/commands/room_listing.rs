@@ -10,20 +10,44 @@ use crate::AppState;
 use super::presence::PresenceCache;
 
 use crate::room_relationships::{
-    index_parent_spaces, load_space_children, ParentSpaces, SpaceChildMeta,
+    index_parent_spaces, load_space_children, ParentSpaces, SpaceChildMeta, SpaceChildren,
 };
-
-async fn fetch_space_children_for_room(room: matrix_sdk::Room) -> (String, Vec<SpaceChildMeta>) {
-    let children = load_space_children(&room).await.unwrap_or_else(|error| {
-        log::warn!("get_rooms: {error}");
-        Vec::new()
-    });
-    (room.room_id().to_string(), children)
-}
 
 /// Concurrent local space-child and summary reads; sequential was very slow with many spaces/rooms.
 const GET_ROOMS_SPACE_CHILD_CONCURRENCY: usize = 16;
 const GET_ROOMS_INFO_CONCURRENCY: usize = 24;
+
+async fn read_joined_space_children(
+    joined_rooms: &[matrix_sdk::Room],
+) -> (SpaceChildren, HashSet<String>) {
+    let mut children = SpaceChildren::new();
+    let mut incomplete = HashSet::new();
+    let spaces: Vec<_> = joined_rooms
+        .iter()
+        .filter(|room| room.is_space())
+        .cloned()
+        .collect();
+    let reads = stream::iter(spaces)
+        .map(|room| async move {
+            let fully_synced = room.is_synced();
+            let result = load_space_children(&room).await;
+            (room.room_id().to_string(), fully_synced, result)
+        })
+        .buffer_unordered(GET_ROOMS_SPACE_CHILD_CONCURRENCY);
+    futures_util::pin_mut!(reads);
+    while let Some((space_id, fully_synced, result)) = reads.next().await {
+        if !fully_synced || result.is_err() {
+            incomplete.insert(space_id.clone());
+        }
+        match result {
+            Ok(links) => {
+                children.insert(space_id, links);
+            }
+            Err(error) => log::warn!("get_rooms: {error}"),
+        }
+    }
+    (children, incomplete)
+}
 
 async fn build_room_info(
     room: &matrix_sdk::Room,
@@ -112,6 +136,7 @@ async fn build_room_info(
         is_space: room.is_space(),
         is_encrypted: room.encryption_state().is_encrypted(),
         parent_space_ids,
+        space_children_incomplete: false,
         space_child_orders,
         room_type: room_type_str,
         is_rss,
@@ -194,26 +219,7 @@ pub async fn get_rooms(state: State<'_, Arc<AppState>>) -> Result<Vec<RoomInfo>,
     let avatars = state.avatars.clone();
     let presence = state.presence.clone();
 
-    let space_rooms: Vec<matrix_sdk::Room> = joined_rooms
-        .iter()
-        .filter(|r| r.is_space())
-        .cloned()
-        .collect();
-
-    // Space → child rooms (parallel; was one 10s timeout per space in series).
-    // Each child entry carries its `m.space.child` `order` and
-    // `origin_server_ts` so the frontend can sort children within a space.
-    let space_child_pairs: Vec<(String, Vec<SpaceChildMeta>)> = stream::iter(
-        space_rooms
-            .into_iter()
-            .map(|room| async move { fetch_space_children_for_room(room).await }),
-    )
-    .buffer_unordered(GET_ROOMS_SPACE_CHILD_CONCURRENCY)
-    .collect()
-    .await;
-
-    let mut space_children: HashMap<String, Vec<SpaceChildMeta>> =
-        space_child_pairs.into_iter().collect();
+    let (mut space_children, incomplete_spaces) = read_joined_space_children(&joined_rooms).await;
 
     // Do not call the federating hierarchy API from the passive room-list path.
     // `get_rooms` is used to keep the sidebars fresh; it should project the
@@ -342,6 +348,7 @@ pub async fn get_rooms(state: State<'_, Arc<AppState>>) -> Result<Vec<RoomInfo>,
 
     let (mut replacements, mut histories) = super::room_upgrades::joined_upgrade_links(&client).await;
     for room in &mut room_list {
+        room.space_children_incomplete = incomplete_spaces.contains(&room.id);
         room.replacement_room_id = replacements.remove(&room.id);
         room.history_room_ids = histories.remove(&room.id).unwrap_or_default();
     }
@@ -360,7 +367,7 @@ pub(super) mod tests {
     use super::*;
     use crate::commands::{
         auth::SavedSession,
-        pax_auth::tests::{client, Server, TestDir, USER},
+        pax_auth::tests::{client, client_without_sync, Server, TestDir, USER},
     };
     use matrix_sdk::ruma::RoomId;
     use serde_json::{json, Value};
@@ -380,6 +387,145 @@ pub(super) mod tests {
             "state": {"events": state},
             "summary": {"m.joined_member_count": members.len()}
         })
+    }
+
+    #[tokio::test]
+    async fn sidebar_reads_follow_synced_child_removal_and_space_membership() {
+        const SPACE: &str = "!projects:example.org";
+        const CHILD: &str = "!design:example.org";
+        let server = Server::start().await;
+        let sync = |batch: &str, rooms: Value| {
+            server.state.lock().unwrap().route_overrides.insert(
+                ("GET".into(), "/_matrix/client/v3/sync".into()),
+                (200, json!({ "next_batch": batch, "rooms": rooms })),
+            );
+        };
+        let child_event = |id: &str, content: Value| {
+            json!({
+                "type": "m.space.child", "state_key": CHILD, "sender": USER,
+                "event_id": id, "origin_server_ts": 3, "content": content,
+            })
+        };
+        let mut space = joined_room(&[(USER, "Alice")]);
+        let events = space["state"]["events"].as_array_mut().unwrap();
+        events[0]["content"]["type"] = json!("m.space");
+        events.push(child_event(
+            "$link",
+            json!({"via":["example.org"], "order":"a"}),
+        ));
+        sync(
+            "s1",
+            json!({"join": {SPACE: space, CHILD: joined_room(&[(USER, "Alice")])}}),
+        );
+        let dir = TestDir::new();
+        let session = || SavedSession {
+            user_id: USER.into(),
+            device_id: "TEST".into(),
+            access_token: "token".into(),
+            refresh_token: None,
+        };
+        let sdk = client(&server.home, &dir.0, session()).await;
+        let mut space_sync = crate::room_relationships::SpaceChildSync::default();
+        let (links, incomplete) = read_joined_space_children(&sdk.joined_rooms()).await;
+        assert!(incomplete.is_empty());
+        assert_eq!(links[SPACE][0].child_id, CHILD);
+
+        sync(
+            "s2",
+            json!({"join": {SPACE: {"timeline": {"events": [child_event("$unlink", json!({}))]}}}}),
+        );
+        let (_, removed) = space_sync
+            .sync_once(&sdk, Default::default())
+            .await
+            .unwrap();
+        assert!(removed.contains(CHILD));
+        let (links, incomplete) = read_joined_space_children(&sdk.joined_rooms()).await;
+        assert!(incomplete.is_empty() && links[SPACE].is_empty());
+
+        sync(
+            "s3",
+            json!({"join": {SPACE: {"state":{"events":[child_event("$older-unlink", json!({}))]},
+            "timeline": {"events": [child_event("$relink", json!({"via":["example.org"]}))]}}}}),
+        );
+        let (_, removed) = space_sync
+            .sync_once(&sdk, Default::default())
+            .await
+            .unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(
+            read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE][0].child_id,
+            CHILD
+        );
+        sync(
+            "sa",
+            json!({"join": {SPACE: {"state_after":{"events":[]},
+            "timeline": {"events":[child_event("$historical-unlink", json!({}))]}}}}),
+        );
+        let (_, removed) = space_sync
+            .sync_once(&sdk, Default::default())
+            .await
+            .unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(
+            read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE][0].child_id,
+            CHILD
+        );
+
+        // An older Pax installation consumed this unlink and persisted its
+        // sync token. The homeserver can now return the same token on reopen.
+        sync(
+            "old",
+            json!({"join": {SPACE: {"state_after":{"events":[child_event("$missed", json!({"via":null}))]}}}}),
+        );
+        sdk.sync_once(Default::default()).await.unwrap();
+        assert_eq!(
+            read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE].len(),
+            1
+        );
+        drop(sdk);
+        let sdk = client_without_sync(&server.home, &dir.0, session()).await;
+        let mut space_sync = crate::room_relationships::SpaceChildSync::default();
+        let (_, removed) = space_sync
+            .sync_once(&sdk, Default::default())
+            .await
+            .unwrap();
+        assert!(removed.contains(CHILD));
+        assert!(read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE].is_empty());
+        drop(sdk);
+        let sdk = client_without_sync(&server.home, &dir.0, session()).await;
+        assert!(read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE].is_empty());
+        let mut space_sync = crate::room_relationships::SpaceChildSync::default();
+        let sync_requests = || {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .filter(|(_, path, _)| path == "/_matrix/client/v3/sync")
+                .count()
+        };
+        let before = sync_requests();
+        sync(
+            "s4",
+            json!({"leave": {SPACE: {"timeline": {"events": [{
+                "type":"m.room.member", "state_key":USER, "sender":USER, "event_id":"$left",
+                "origin_server_ts":4, "content":{"membership":"leave"}
+            }]}}}}),
+        );
+        space_sync
+            .sync_once(&sdk, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            sync_requests() - before,
+            1,
+            "a warm restart only needs the regular sync"
+        );
+        let joined = sdk.joined_rooms();
+        assert!(joined.iter().any(|room| room.room_id().as_str() == CHILD));
+        let (links, incomplete) = read_joined_space_children(&joined).await;
+        assert!(!links.contains_key(SPACE) && !incomplete.contains(SPACE));
     }
 
     #[tokio::test]

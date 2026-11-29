@@ -25,6 +25,9 @@ pub struct RoomInfo {
     pub is_space: bool,
     pub is_encrypted: bool,
     pub parent_space_ids: Vec<String>,
+    /// On a joined space, the local state read could not confirm all child links.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub space_children_incomplete: bool,
     /// For every parent space this room/sub-space is a child of: the
     /// `m.space.child` event's `order` string (when present) and its
     /// `origin_server_ts` — used client-side to sort children of a given

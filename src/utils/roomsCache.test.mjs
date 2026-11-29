@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms } from "./roomsCache.ts";
+import { indexSpaceChildren } from "./spaceTree.ts";
+
+const user = "@alice:example.org";
+const projects = { id: "projects", name: "Projects", isSpace: true, membership: "joined", parentSpaceIds: [] };
+const order = { order: "b", originServerTs: 12 };
+const design = {
+  id: "design", name: "Design", isSpace: false, membership: "joined",
+  parentSpaceIds: [projects.id], spaceChildOrders: { projects: order },
+};
+const unlinked = { ...design, parentSpaceIds: [], spaceChildOrders: {} };
+
+function installCache(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const values = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+}
+
+function reopen(rows) {
+  savePersistedRooms(user, rows);
+  return loadPersistedRooms(user);
+}
+
+test("leaving the space keeps its joined channel in Home after reopening", (t) => {
+  installCache(t);
+  const rows = mergeRoomSnapshot([projects, design], [unlinked], []);
+  const restored = reopen(rows);
+  assert.deepEqual(restored.map((r) => r.id), [design.id]);
+  assert.deepEqual(indexSpaceChildren(restored).roomsBySpace(null).map((r) => r.id), [design.id]);
+  assert.deepEqual(restored[0].spaceChildOrders, {});
+});
+
+test("a failed parent read preserves placement and order until a successful empty read", (t) => {
+  installCache(t);
+  const previous = [projects, design];
+  const uncertain = mergeRoomSnapshot(previous, [{ ...projects, spaceChildrenIncomplete: true }, unlinked], []);
+  assert.deepEqual(uncertain, previous);
+  const cached = reopen(uncertain);
+  const rows = mergeRoomSnapshot(cached, [projects, unlinked], []);
+  const restored = reopen(rows);
+  const { roomsBySpace } = indexSpaceChildren(restored);
+  assert.deepEqual(restored.map((r) => r.id), [projects.id, design.id]);
+  assert.deepEqual(roomsBySpace(projects.id), []);
+  assert.deepEqual(roomsBySpace(null).map((r) => r.id), [design.id]);
+  assert.deepEqual(roomsBySpace(null)[0].spaceChildOrders, {});
+});
+
+test("a shared room keeps only confirmed links and links from incomplete joined spaces", () => {
+  const other = { ...projects, id: "other" };
+  const newOrder = { order: "a", originServerTs: 21 };
+  const previous = { ...design, parentSpaceIds: ["projects", "gone", "other"],
+    spaceChildOrders: { projects: order, gone: order, other: order } };
+  const partial = { ...other, spaceChildrenIncomplete: true };
+  const incoming = { ...design, parentSpaceIds: ["new"], spaceChildOrders: { new: newOrder } };
+  const rows = mergeRoomSnapshot([previous], [projects, partial, { ...projects, id: "new" }, incoming], []);
+  assert.deepEqual(rows.at(-1).parentSpaceIds, ["new", "other"]);
+  assert.deepEqual(rows.at(-1).spaceChildOrders, { new: newOrder, other: order });
+  assert.deepEqual(indexSpaceChildren(rows).roomsBySpace(null), []);
+});
+
+test("old caches with a departed or invite-only parent still open in Home", (t) => {
+  installCache(t);
+  for (const spaces of [[], [{ ...projects, membership: "invited" }]]) {
+    const restored = reopen([...spaces, design]);
+    assert.deepEqual(restored.at(-1).parentSpaceIds, []);
+    assert.deepEqual(restored.at(-1).spaceChildOrders, {});
+    assert.equal(indexSpaceChildren(restored).roomsBySpace(null)[0].id, design.id);
+  }
+});
+
+test("a confirmed unlink wins over an optimistic hint while preserving names and invite acknowledgement", () => {
+  const seen = { ...design, membership: "invited", inviteSeen: true };
+  const incoming = { ...unlinked, membership: "invited", name: "Unnamed" };
+  const result = mergeRoomSnapshot([seen], [projects, incoming], [design]).at(-1);
+  assert.equal(result.name, "Design");
+  assert.equal(result.inviteSeen, true);
+  assert.deepEqual(result.parentSpaceIds, []);
+});

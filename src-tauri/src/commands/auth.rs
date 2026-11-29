@@ -993,7 +993,8 @@ pub(super) async fn restore_authenticated_client(
 async fn initial_sync(client: &Client) -> Result<(), String> {
     timeout(
         Duration::from_secs(30),
-        client.sync_once(
+        crate::room_relationships::SpaceChildSync::default().sync_once(
+            client,
             SyncSettings::default()
                 .set_presence(matrix_sdk::ruma::presence::PresenceState::Offline),
         ),

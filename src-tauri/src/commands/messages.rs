@@ -2521,6 +2521,7 @@ pub async fn start_sync(
     //   - anything else → set_presence=Offline (explicit PUTs from the frontend handle it)
     let join = handlers.spawn(async move {
         let mut first_sync_done = false;
+        let mut space_children = crate::room_relationships::SpaceChildSync::default();
         let mut sync_count: u64 = 0;
         let mut room_upgrade_attempts = super::room_upgrades::UpgradeAttempts::default();
         let mut room_upgrade_tasks = tokio::task::JoinSet::new();
@@ -2550,7 +2551,7 @@ pub async fn start_sync(
             }
 
             sync_ignore_revision.store(ignored_users.revision(), Ordering::Relaxed);
-            let response = match client.sync_once(settings).await {
+            let (response, unlinked_children) = match space_children.sync_once(&client, settings).await {
                 Ok(r) => r,
                 Err(e) => {
                     if super::auth::handle_sync_session_error(
@@ -2567,10 +2568,22 @@ pub async fn start_sync(
                 }
             };
 
-            // Invites arrive as stripped state, outside the full membership
-            // event handler that normally invalidates the room list.
-            if !response.rooms.invited.is_empty() {
+            // Membership buckets can change without a full member event in the
+            // timeline. Leaving a space also changes where its rooms appear.
+            if !unlinked_children.is_empty()
+                || !response.rooms.invited.is_empty()
+                || !response.rooms.left.is_empty()
+            {
                 let _ = app.emit("rooms-changed", ());
+            }
+            if first_sync_done {
+                for child in unlinked_children {
+                    reconcile_state_arc.notifications.schedule(
+                        &reconcile_state_arc,
+                        &app,
+                        super::reconciler::ReconcileScope::room(child),
+                    );
+                }
             }
 
             unread_projection.invalidate(response.rooms.joined.iter()

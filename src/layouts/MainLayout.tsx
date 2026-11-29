@@ -252,6 +252,14 @@ export default function MainLayout({
   }, []);
 
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  const previousJoinedSpaces = useRef(joinedSpaceIdSet);
+  useEffect(() => {
+    // A leave on another device also closes the departed space's sidebar.
+    if (activeSpaceId && previousJoinedSpaces.current.has(activeSpaceId) && !joinedSpaceIdSet.has(activeSpaceId)) {
+      setActiveSpaceId(null);
+    }
+    previousJoinedSpaces.current = joinedSpaceIdSet;
+  }, [activeSpaceId, joinedSpaceIdSet]);
   const [activeRoomBySpace, setActiveRoomBySpace] = useState<Record<string, string | null>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
