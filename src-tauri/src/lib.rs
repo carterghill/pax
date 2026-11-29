@@ -70,8 +70,8 @@ pub struct AppState {
     audio_recording: Mutex<Option<voice::recording::AudioRecording>>,
     pub sync_running: Arc<Mutex<bool>>,
     sync_ready: AtomicBool,
-    /// Background `sync_with_callback` task — must be aborted before deleting the SQLite store
-    /// or replacing `client`, otherwise the DB stays locked (especially on Windows).
+    /// Joining the polling task releases its Matrix event handlers before a restart
+    /// and its SQLite references before the client or store is replaced.
     pub sync_join: Mutex<Option<JoinHandle<()>>>,
     pub room_upgrade_operation: Mutex<()>,
     pub voice_room: Mutex<Option<String>>,
@@ -116,8 +116,7 @@ pub struct AppState {
     /// a muted room would never light up its unread indicator.
     ///
     /// Mutation points:
-    ///   - Incremented in the `OriginalSyncRoomMessageEvent` handler in
-    ///     `start_sync`, for non-self messages.
+    ///   - Incremented in `register_room_message_handler` for incoming messages.
     ///   - Cleared in `send_room_read_receipt` (local send).
     ///   - Cleared in the `SyncReceiptEvent` handler in `start_sync`
     ///     when a receipt for our MXID arrives (covers reads on other

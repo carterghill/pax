@@ -62,6 +62,7 @@ use super::message_display::{
     reply_to_from_message_relation, thread_root_from_message_relation, thread_summary_from_bundle,
     MessageDisplayExtract, MessageThreadTarget,
 };
+use super::sync_handlers::SyncHandlers;
 use super::{
     direct_calls::{call_notice, CALL_EVENT},
     fmt_error_chain, get_client, resolve_room,
@@ -1711,90 +1712,39 @@ pub async fn remove_room_reaction(
     Err("You do not have a matching reaction to remove on this event.".to_string())
 }
 
-#[tauri::command]
-pub async fn start_sync(
-    state: State<'_, Arc<AppState>>,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    let _operation = state.encryption.operation.lock().await;
-    let client = get_client(&state).await?;
+#[cfg(test)]
+#[path = "sync_restart_tests.rs"]
+mod sync_restart_tests;
 
-    // `AppHandle::clone` bumps Tao's `Rc<EventLoopRunner>` — `Rc` is not thread-safe.
-    // Matrix runs `sync_with_callback` and event handlers on tokio worker threads; cloning
-    // `AppHandle` there races the refcount (UB), which surfaces as failed `Rc::inc_strong`
-    // checks on Rust 1.81+. Share one handle with `Arc::clone` from background threads instead.
-    let app = Arc::new(app);
+enum RoomMessageUpdate {
+    Message(RoomMessagePayload),
+    Edit(MessageEditPayload),
+    RssFeedChanged(String),
+}
 
-    {
-        let mut sync_running = state.sync_running.lock().await;
-        if *sync_running {
-            log::warn!("start_sync: sync loop already running, skipping");
-            return Ok(());
-        }
-        *sync_running = true;
-    }
-
-    state.encryption.start(&client, app.clone()).await;
-
-    {
-        let app = app.clone();
-        let presence = state.presence.clone();
-        let self_id = client.user_id().map(ToOwned::to_owned);
-        client.add_event_handler(move |event: PresenceEvent| {
-            let app = app.clone();
-            let presence = presence.clone();
-            let is_self = self_id.as_ref() == Some(&event.sender);
-            async move {
-                if !is_self {
-                    presence.publish(&app, PresencePayload {
-                        user_id: event.sender.to_string(),
-                        presence: super::presence::presence_label(&event.content.presence).into(),
-                        status_msg: event.content.status_msg.filter(|msg| !msg.is_empty()),
-                    });
-                }
-            }
-        });
-    }
-
-    let ignored_users = state.ignored_users.clone();
-    let sync_ignore_revision = Arc::new(AtomicU64::new(ignored_users.revision()));
-    {
-        let ignored_users = ignored_users.clone();
-        let revision = sync_ignore_revision.clone();
-        let app = app.clone();
-        client.add_event_handler(move |ev: IgnoredUserListEvent, client: matrix_sdk::Client| {
-            let ignored_users = ignored_users.clone();
-            let revision = revision.load(Ordering::Relaxed);
-            let app = app.clone();
-            async move {
-                if let Err(error) = ignored_users.apply_sync(&app, &client, revision, ev.content).await {
-                    log::warn!("Could not reconcile the Matrix ignore list: {error}");
-                }
-            }
-        });
-    }
-
-    // Handler for incoming room messages
-    let app_handle = app.clone();
-    let avatars = state.avatars.clone();
-    let raw_unread_for_msg = state.raw_unread_messages.clone();
-    let pending_reads_for_msg = state.pending_unavailable_reads.clone();
-    let self_user_id_for_msg = client.user_id().map(|u| u.to_owned());
-    let ignored_for_msg = ignored_users.clone();
-    client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
-        let app = app_handle.clone();
+fn register_room_message_handler(
+    handlers: &mut SyncHandlers,
+    avatars: Arc<crate::avatars::AvatarService>,
+    raw_unread: super::unread::RawUnreadMessageCounts,
+    pending_reads: super::unavailable_messages::PendingUnavailableReads,
+    ignored: Arc<super::ignored_users::IgnoredUsers>,
+    publish: impl Fn(RoomMessageUpdate) + Clone + Send + Sync + 'static,
+) {
+    let self_user_id = handlers.client.user_id().map(ToOwned::to_owned);
+    handlers.add(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
+        let publish = publish.clone();
         let avatars = avatars.clone();
-        let raw_unread = raw_unread_for_msg.clone();
-        let pending_reads = pending_reads_for_msg.clone();
-        let self_uid = self_user_id_for_msg.clone();
-        let ignored = ignored_for_msg.clone();
+        let raw_unread = raw_unread.clone();
+        let pending_reads = pending_reads.clone();
+        let self_uid = self_user_id.clone();
+        let ignored = ignored.clone();
         async move {
             if ignored.users(&room.client()).await.contains(&ev.sender) {
                 return;
             }
             if super::rss::activity::hides_live_message(&room, &ev).await {
                 if reply_to_from_message_relation(&ev.content.relates_to).is_some() {
-                    let _ = app.emit(super::rss::RSS_FEED_CHANGED, room.room_id().as_str());
+                    publish(RoomMessageUpdate::RssFeedChanged(room.room_id().to_string()));
                 }
                 return;
             }
@@ -1877,7 +1827,7 @@ pub async fn start_sync(
                     video_height: json_u32(ext.video_height),
                     unsupported_matrix_msgtype,
                 };
-                let _ = app.emit("room-message-edit", payload);
+                publish(RoomMessageUpdate::Edit(payload));
                 return;
             }
 
@@ -1949,9 +1899,90 @@ pub async fn start_sync(
                     mentions_room: ext.mentions_room,
                 },
             };
-            let _ = app.emit("room-message", payload);
+            publish(RoomMessageUpdate::Message(payload));
         }
     });
+}
+
+#[tauri::command]
+pub async fn start_sync(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _operation = state.encryption.operation.lock().await;
+    let client = get_client(&state).await?;
+
+    // `AppHandle::clone` bumps Tao's `Rc<EventLoopRunner>` — `Rc` is not thread-safe.
+    // Matrix runs `sync_with_callback` and event handlers on tokio worker threads; cloning
+    // `AppHandle` there races the refcount (UB), which surfaces as failed `Rc::inc_strong`
+    // checks on Rust 1.81+. Share one handle with `Arc::clone` from background threads instead.
+    let app = Arc::new(app);
+
+    {
+        let mut sync_running = state.sync_running.lock().await;
+        if *sync_running {
+            log::warn!("start_sync: sync loop already running, skipping");
+            return Ok(());
+        }
+        *sync_running = true;
+    }
+
+    let mut handlers = SyncHandlers::new(&client);
+    state.encryption.start(&mut handlers, app.clone()).await;
+
+    {
+        let app = app.clone();
+        let presence = state.presence.clone();
+        let self_id = client.user_id().map(ToOwned::to_owned);
+        handlers.add(move |event: PresenceEvent| {
+            let app = app.clone();
+            let presence = presence.clone();
+            let is_self = self_id.as_ref() == Some(&event.sender);
+            async move {
+                if !is_self {
+                    presence.publish(&app, PresencePayload {
+                        user_id: event.sender.to_string(),
+                        presence: super::presence::presence_label(&event.content.presence).into(),
+                        status_msg: event.content.status_msg.filter(|msg| !msg.is_empty()),
+                    });
+                }
+            }
+        });
+    }
+
+    let ignored_users = state.ignored_users.clone();
+    let sync_ignore_revision = Arc::new(AtomicU64::new(ignored_users.revision()));
+    {
+        let ignored_users = ignored_users.clone();
+        let revision = sync_ignore_revision.clone();
+        let app = app.clone();
+        handlers.add(move |ev: IgnoredUserListEvent, client: matrix_sdk::Client| {
+            let ignored_users = ignored_users.clone();
+            let revision = revision.load(Ordering::Relaxed);
+            let app = app.clone();
+            async move {
+                if let Err(error) = ignored_users.apply_sync(&app, &client, revision, ev.content).await {
+                    log::warn!("Could not reconcile the Matrix ignore list: {error}");
+                }
+            }
+        });
+    }
+
+    let message_app = app.clone();
+    register_room_message_handler(
+        &mut handlers,
+        state.avatars.clone(),
+        state.raw_unread_messages.clone(),
+        state.pending_unavailable_reads.clone(),
+        ignored_users.clone(),
+        move |update| {
+            let _ = match update {
+                RoomMessageUpdate::Message(payload) => message_app.emit("room-message", payload),
+                RoomMessageUpdate::Edit(payload) => message_app.emit("room-message-edit", payload),
+                RoomMessageUpdate::RssFeedChanged(room_id) => message_app.emit(super::rss::RSS_FEED_CHANGED, room_id),
+            };
+        },
+    );
 
     // A typed member-state handler would also see the sync state snapshot.
     // Only events in the room's timeline belong in the chat history.
@@ -1959,7 +1990,7 @@ pub async fn start_sync(
         let app = app.clone();
         let pending = state.pending_unavailable_reads.clone();
         let ignored = ignored_users.clone();
-        client.add_event_handler(
+        handlers.add(
             move |event: Raw<AnySyncTimelineEvent>,
                   room: Room,
                   encryption_info: Option<EncryptionInfo>| {
@@ -2015,7 +2046,7 @@ pub async fn start_sync(
         let raw = state.raw_unread_messages.clone();
         let avatars = state.avatars.clone();
         let ignored = ignored_users.clone();
-        client.add_event_handler(
+        handlers.add(
             move |ev: matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent,
                   raw_event: matrix_sdk::event_handler::RawEvent,
                   room: Room| {
@@ -2064,7 +2095,7 @@ pub async fn start_sync(
     // Incoming emoji reactions (m.reaction) — keep message rows in sync.
     let app_handle = app.clone();
     let ignored_for_reactions = ignored_users.clone();
-    client.add_event_handler(
+    handlers.add(
         move |ev: OriginalSyncMessageLikeEvent<ReactionEventContent>, room: Room| {
             let app = app_handle.clone();
             let ignored = ignored_for_reactions.clone();
@@ -2101,7 +2132,7 @@ pub async fn start_sync(
     {
         let app = app.clone();
         let feed_event = StateEventType::from(super::rss::RSS_FEED_EVENT);
-        client.add_event_handler(
+        handlers.add(
             move |event: AnySyncStateEvent, room: Room| {
                 let app = app.clone();
                 let event_type = event.event_type();
@@ -2139,7 +2170,7 @@ pub async fn start_sync(
     let app_handle = app.clone();
     let redaction_state = state_arc.clone();
     let redaction_gate = reconcile_gate.clone();
-    client.add_event_handler(move |ev: OriginalSyncRoomRedactionEvent, room: Room| {
+    handlers.add(move |ev: OriginalSyncRoomRedactionEvent, room: Room| {
         let app = app_handle.clone();
         let state = redaction_state.clone();
         let gate = redaction_gate.clone();
@@ -2195,7 +2226,7 @@ pub async fn start_sync(
     // Handler for typing notifications
     let app_handle = app.clone();
     let ignored_for_typing = ignored_users.clone();
-    client.add_event_handler(move |ev: SyncTypingEvent, room: Room| {
+    handlers.add(move |ev: SyncTypingEvent, room: Room| {
         let app = app_handle.clone();
         let ignored = ignored_for_typing.clone();
         async move {
@@ -2238,7 +2269,7 @@ pub async fn start_sync(
         let app_h = app.clone();
         let gate_h = reconcile_gate.clone();
         let self_id = client.user_id().map(|u| u.to_string()).unwrap_or_default();
-        client.add_event_handler(move |ev: OriginalSyncRoomMemberEvent, room: Room| {
+        handlers.add(move |ev: OriginalSyncRoomMemberEvent, room: Room| {
             let state = state_h.clone();
             let app = app_h.clone();
             let gate = gate_h.clone();
@@ -2290,7 +2321,7 @@ pub async fn start_sync(
         let app_h = app.clone();
         let gate_h = reconcile_gate.clone();
         let rss_state = state_arc.clone();
-        client.add_event_handler(move |ev: OriginalSyncRoomMemberEvent, room: Room| {
+        handlers.add(move |ev: OriginalSyncRoomMemberEvent, room: Room| {
             let app = app_h.clone();
             let gate = gate_h.clone();
             let rss_state = rss_state.clone();
@@ -2343,7 +2374,7 @@ pub async fn start_sync(
         let state_h = state_arc.clone();
         let app_h = app.clone();
         let gate_h = reconcile_gate.clone();
-        client.add_event_handler(
+        handlers.add(
             move |ev: matrix_sdk::ruma::events::SyncStateEvent<SpaceChildEventContent>,
                   _room: Room| {
                 let state = state_h.clone();
@@ -2370,7 +2401,7 @@ pub async fn start_sync(
         let state_h = state_arc.clone();
         let app_h = app.clone();
         let gate_h = reconcile_gate.clone();
-        client.add_event_handler(move |_ev: GlobalAccountDataEvent<DirectEventContent>| {
+        handlers.add(move |_ev: GlobalAccountDataEvent<DirectEventContent>| {
             let state = state_h.clone();
             let app = app_h.clone();
             let gate = gate_h.clone();
@@ -2390,7 +2421,7 @@ pub async fn start_sync(
 
     {
         let app_h = app.clone();
-        client.add_event_handler(
+        handlers.add(
             move |_ev: OriginalSyncStateEvent<
                 matrix_sdk::ruma::events::room::avatar::RoomAvatarEventContent,
             >,
@@ -2409,7 +2440,7 @@ pub async fn start_sync(
     // Read-receipt handler — clears the raw-message counter for a room
     {
         let app = app.clone();
-        client.add_event_handler(
+        handlers.add(
             move |_event: matrix_sdk::ruma::events::AnyRoomAccountDataEvent,
                   raw: matrix_sdk::event_handler::RawEvent,
                   room: Room| {
@@ -2448,7 +2479,7 @@ pub async fn start_sync(
         let raw_unread = state.raw_unread_messages.clone();
         let pending = state.pending_unavailable_reads.clone();
         let self_uid = client.user_id().map(|u| u.to_owned());
-        client.add_event_handler(
+        handlers.add(
             move |ev: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
                 let raw_unread = raw_unread.clone();
                 let pending = pending.clone();
@@ -2488,7 +2519,7 @@ pub async fn start_sync(
     // iteration and set the sync's `set_presence` accordingly:
     //   - "online" → set_presence=Online  (Synapse auto-manages, like Cinny/Element)
     //   - anything else → set_presence=Offline (explicit PUTs from the frontend handle it)
-    let join = tokio::spawn(async move {
+    let join = handlers.spawn(async move {
         let mut first_sync_done = false;
         let mut sync_count: u64 = 0;
         let mut room_upgrade_attempts = super::room_upgrades::UpgradeAttempts::default();

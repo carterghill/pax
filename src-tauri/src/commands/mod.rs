@@ -40,6 +40,7 @@ pub mod rss;
 pub mod rss_preview;
 pub mod rss_search;
 pub mod space_order;
+mod sync_handlers;
 pub mod tray_indicator;
 pub mod unread;
 pub(crate) mod unread_projection;

@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::sync_handlers::SyncHandlers;
 use super::{fmt_error_chain, get_client};
 use crate::AppState;
 
@@ -81,12 +82,13 @@ impl EncryptionService {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
-    pub async fn start(&self, client: &Client, app: Arc<tauri::AppHandle>) {
+    pub(super) async fn start(&self, handlers: &mut SyncHandlers, app: Arc<tauri::AppHandle>) {
         let mut task = self.task.lock().await;
         if task.is_some() {
             return;
         }
-        if let Ok(path) = recovery_marker_path(&app, client) {
+        let client = handlers.client.clone();
+        if let Ok(path) = recovery_marker_path(&app, &client) {
             self.key_needs_save
                 .store(path.exists(), std::sync::atomic::Ordering::Release);
         }
@@ -95,7 +97,7 @@ impl EncryptionService {
         let generation = self.generation.clone();
         let session_generation = generation.load(std::sync::atomic::Ordering::Acquire);
         let request_app = app.clone();
-        client.add_event_handler(
+        handlers.add(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
                 let verification = verification.clone();
                 let generation = generation.clone();
@@ -137,7 +139,6 @@ impl EncryptionService {
             },
         );
 
-        let client = client.clone();
         let progress = self.progress.clone();
         let backup_operation = self.backup_operation.clone();
         let identity_client = client.clone();
