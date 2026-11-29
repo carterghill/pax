@@ -21,6 +21,7 @@ import { paletteDialogShellBorderStyle } from "../theme/paletteBorder";
 import Dialog from "./Dialog";
 import type { ResolvedColorScheme } from "../theme/types";
 import { spaceInitialAvatarBackground } from "../utils/userAvatarColor";
+import { submitRoomCreation, type CreatedRoom } from "../utils/roomCreation";
 
 type HistoryVisibility = "shared" | "joined" | "invited" | "world_readable";
 type GuestAccess = "can_join" | "forbidden";
@@ -157,7 +158,13 @@ export default function CreateSpaceDialog({
   const [avatarData, setAvatarData] = useState<string | null>(null);
   const [avatarMime, setAvatarMime] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [pendingSpace, setPendingSpace] = useState<CreatedRoom | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   // ── Join tab state ──
   const [searchTerm, setSearchTerm] = useState("");
@@ -279,59 +286,48 @@ export default function CreateSpaceDialog({
 
   // ── Create submission ──
   const handleCreate = useCallback(async () => {
-    if (!name.trim()) {
+    if (creatingRef.current) return;
+    if (!pendingSpace && !name.trim()) {
       setError("Space name is required.");
       return;
     }
+    creatingRef.current = true;
     setCreating(true);
     setError(null);
 
+    let created = pendingSpace;
     try {
-      const roomId = parentSpace
-        ? await invoke<string>("create_sub_space", {
-            parentSpaceId: parentSpace.id,
-            name: name.trim(),
-            topic: topic.trim() || null,
-            isPublic,
-            roomAlias: roomAlias.trim() || null,
-            federate,
-            avatarData,
-            avatarMime,
-            historyVisibility,
-            guestAccess,
-            joinRule,
-          })
-        : await invoke<string>("create_space", {
-            name: name.trim(),
-            topic: topic.trim() || null,
-            isPublic,
-            roomAlias: roomAlias.trim() || null,
-            federate,
-            avatarData,
-            avatarMime,
-            historyVisibility,
-            guestAccess,
-            joinRule,
-          });
+      created = await submitRoomCreation(pendingSpace, parentSpace?.id ?? null, {
+        name: name.trim(), topic: topic.trim() || null, avatarUrl: avatarPreview,
+        isSpace: true, roomType: "m.space", membership: "joined",
+      }, {
+        isPublic, roomAlias: roomAlias.trim() || null, federate, avatarData, avatarMime,
+        historyVisibility, guestAccess, joinRule,
+      });
+      setPendingSpace(created);
+      if (created.pendingLink) {
+        setError(`Sub-space created. Pax couldn’t confirm its link to the parent space. ${created.pendingLink.error}`);
+        return;
+      }
       await onCreated({
-        joinedRoomId: roomId,
-        optimisticRoom: buildOptimisticSpaceRoom(
-          roomId,
-          name.trim(),
-          avatarPreview,
-          parentSpace ? [parentSpace.id] : []
-        ),
+        joinedRoomId: created.room.id,
+        optimisticRoom: created.room,
       });
       onClose();
     } catch (e) {
-      setError(String(e));
+      setError(created ? `The space was created, but could not be opened. ${String(e)}` : String(e));
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }, [
     name, topic, isPublic, roomAlias, federate, avatarData, avatarMime,
-    historyVisibility, guestAccess, joinRule, onCreated, onClose, parentSpace,
+    historyVisibility, guestAccess, joinRule, onCreated, onClose, parentSpace, pendingSpace, avatarPreview,
   ]);
+
+  const handleClose = () => {
+    if (!creatingRef.current) onClose();
+  };
 
   // ── Search public spaces ──
   const handleSearch = useCallback(async () => {
@@ -536,7 +532,7 @@ export default function CreateSpaceDialog({
 
   return (
     <Dialog
-      onClose={onClose}
+      onClose={handleClose}
       aria-label="Join or create a space"
       style={{
         backgroundColor: palette.bgSecondary,
@@ -574,7 +570,8 @@ export default function CreateSpaceDialog({
                 : "Join a Space"}
           </h2>
           <button
-            onClick={onClose}
+            onClick={handleClose}
+            disabled={creating}
             style={{
               background: "none",
               border: "none",
@@ -603,6 +600,7 @@ export default function CreateSpaceDialog({
             {(["join", "create"] as const).map((tab) => (
               <button
                 key={tab}
+                disabled={creating || !!pendingSpace}
                 onClick={() => {
                   setActiveTab(tab);
                   setError(null);
@@ -892,6 +890,7 @@ export default function CreateSpaceDialog({
           {/* ═════════════════ CREATE TAB ═════════════════ */}
           {(activeTab === "create" || parentSpace) && (
             <>
+              <fieldset disabled={creating || !!pendingSpace} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
               {/* Avatar + Name row */}
               <div style={{ display: "flex", gap: 16, marginBottom: 16 }}>
                 <div style={{ flexShrink: 0, position: "relative" }}>
@@ -1165,9 +1164,11 @@ export default function CreateSpaceDialog({
                 labelStyle={labelStyle}
               />
 
-              {/* Error */}
+              </fieldset>
               {error && (
                 <div
+                  ref={errorRef}
+                  role="alert"
                   style={{
                     padding: "8px 12px",
                     backgroundColor: "rgba(237,66,69,0.15)",
@@ -1198,7 +1199,7 @@ export default function CreateSpaceDialog({
             }}
           >
             <button
-              onClick={onClose}
+              onClick={handleClose}
               disabled={creating}
               style={{
                 padding: "8px 16px",
@@ -1213,7 +1214,7 @@ export default function CreateSpaceDialog({
                 opacity: creating ? 0.5 : 1,
               }}
             >
-              Cancel
+              {pendingSpace ? "Close" : "Cancel"}
             </button>
             <button
               onClick={handleCreate}
@@ -1243,12 +1244,12 @@ export default function CreateSpaceDialog({
                     size={16}
                     style={{ animation: "spin 1s linear infinite" }}
                   />
-                  Creating…
+                  {pendingSpace?.pendingLink ? "Linking…" : pendingSpace ? "Opening…" : "Creating…"}
                 </>
               ) : (
                 <>
                   <Plus size={16} />
-                  {parentSpace ? "Create sub-space" : "Create Space"}
+                  {pendingSpace?.pendingLink ? "Retry linking" : pendingSpace ? "Open Space" : parentSpace ? "Create sub-space" : "Create Space"}
                 </>
               )}
             </button>

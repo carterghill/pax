@@ -18,6 +18,7 @@ import { paletteDialogShellBorderStyle } from "../theme/paletteBorder";
 import Dialog from "./Dialog";
 import RssFeedSearch from "./RssFeedSearch";
 import { VOICE_ROOM_TYPE } from "../utils/matrix";
+import { submitRoomCreation, type CreatedRoom } from "../utils/roomCreation";
 import type { Room } from "../types/matrix";
 import type { RoomsChangedPayload } from "../types/roomsChanged";
 import { SpaceSearchRow, type PublicSpaceResult } from "./CreateSpaceDialog";
@@ -135,9 +136,6 @@ export default function CreateRoomDialog({
       .catch(() => setCanCreateGlobally(true));
   }, [spaceId]);
 
-  const allowCreate =
-    spaceId !== null ? !!spaceId && canCreate : canCreateGlobally;
-
   const isStandaloneHome = spaceId === null;
   const { palette, typography, resolvedColorScheme } = useTheme();
 
@@ -148,7 +146,7 @@ export default function CreateRoomDialog({
   const [roomKind, setRoomKind] = useState<RoomKind>("text");
   const [feedUrl, setFeedUrl] = useState("");
   const [feedBot, setFeedBot] = useState(DEFAULT_RSS_BOT);
-  const [pendingRoom, setPendingRoom] = useState<{ room: Room; topic: string | null } | null>(null);
+  const [pendingRoom, setPendingRoom] = useState<CreatedRoom | null>(null);
   const creatingRef = useRef(false);
   const errorRef = useRef<HTMLDivElement>(null);
   const [roomAccess, setRoomAccess] = useState<SpaceRoomAccess>("space_members");
@@ -158,6 +156,7 @@ export default function CreateRoomDialog({
   const [federate, setFederate] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const allowCreate = creating || !!pendingRoom || (spaceId !== null ? !!spaceId && canCreate : canCreateGlobally);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -261,45 +260,29 @@ export default function CreateRoomDialog({
 
     let created = pendingRoom;
     try {
-      if (!created) {
-        const roomType = roomKind === "voice" ? VOICE_ROOM_TYPE : null;
-        const trimmedName = name.trim();
-        const trimmedTopic = topic.trim() || null;
-        const aliasLocal = roomAlias.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
-        const rssFeed = roomKind === "rss" ? { url: new URL(feedUrl.trim()).href, botUserId: feedBot.trim() } : null;
-        const roomId = await invoke<string>(spaceId ? "create_room_in_space" : "create_standalone_room", {
-          ...(spaceId ? { spaceId, spaceRoomAccess: roomAccess } : { roomAccess }),
-          name: trimmedName,
-          topic: trimmedTopic,
-          roomType,
-          roomAlias: aliasLocal || null,
-          historyVisibility,
-          federate,
-          rssFeed,
-        });
-        created = {
-          room: {
-            id: roomId,
-            name: trimmedName,
-            topic: trimmedTopic,
-            avatarUrl: null,
-            isSpace: false,
-            parentSpaceIds: spaceId ? [spaceId] : [],
-            roomType,
-            isRss: roomKind === "rss",
-            rssProvider: rssFeed ? { botUserId: rssFeed.botUserId } : undefined,
-            membership: "joined",
-          },
-          topic: trimmedTopic,
-        };
-        setPendingRoom(created);
+      const roomType = roomKind === "voice" ? VOICE_ROOM_TYPE : null;
+      const aliasLocal = roomAlias.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      const rssFeed = roomKind === "rss" ? { url: new URL(feedUrl.trim()).href, botUserId: feedBot.trim() } : null;
+      created = await submitRoomCreation(pendingRoom, spaceId, {
+        name: name.trim(), topic: topic.trim() || null, avatarUrl: null, isSpace: false,
+        roomType, isRss: roomKind === "rss",
+        rssProvider: rssFeed ? { botUserId: rssFeed.botUserId } : undefined,
+        membership: "joined",
+      }, {
+        ...(spaceId ? { spaceRoomAccess: roomAccess } : { roomAccess }),
+        roomType, roomAlias: aliasLocal || null, historyVisibility, federate, rssFeed,
+      });
+      setPendingRoom(created);
+      if (created.pendingLink) {
+        setError(`Room created. Pax couldn’t confirm its link to the space. ${created.pendingLink.error}`);
+        return;
       }
-      onClose();
       await onCreated({
         optimisticRoom: created.room,
-        newSpaceChildTopic: created.topic,
-        openRoomId: created.room.isRss ? created.room.id : undefined,
+        newSpaceChildTopic: created.room.topic,
+        openRoomId: created.room.isRss || (pendingRoom && !pendingRoom.pendingLink) ? created.room.id : undefined,
       });
+      onClose();
     } catch (e) {
       setError(created ? `The room was created, but could not be opened. ${String(e)}` : String(e));
     } finally {
@@ -322,13 +305,9 @@ export default function CreateRoomDialog({
     onClose,
   ]);
 
-  const handleClose = useCallback(async () => {
-    if (creatingRef.current) return;
-    if (pendingRoom) {
-      await onCreated({ optimisticRoom: pendingRoom.room, newSpaceChildTopic: pendingRoom.topic, openRoomId: pendingRoom.room.id });
-    }
-    onClose();
-  }, [pendingRoom, onCreated, onClose]);
+  const handleClose = () => {
+    if (!creatingRef.current) onClose();
+  };
 
   const handleSearch = useCallback(async () => {
     homeserverAutoStaleRef.current = true;
@@ -522,7 +501,7 @@ export default function CreateRoomDialog({
 
   return (
     <Dialog
-      onClose={() => { void handleClose().catch((e) => setError(String(e))); }}
+      onClose={handleClose}
       aria-label="Join or create a room"
       style={{
         backgroundColor: palette.bgSecondary,
@@ -555,7 +534,7 @@ export default function CreateRoomDialog({
             {allowCreate ? "Add a Room" : "Join a Room"}
           </h2>
           <button
-            onClick={() => { void handleClose().catch((e) => setError(String(e))); }}
+            onClick={handleClose}
             disabled={creating}
             aria-label="Close"
             style={{
@@ -1191,7 +1170,7 @@ export default function CreateRoomDialog({
           >
             <button
               type="button"
-              onClick={() => { void handleClose().catch((e) => setError(String(e))); }}
+              onClick={handleClose}
               disabled={creating}
               style={{
                 padding: "8px 16px",
@@ -1206,7 +1185,7 @@ export default function CreateRoomDialog({
                 opacity: creating ? 0.5 : 1,
               }}
             >
-              {pendingRoom ? "Open Room" : "Cancel"}
+              {pendingRoom ? "Close" : "Cancel"}
             </button>
             <button
               type="button"
@@ -1231,12 +1210,12 @@ export default function CreateRoomDialog({
               {creating ? (
                 <>
                   <Loader2 size={16} style={{ animation: "spin 1s linear infinite" }} />
-                  Creating…
+                  {pendingRoom?.pendingLink ? "Linking…" : pendingRoom ? "Opening…" : "Creating…"}
                 </>
               ) : (
                 <>
                   <Plus size={16} />
-                  {pendingRoom ? "Open Room" : "Create Room"}
+                  {pendingRoom?.pendingLink ? "Retry linking" : pendingRoom ? "Open Room" : "Create Room"}
                 </>
               )}
             </button>

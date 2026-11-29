@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::AppState;
 
-use super::room_settings::build_chat_room_creation_content;
+use super::room_settings::{build_chat_room_creation_content, http_get_room_state};
 use super::rss::{add_feed_to_creation, RssFeedConfig};
 use super::{get_authed_client, upload_media_b64};
 
@@ -23,13 +23,7 @@ struct SpaceCreationParams<'a> {
     extra_initial_state: Vec<serde_json::Value>,
 }
 
-/// Build the createRoom body, send it, and return the new room ID.
-async fn create_space_room(
-    http_client: &reqwest::Client,
-    homeserver: &str,
-    access_token: &str,
-    params: SpaceCreationParams<'_>,
-) -> Result<String, String> {
+fn space_creation_body(params: SpaceCreationParams<'_>) -> serde_json::Value {
     let mut initial_state = params.extra_initial_state;
 
     if let Some(mxc) = params.avatar_mxc {
@@ -73,15 +67,20 @@ async fn create_space_room(
         }
     }
 
-    let effective_join_rule = params
-        .join_rule
-        .unwrap_or(if params.is_public { "public" } else { "invite" });
+    let effective_join_rule =
+        params
+            .join_rule
+            .unwrap_or(if params.is_public { "public" } else { "invite" });
     let preset = if effective_join_rule == "public" {
         "public_chat"
     } else {
         "private_chat"
     };
-    let visibility = if params.is_public { "public" } else { "private" };
+    let visibility = if params.is_public {
+        "public"
+    } else {
+        "private"
+    };
 
     let mut body = serde_json::json!({
         "name": params.name,
@@ -109,6 +108,15 @@ async fn create_space_room(
         }
     }
 
+    body
+}
+
+async fn post_create_room(
+    http_client: &reqwest::Client,
+    homeserver: &str,
+    access_token: &str,
+    body: &serde_json::Value,
+) -> Result<String, String> {
     let create_url = format!(
         "{}/_matrix/client/v3/createRoom",
         homeserver.trim_end_matches('/')
@@ -118,10 +126,10 @@ async fn create_space_room(
         .post(&create_url)
         .timeout(Duration::from_secs(30))
         .bearer_auth(access_token)
-        .json(&body)
+        .json(body)
         .send()
         .await
-        .map_err(|e| format!("Failed to create space: {}", super::fmt_error_chain(&e)))?;
+        .map_err(|e| format!("Failed to create room: {}", super::fmt_error_chain(&e)))?;
 
     let status = resp.status();
     let resp_body: serde_json::Value = resp
@@ -169,23 +177,99 @@ async fn link_space_child(
         .json(&child_content)
         .send()
         .await
-        .map_err(|e| {
-            format!(
-                "Room created but failed to link to space: {}",
-                super::fmt_error_chain(&e)
-            )
-        })?;
+        .map_err(|e| format!("Failed to update the space: {}", super::fmt_error_chain(&e)))?;
 
     if !child_resp.status().is_success() {
         let status = child_resp.status();
         let text = child_resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Room created ({}) but linking to space failed ({}): {}",
-            child_room_id, status, text
-        ));
+        return Err(format!("Failed to update the space ({}): {}", status, text));
     }
 
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedSpaceChild {
+    room_id: String,
+    link_error: Option<String>,
+}
+
+async fn create_space_child(
+    http: &reqwest::Client,
+    homeserver: &str,
+    token: &str,
+    parent: &str,
+    server_name: &str,
+    body: &serde_json::Value,
+) -> Result<CreatedSpaceChild, String> {
+    let room_id = post_create_room(http, homeserver, token, body).await?;
+    let link_error = link_space_child(http, homeserver, token, parent, &room_id, server_name)
+        .await
+        .err();
+    log::info!(
+        "Created {room_id} for space {parent} (link confirmed: {})",
+        link_error.is_none()
+    );
+    Ok(CreatedSpaceChild {
+        room_id,
+        link_error,
+    })
+}
+
+async fn ensure_created_child_link(
+    http: &reqwest::Client,
+    homeserver: &str,
+    token: &str,
+    parent: &str,
+    child: &str,
+    server_name: &str,
+) -> Result<(), String> {
+    // A lost PUT response can leave a perfectly good link, possibly already reordered.
+    let path = format!("m.space.child/{}", urlencoding::encode(child));
+    let existing = http_get_room_state(http, homeserver, token, parent, &path).await?;
+    if existing
+        .as_ref()
+        .and_then(|content| content["via"].as_array())
+        .is_some_and(|via| !via.is_empty())
+    {
+        return Ok(());
+    }
+    link_space_child(http, homeserver, token, parent, child, server_name).await
+}
+
+fn space_routing_server<'a>(
+    parent: &'a str,
+    ac: &'a super::AuthedClient,
+) -> Result<&'a str, String> {
+    if let Some((_, server)) = parent.split_once(':') {
+        return Ok(server);
+    }
+    ac.client
+        .user_id()
+        .map(|id| id.server_name().as_str())
+        .ok_or_else(|| "Not logged in".into())
+}
+
+#[tauri::command]
+pub async fn retry_created_space_child_link(
+    state: State<'_, Arc<AppState>>,
+    parent_space_id: String,
+    child_room_id: String,
+) -> Result<(), String> {
+    if parent_space_id == child_room_id {
+        return Err("A space cannot be its own child.".into());
+    }
+    let ac = get_authed_client(&state).await?;
+    ensure_created_child_link(
+        &state.http_client,
+        &ac.homeserver,
+        &ac.access_token,
+        &parent_space_id,
+        &child_room_id,
+        space_routing_server(&parent_space_id, &ac)?,
+    )
+    .await
 }
 
 /// Check whether the logged-in user is allowed to create rooms on the homeserver.
@@ -251,24 +335,20 @@ pub async fn create_space(
         _ => None,
     };
 
-    let room_id = create_space_room(
-        &state.http_client,
-        &ac.homeserver,
-        &ac.access_token,
-        SpaceCreationParams {
-            name: &name,
-            topic: topic.as_deref(),
-            is_public,
-            room_alias: room_alias.as_deref(),
-            federate,
-            avatar_mxc: avatar_mxc.as_deref(),
-            history_visibility: history_visibility.as_deref(),
-            guest_access: guest_access.as_deref(),
-            join_rule: join_rule.as_deref(),
-            extra_initial_state: Vec::new(),
-        },
-    )
-    .await?;
+    let body = space_creation_body(SpaceCreationParams {
+        name: &name,
+        topic: topic.as_deref(),
+        is_public,
+        room_alias: room_alias.as_deref(),
+        federate,
+        avatar_mxc: avatar_mxc.as_deref(),
+        history_visibility: history_visibility.as_deref(),
+        guest_access: guest_access.as_deref(),
+        join_rule: join_rule.as_deref(),
+        extra_initial_state: Vec::new(),
+    });
+    let room_id =
+        post_create_room(&state.http_client, &ac.homeserver, &ac.access_token, &body).await?;
 
     log::info!(
         "create_space: created '{}' → {} (public={}, federate={})",
@@ -300,7 +380,7 @@ pub async fn create_sub_space(
     history_visibility: Option<String>,
     guest_access: Option<String>,
     join_rule: Option<String>,
-) -> Result<String, String> {
+) -> Result<CreatedSpaceChild, String> {
     if !can_manage_space_children_for_user(&state, &parent_space_id).await? {
         return Err(
             "You don't have permission to add rooms to this space (insufficient power level). Ask a space admin to raise your level or create the sub-space for you.".to_string(),
@@ -309,11 +389,7 @@ pub async fn create_sub_space(
 
     let ac = get_authed_client(&state).await?;
 
-    let server_name = parent_space_id
-        .split(':')
-        .nth(1)
-        .unwrap_or("localhost")
-        .to_string();
+    let server_name = space_routing_server(&parent_space_id, &ac)?;
 
     let avatar_mxc = match (&avatar_data, &avatar_mime) {
         (Some(data), Some(mime)) => {
@@ -326,48 +402,32 @@ pub async fn create_sub_space(
         "type": "m.space.parent",
         "state_key": parent_space_id,
         "content": {
-            "via": [server_name.clone()],
+            "via": [server_name],
             "canonical": true,
         }
     });
 
-    let room_id = create_space_room(
-        &state.http_client,
-        &ac.homeserver,
-        &ac.access_token,
-        SpaceCreationParams {
-            name: &name,
-            topic: topic.as_deref(),
-            is_public,
-            room_alias: room_alias.as_deref(),
-            federate,
-            avatar_mxc: avatar_mxc.as_deref(),
-            history_visibility: history_visibility.as_deref(),
-            guest_access: guest_access.as_deref(),
-            join_rule: join_rule.as_deref(),
-            extra_initial_state: vec![parent_event],
-        },
-    )
-    .await?;
-
-    link_space_child(
+    let body = space_creation_body(SpaceCreationParams {
+        name: &name,
+        topic: topic.as_deref(),
+        is_public,
+        room_alias: room_alias.as_deref(),
+        federate,
+        avatar_mxc: avatar_mxc.as_deref(),
+        history_visibility: history_visibility.as_deref(),
+        guest_access: guest_access.as_deref(),
+        join_rule: join_rule.as_deref(),
+        extra_initial_state: vec![parent_event],
+    });
+    create_space_child(
         &state.http_client,
         &ac.homeserver,
         &ac.access_token,
         &parent_space_id,
-        &room_id,
-        &server_name,
+        server_name,
+        &body,
     )
-    .await?;
-
-    log::info!(
-        "create_sub_space: created '{}' → {} under parent {}",
-        name,
-        room_id,
-        parent_space_id
-    );
-
-    Ok(room_id)
+    .await
 }
 
 /// Check whether the logged-in user has permission to add/remove children
@@ -472,7 +532,7 @@ pub async fn create_room_in_space(
     history_visibility: Option<String>,
     federate: bool,
     rss_feed: Option<RssFeedConfig>,
-) -> Result<String, String> {
+) -> Result<CreatedSpaceChild, String> {
     if !can_manage_space_children_for_user(&state, &space_id).await? {
         return Err(
             "You don't have permission to add rooms to this space (insufficient power level). Ask a space admin to raise your level or create the channel for you.".to_string(),
@@ -481,12 +541,7 @@ pub async fn create_room_in_space(
 
     let ac = get_authed_client(&state).await?;
 
-    // Derive the server name from the space ID (e.g. "!abc:matrix.example.com" → "matrix.example.com")
-    let server_name = space_id
-        .split(':')
-        .nth(1)
-        .unwrap_or("localhost")
-        .to_string();
+    let server_name = space_routing_server(&space_id, &ac)?;
 
     // Build initial state
     let mut initial_state: Vec<serde_json::Value> = Vec::new();
@@ -496,7 +551,7 @@ pub async fn create_room_in_space(
         "type": "m.space.parent",
         "state_key": space_id,
         "content": {
-            "via": [server_name.clone()],
+            "via": [server_name],
             "canonical": true,
         }
     }));
@@ -580,59 +635,15 @@ pub async fn create_room_in_space(
         ac.client.user_id().ok_or("Not logged in")?,
     )?;
 
-    // Create the room
-    let create_url = format!(
-        "{}/_matrix/client/v3/createRoom",
-        ac.homeserver
-    );
-
-    let resp = state
-        .http_client
-        .post(&create_url)
-        .timeout(Duration::from_secs(30))
-        .bearer_auth(&ac.access_token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to create room: {}", super::fmt_error_chain(&e)))?;
-
-    let status = resp.status();
-    let resp_body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse create response: {e}"))?;
-
-    if !status.is_success() {
-        let errcode = resp_body["errcode"].as_str().unwrap_or("UNKNOWN");
-        let error = resp_body["error"].as_str().unwrap_or("Unknown error");
-        return Err(format!("{}: {}", errcode, error));
-    }
-
-    let new_room_id = resp_body["room_id"]
-        .as_str()
-        .ok_or("No room_id in create response")?
-        .to_string();
-
-    link_space_child(
+    create_space_child(
         &state.http_client,
         &ac.homeserver,
         &ac.access_token,
         &space_id,
-        &new_room_id,
-        &server_name,
+        server_name,
+        &body,
     )
-    .await?;
-
-    log::info!(
-        "create_room_in_space: created '{}' → {} in space {} (access={}, type={:?})",
-        name,
-        new_room_id,
-        space_id,
-        access,
-        room_type,
-    );
-
-    Ok(new_room_id)
+    .await
 }
 
 /// Create a normal room not attached to any space (appears under the global Home list).
@@ -709,37 +720,7 @@ pub async fn create_standalone_room(
         ac.client.user_id().ok_or("Not logged in")?,
     )?;
 
-    let create_url = format!(
-        "{}/_matrix/client/v3/createRoom",
-        ac.homeserver
-    );
-
-    let resp = state
-        .http_client
-        .post(&create_url)
-        .timeout(Duration::from_secs(30))
-        .bearer_auth(&ac.access_token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to create room: {}", super::fmt_error_chain(&e)))?;
-
-    let status = resp.status();
-    let resp_body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse create response: {e}"))?;
-
-    if !status.is_success() {
-        let errcode = resp_body["errcode"].as_str().unwrap_or("UNKNOWN");
-        let error = resp_body["error"].as_str().unwrap_or("Unknown error");
-        return Err(format!("{}: {}", errcode, error));
-    }
-
-    let new_room_id = resp_body["room_id"]
-        .as_str()
-        .ok_or("No room_id in create response")?
-        .to_string();
+    let new_room_id = post_create_room(&state.http_client, &ac.homeserver, &ac.access_token, &body).await?;
 
     log::info!(
         "create_standalone_room: created '{}' → {} (access={}, type={:?})",
@@ -999,4 +980,89 @@ and tombstone the child relationship."
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+    use crate::commands::pax_auth::tests::Server;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn failed_child_link_retries_with_one_create_and_preserves_an_acknowledged_link() {
+        let server = Server::start().await;
+        let http = reqwest::Client::new();
+        let parent = "!parent:example.org";
+        let child = "!created:example.org";
+        let create = "/_matrix/client/v3/createRoom";
+        let link = format!("/_matrix/client/v3/rooms/{parent}/state/m.space.child/{child}");
+        let respond = |method: &str, path: &str, status, value| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .route_overrides
+                .insert((method.to_owned(), path.to_owned()), (status, value));
+        };
+        respond("POST", create, 200, json!({"room_id":child}));
+        respond("PUT", &link, 403, json!({"errcode":"M_FORBIDDEN"}));
+        let created = create_space_child(
+            &http,
+            &server.home,
+            "token",
+            parent,
+            "example.org",
+            &json!({"name":"Design"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.room_id, child);
+        assert!(created.link_error.unwrap().contains("403"));
+
+        respond("GET", &link, 404, json!({"errcode":"M_NOT_FOUND"}));
+        respond("PUT", &link, 200, json!({"event_id":"$linked"}));
+        ensure_created_child_link(
+            &http,
+            &server.home,
+            "token",
+            parent,
+            &created.room_id,
+            "example.org",
+        )
+        .await
+        .unwrap();
+        respond(
+            "GET",
+            &link,
+            200,
+            json!({"via":["example.org"],"suggested":true,"order":"a"}),
+        );
+        ensure_created_child_link(
+            &http,
+            &server.home,
+            "token",
+            parent,
+            &created.room_id,
+            "example.org",
+        )
+        .await
+        .unwrap();
+
+        let state = server.state.lock().unwrap();
+        let requests: Vec<_> = state
+            .requests
+            .iter()
+            .map(|(method, path, _)| (method.as_str(), path.as_str()))
+            .collect();
+        assert_eq!(
+            requests,
+            [
+                ("POST", create),
+                ("PUT", &link),
+                ("GET", &link),
+                ("PUT", &link),
+                ("GET", &link)
+            ]
+        );
+    }
 }

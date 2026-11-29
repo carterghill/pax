@@ -528,6 +528,7 @@ pub fn run() {
             commands::room_creation::create_sub_space,
             commands::room_creation::can_manage_space_children,
             commands::room_creation::create_room_in_space,
+            commands::room_creation::retry_created_space_child_link,
             commands::room_creation::create_standalone_room,
             commands::rss::setup_rss_feed,
             commands::rss::get_rss_feed_status,
