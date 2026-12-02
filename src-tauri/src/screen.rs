@@ -603,9 +603,8 @@ impl windows_capture::capture::GraphicsCaptureApiHandler for ScreenCaptureHandle
     }
 }
 
-/// Libwebrtc DesktopCapturer path (macOS/Linux) or fallback on Windows.
-#[allow(dead_code)]
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+/// Libwebrtc DesktopCapturer path on macOS and fallback on Windows.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 async fn start_screen_capture_libwebrtc_or_fallback(
     room: Arc<livekit::Room>,
     mode: ScreenShareMode,
@@ -827,14 +826,11 @@ async fn start_screen_capture_libwebrtc_or_fallback(
         _shutdown: shutdown,
         _capturer_thread: Some(capturer_thread),
         _audio_capture_thread: audio_capture_thread,
-        #[cfg(target_os = "linux")]
-        _linux_portal_session: None,
     })
 }
 
 /// Fallback screen capture using the screenshots crate when libwebrtc DesktopCapturer fails.
-#[allow(dead_code)]
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 async fn start_screen_capture_screenshots_fallback(
     room: Arc<livekit::Room>,
 ) -> Result<ScreenShareHandle, String> {
@@ -947,8 +943,6 @@ async fn start_screen_capture_screenshots_fallback(
         _shutdown: shutdown,
         _capturer_thread: Some(capturer_thread),
         _audio_capture_thread: audio_capture_thread,
-        #[cfg(target_os = "linux")]
-        _linux_portal_session: None,
     })
 }
 
@@ -1266,7 +1260,7 @@ async fn start_screen_capture_linux(
 
     // --- 3. Spawn frame-pulling thread ---
     // Resolution hint for signaling — actual frames come at native size from GStreamer
-    let resolution = livekit::webrtc::video_source::VideoResolution {
+    let resolution = VideoResolution {
         width: 1920,
         height: 1080,
     };
@@ -1341,8 +1335,7 @@ async fn start_screen_capture_linux(
                 }
 
                 // Copy I420 data directly into a LiveKit I420Buffer
-                let mut i420 =
-                    livekit::webrtc::video_frame::I420Buffer::new(out_w as u32, out_h as u32);
+                let mut i420 = I420Buffer::new(out_w as u32, out_h as u32);
                 let (dst_y, dst_u, dst_v) = i420.data_mut();
 
                 let y_size = (out_w * out_h) as usize;
@@ -1355,8 +1348,8 @@ async fn start_screen_capture_linux(
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
                     .as_micros() as i64;
-                let vf = livekit::webrtc::video_frame::VideoFrame {
-                    rotation: livekit::webrtc::video_frame::VideoRotation::VideoRotation0,
+                let vf = VideoFrame {
+                    rotation: VideoRotation::VideoRotation0,
                     timestamp_us: now,
                     buffer: i420,
                 };
@@ -1381,7 +1374,7 @@ async fn start_screen_capture_linux(
     // --- 4. Publish video track ---
     let track = LocalVideoTrack::create_video_track(
         "screenshare",
-        livekit::webrtc::video_source::RtcVideoSource::Native(video_source.clone()),
+        RtcVideoSource::Native(video_source.clone()),
     );
 
     let codec = crate::codec::resolve_screen_share_codec();
