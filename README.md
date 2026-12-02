@@ -24,6 +24,12 @@ Run `npm ci` from the checkout to install the JavaScript dependencies. For devel
 | `npm run build:linux` | Linux with Docker | Debian and pacman packages for ARM64 and x86_64 under `src-tauri/target/linux-packages/`. |
 | `npm run build:windows` | Windows ARM64 or x64 | Standard x64 and ARM64 setup EXEs in `release/windows/`, plus an NVENC setup EXE for each architecture when `cuda.h` is available. |
 
+### macOS distribution
+
+Share the DMG from `src-tauri/target/release/bundle/dmg/`. The default build ad-hoc signs the complete app before packaging it. On first launch of a downloaded copy, macOS may require approval under **System Settings → Privacy & Security → Open Anyway**.
+
+For distribution with Apple verification, set `APPLE_SIGNING_IDENTITY` to your installed Developer ID Application identity and configure notarization credentials before running the same build command. [Tauri macOS signing guide](https://v2.tauri.app/distribute/sign/macos/)
+
 ### Windows setup
 
 In Visual Studio Installer, enable **Desktop development with C++**, the Windows SDK, and the MSVC C++ build tools for **both x64/x86 and ARM64**. Run the following command once from the checkout to add both targets to the active Rust toolchain.
