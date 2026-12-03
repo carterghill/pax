@@ -1,4 +1,4 @@
-use super::{setup_mic_input, AudioState, NoiseProcessor, SAMPLE_RATE};
+use super::{setup_mic_input, AudioState, MicCapture, NoiseProcessor, SAMPLE_RATE};
 use crate::AppState;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -85,8 +85,11 @@ pub(crate) async fn start_audio_recording(
         let audio_session = ();
         let stream = setup_mic_input(
             Arc::new(Mutex::new(AudioState::default())),
-            Arc::new(Mutex::new(NoiseProcessor::new())),
-            frames,
+            MicCapture {
+                noise: Arc::new(Mutex::new(NoiseProcessor::new())),
+                echo: None,
+                frames,
+            },
             input_device_id.as_deref(),
         )?;
         stream.play()?;

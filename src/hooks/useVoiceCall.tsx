@@ -5,6 +5,7 @@ import type { RemoteCallVideo } from "../utils/callVideoLayout";
 import { useCallCamera } from "./useCallCamera";
 import { playSound } from "react-sounds";
 import { getStoredVolume } from "./useUserVolume";
+import { getStoredEchoCancellation, setStoredEchoCancellation } from "./voicePreferences";
 import {
   AudioDeviceList,
   getStoredAudioDevicePreferences,
@@ -69,6 +70,7 @@ export interface ScreenShareWindowOption {
 }
 
 export interface VoiceCallActions {
+  setEchoCancellation: (enabled: boolean) => Promise<void>;
   connect: (
     roomId: string,
     options?: { forceReconnect?: boolean; replaceOtherSessions?: boolean | "required"; onJoined?: (membershipEventId: string) => void },
@@ -94,12 +96,25 @@ export interface VoiceCallActions {
 
 /** Full return type of useVoiceCall — state + actions. */
 export type VoiceCall = VoiceCallState & VoiceCallActions & ReturnType<typeof useCallCamera> & {
+  echoCancellation: boolean;
   screenSharingOwners: string[];
   remoteParticipants: VoiceParticipant[];
   localParticipant: VoiceParticipant | null;
 };
 
 export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
+  const [echoCancellation, setEchoEnabled] = useState(getStoredEchoCancellation);
+  useEffect(() => {
+    invoke<void>("set_echo_cancellation", { enabled: getStoredEchoCancellation() })
+      .catch((error) => console.error("Could not restore echo cancellation", error));
+  }, []);
+
+  const setEchoCancellation = useCallback(async (enabled: boolean) => {
+    await invoke<void>("set_echo_cancellation", { enabled });
+    setStoredEchoCancellation(enabled);
+    setEchoEnabled(enabled);
+  }, []);
+
   const [state, setState] = useState<VoiceCallState>({
     targetRoomId: null,
     isReconnecting: false,
@@ -501,6 +516,8 @@ export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
     toggleMic,
     toggleDeafen,
     toggleNoiseSuppression,
+    echoCancellation,
+    setEchoCancellation,
     startScreenShare,
     enumerateScreenShareWindows,
     stopScreenShare,

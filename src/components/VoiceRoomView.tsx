@@ -1155,6 +1155,8 @@ export function VoiceCallPanel({
                     setNoiseSuppressionConfig={onSetNoiseSuppressionConfig}
                     toggleNoiseSuppression={onToggleNoiseSuppression}
                     isNoiseSuppressed={callState.isNoiseSuppressed}
+                    echoCancellation={callState.echoCancellation}
+                    setEchoCancellation={callState.setEchoCancellation}
                     onAfterDevicePreferenceChange={reconnectAfterDeviceChange}
                   />
                 )}

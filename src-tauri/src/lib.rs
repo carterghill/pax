@@ -603,6 +603,7 @@ pub fn run() {
             commands::voice_matrix::voice_toggle_mic,
             commands::voice_matrix::voice_toggle_deafen,
             commands::voice_matrix::voice_toggle_noise_suppression,
+            voice::echo::set_echo_cancellation,
             voice::camera::voice_start_camera,
             voice::camera::voice_stop_camera,
             voice::camera::voice_camera_frame,

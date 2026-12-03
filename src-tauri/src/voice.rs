@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 use tokio::time::{interval_at, Instant as TokioInstant, MissedTickBehavior};
 
 pub(crate) mod camera;
+pub(crate) mod echo;
 pub(crate) mod peer;
 mod playback;
 pub(crate) mod recording;
@@ -375,7 +376,7 @@ impl VoiceManager {
             attempt_id,
             ..AudioState::default()
         }));
-        // 1. Create audio source for mic
+        // Pax processes the mic against its own speaker mix before publishing.
         let audio_source = NativeAudioSource::new(
             AudioSourceOptions {
                 echo_cancellation: false,
@@ -951,9 +952,15 @@ fn start_call_audio(
     let (tx, rx) = mpsc::channel(10);
     let noise_proc = Arc::new(Mutex::new(NoiseProcessor::new()));
     noise_proc.lock().set_enabled(audio_state.lock().noise_suppression_enabled);
-    let input = setup_mic_input(audio_state.clone(), noise_proc.clone(), tx, input_device_id)
+    let (render_reference, echo) = echo::call_echo();
+    let capture = MicCapture {
+        noise: noise_proc.clone(),
+        echo: Some(echo),
+        frames: tx,
+    };
+    let input = setup_mic_input(audio_state.clone(), capture, input_device_id)
         .map_err(|error| format!("Failed to open microphone: {error}"))?;
-    let output = setup_speaker_output(audio_state.clone(), output_device_id)
+    let output = setup_speaker_output(audio_state.clone(), render_reference, output_device_id)
         .map_err(|error| format!("Failed to open speakers: {error}"))?;
     input.play().map_err(|error| format!("Mic stream error: {error}"))?;
     output.play().map_err(|error| format!("Speaker stream error: {error}"))?;
@@ -1779,49 +1786,57 @@ impl NoiseProcessor {
     }
 }
 
-/// Drain completed 480-sample frames from `buf`, apply noise suppression + RMS, and send.
-/// Shared between the resampling and non-resampling mic input paths.
-fn drain_and_send_frames(
-    buf: &mut Vec<i16>,
-    frame_size: usize,
-    is_muted: bool,
-    noise_suppression_enabled: bool,
-    noise_proc: &Arc<Mutex<NoiseProcessor>>,
-    audio_state: &Arc<Mutex<AudioState>>,
-    frame_tx: &mpsc::Sender<Vec<i16>>,
-) {
-    while buf.len() >= frame_size {
-        let mut samples: Vec<i16> = buf.drain(..frame_size).collect();
-        if noise_suppression_enabled && !is_muted {
-            let mut np = noise_proc.lock();
-            np.set_enabled(true);
-            np.process_i16_in_place(&mut samples[..]);
-        } else {
-            let mut np = noise_proc.lock();
-            np.set_enabled(false);
-        }
-        {
-            let inst = rms_i16_normalized(&samples);
+struct MicCapture {
+    noise: Arc<Mutex<NoiseProcessor>>,
+    echo: Option<echo::EchoCanceller>,
+    frames: mpsc::Sender<Vec<i16>>,
+}
+
+impl MicCapture {
+    fn send_frames(
+        &mut self,
+        buf: &mut Vec<i16>,
+        is_muted: bool,
+        suppress_noise: bool,
+        audio_state: &Mutex<AudioState>,
+        capture_delay: Duration,
+    ) {
+        let frame_size = SAMPLES_PER_10MS as usize;
+        while buf.len() >= frame_size {
+            let mut samples: Vec<i16> = buf.drain(..frame_size).collect();
+            if let Some(echo) = &mut self.echo {
+                echo.process(&mut samples, capture_delay, echo::enabled());
+            }
+            if is_muted {
+                // The adaptive filter can have a tail from the frame before mute.
+                samples.fill(0);
+            }
+            {
+                let mut noise = self.noise.lock();
+                noise.set_enabled(suppress_noise && !is_muted);
+                noise.process_i16_in_place(&mut samples);
+            }
+            let level = rms_i16_normalized(&samples);
             let mut st = audio_state.lock();
-            st.local_mic_level_smooth = ema_speaking_level(st.local_mic_level_smooth, inst);
+            st.local_mic_level_smooth = ema_speaking_level(st.local_mic_level_smooth, level);
+            drop(st);
+            let _ = self.frames.try_send(samples);
         }
-        let _ = frame_tx.try_send(samples);
     }
 }
 
 fn setup_mic_input(
     audio_state: Arc<Mutex<AudioState>>,
-    noise_proc: Arc<Mutex<NoiseProcessor>>,
-    frame_tx: mpsc::Sender<Vec<i16>>,
+    capture: MicCapture,
     preferred_device_id: Option<&str>,
 ) -> Result<AudioStream, String> {
     #[cfg(target_os = "linux")]
     {
-        return setup_mic_input_linux(audio_state, noise_proc, frame_tx, preferred_device_id);
+        return setup_mic_input_linux(audio_state, capture, preferred_device_id);
     }
     #[cfg(not(target_os = "linux"))]
     {
-        setup_mic_input_cpal(audio_state, noise_proc, frame_tx, preferred_device_id)
+        setup_mic_input_cpal(audio_state, capture, preferred_device_id)
             .map(AudioStream::Cpal)
     }
 }
@@ -1829,8 +1844,7 @@ fn setup_mic_input(
 /// cpal-based mic input (Windows, macOS). Also used as fallback on Linux.
 fn setup_mic_input_cpal(
     audio_state: Arc<Mutex<AudioState>>,
-    noise_proc: Arc<Mutex<NoiseProcessor>>,
-    frame_tx: mpsc::Sender<Vec<i16>>,
+    mut capture: MicCapture,
     preferred_device_id: Option<&str>,
 ) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
@@ -1873,14 +1887,18 @@ fn setup_mic_input_cpal(
     let stream = device
         .build_input_stream(
             &config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                let timestamp = info.timestamp();
+                let capture_delay = timestamp.callback
+                    .duration_since(&timestamp.capture)
+                    .unwrap_or_default();
                 // Check mute state
                 let (is_muted, noise_suppression_enabled) = {
                     let st = audio_state.lock();
                     (!st.mic_enabled, st.noise_suppression_enabled)
                 };
                 let ch = channels as usize;
-                let frame_size = SAMPLES_PER_10MS as usize;
+                let mut buf = frame_buf.lock();
 
                 if needs_resample {
                     // ── Resampling path: device_rate → 48000 Hz ──
@@ -1897,7 +1915,6 @@ fn setup_mic_input_cpal(
                     // Resample accumulated device-rate samples to 48000 Hz via linear interpolation
                     let step = device_rate as f64 / SAMPLE_RATE as f64; // input step per output sample
                     let mut frac = resample_frac.lock();
-                    let mut buf = frame_buf.lock();
                     while *frac + step < raw.len() as f64 {
                         let idx = *frac as usize;
                         let t = *frac - idx as f64;
@@ -1917,35 +1934,17 @@ fn setup_mic_input_cpal(
                         raw.drain(..consumed);
                         *frac -= consumed as f64;
                     }
-                    drop(frac);
-                    // Send completed 480-sample frames
-                    drain_and_send_frames(
-                        &mut buf,
-                        frame_size,
-                        is_muted,
-                        noise_suppression_enabled,
-                        &noise_proc,
-                        &audio_state,
-                        &frame_tx,
-                    );
                 } else {
                     // ── No resampling needed (device already at 48000 Hz) ──
-                    let mut buf = frame_buf.lock();
                     for frame in data.chunks(ch) {
                         let sample = if is_muted { 0.0 } else { frame[0] };
                         let clamped = sample.clamp(-1.0, 1.0);
                         buf.push((clamped * 32767.0) as i16);
                     }
-                    drain_and_send_frames(
-                        &mut buf,
-                        frame_size,
-                        is_muted,
-                        noise_suppression_enabled,
-                        &noise_proc,
-                        &audio_state,
-                        &frame_tx,
-                    );
                 }
+                capture.send_frames(
+                    &mut buf, is_muted, noise_suppression_enabled, &audio_state, capture_delay,
+                );
             },
             move |err| {
                 log::error!("Mic input error: {}", err);
@@ -1957,21 +1956,23 @@ fn setup_mic_input_cpal(
 }
 fn setup_speaker_output(
     audio_state: Arc<Mutex<AudioState>>,
+    reference: echo::RenderReference,
     preferred_device_id: Option<&str>,
 ) -> Result<AudioStream, String> {
     #[cfg(target_os = "linux")]
     {
-        return setup_speaker_output_linux(audio_state, preferred_device_id);
+        return setup_speaker_output_linux(audio_state, reference, preferred_device_id);
     }
     #[cfg(not(target_os = "linux"))]
     {
-        setup_speaker_output_cpal(audio_state, preferred_device_id).map(AudioStream::Cpal)
+        setup_speaker_output_cpal(audio_state, reference, preferred_device_id).map(AudioStream::Cpal)
     }
 }
 
 /// cpal-based speaker output (Windows, macOS). Also used as fallback on Linux.
 fn setup_speaker_output_cpal(
     audio_state: Arc<Mutex<AudioState>>,
+    mut reference: echo::RenderReference,
     preferred_device_id: Option<&str>,
 ) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
@@ -2027,7 +2028,11 @@ fn setup_speaker_output_cpal(
     let stream = device
         .build_output_stream(
             &config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let timestamp = info.timestamp();
+                let playback = timestamp.playback
+                    .duration_since(&timestamp.callback)
+                    .and_then(|delay| std::time::Instant::now().checked_add(delay));
                 let mut st = state.lock();
                 let ch = channels as usize;
                 if needs_resample {
@@ -2071,6 +2076,8 @@ fn setup_speaker_output_cpal(
                         }
                     }
                 }
+                drop(st);
+                reference.write(data, ch, device_rate, playback);
             },
             move |err| {
                 log::error!("Speaker output error: {}", err);
@@ -2373,13 +2380,15 @@ fn list_audio_devices_linux() -> Result<AudioDeviceList, String> {
 #[cfg(target_os = "linux")]
 fn setup_speaker_output_linux(
     audio_state: Arc<Mutex<AudioState>>,
+    mut reference: echo::RenderReference,
     preferred_device_id: Option<&str>,
 ) -> Result<AudioStream, String> {
     use gstreamer::prelude::*;
+    use gstreamer_app::gst_base::{prelude::BaseSinkExt, BaseSink};
 
     if let Err(e) = gstreamer::init() {
         log::warn!("GStreamer init failed ({}), falling back to cpal", e);
-        return setup_speaker_output_cpal(audio_state, preferred_device_id)
+        return setup_speaker_output_cpal(audio_state, reference, preferred_device_id)
             .map(AudioStream::Cpal);
     }
 
@@ -2413,7 +2422,7 @@ fn setup_speaker_output_linux(
                 "GStreamer speaker pipeline failed ({}), falling back to cpal",
                 e
             );
-            return setup_speaker_output_cpal(audio_state, preferred_device_id)
+            return setup_speaker_output_cpal(audio_state, reference, preferred_device_id)
                 .map(AudioStream::Cpal);
         }
     };
@@ -2426,13 +2435,14 @@ fn setup_speaker_output_linux(
         .ok_or("spksrc not found in pipeline")?
         .downcast::<gstreamer_app::AppSrc>()
         .map_err(|_| "Failed to cast to AppSrc")?;
+    let sink = pipeline.by_name("paxspk").and_then(|sink| sink.downcast::<BaseSink>().ok());
 
     if let Err(e) = pipeline.set_state(gstreamer::State::Playing) {
         log::warn!(
             "Speaker pipeline start failed ({:?}), falling back to cpal",
             e
         );
-        return setup_speaker_output_cpal(audio_state, preferred_device_id)
+        return setup_speaker_output_cpal(audio_state, reference, preferred_device_id)
             .map(AudioStream::Cpal);
     }
 
@@ -2472,6 +2482,11 @@ fn setup_speaker_output_linux(
 
                 let gst_buf = gstreamer::Buffer::from_mut_slice(byte_data);
 
+                // appsrc timestamps this buffer on submission. The synchronized
+                // sink adds the pipeline's negotiated latency before playout.
+                let playback = sink.as_ref().and_then(|sink| {
+                    std::time::Instant::now().checked_add(sink.latency().into())
+                });
                 if appsrc.push_buffer(gst_buf).is_err() {
                     if !shutdown_flag.load(Ordering::Relaxed) {
                         log::warn!("Speaker appsrc push failed, stopping");
@@ -2479,6 +2494,7 @@ fn setup_speaker_output_linux(
                     break;
                 }
 
+                reference.write(&samples, NUM_CHANNELS as usize, SAMPLE_RATE, playback);
                 std::thread::sleep(Duration::from_millis(10));
             }
         })
@@ -2622,15 +2638,14 @@ fn restore_bluetooth_profiles(saved: Vec<(String, String)>) {
 #[cfg(target_os = "linux")]
 fn setup_mic_input_linux(
     audio_state: Arc<Mutex<AudioState>>,
-    noise_proc: Arc<Mutex<NoiseProcessor>>,
-    frame_tx: mpsc::Sender<Vec<i16>>,
+    mut capture: MicCapture,
     preferred_device_id: Option<&str>,
 ) -> Result<AudioStream, String> {
     use gstreamer::prelude::*;
 
     if let Err(e) = gstreamer::init() {
         log::warn!("GStreamer init failed ({}), falling back to cpal", e);
-        return setup_mic_input_cpal(audio_state, noise_proc, frame_tx, preferred_device_id)
+        return setup_mic_input_cpal(audio_state, capture, preferred_device_id)
             .map(AudioStream::Cpal);
     }
 
@@ -2685,7 +2700,7 @@ fn setup_mic_input_linux(
                 "GStreamer mic pipeline failed ({}), falling back to cpal",
                 e
             );
-            return setup_mic_input_cpal(audio_state, noise_proc, frame_tx, preferred_device_id)
+            return setup_mic_input_cpal(audio_state, capture, preferred_device_id)
                 .map(AudioStream::Cpal);
         }
     };
@@ -2714,7 +2729,7 @@ fn setup_mic_input_linux(
 
     if let Err(e) = pipeline.set_state(gstreamer::State::Playing) {
         log::warn!("Mic pipeline start failed ({:?}), falling back to cpal", e);
-        return setup_mic_input_cpal(audio_state, noise_proc, frame_tx, preferred_device_id)
+        return setup_mic_input_cpal(audio_state, capture, preferred_device_id)
             .map(AudioStream::Cpal);
     }
 
@@ -2781,15 +2796,11 @@ fn setup_mic_input_linux(
                 }
 
                 // Drain completed 480-sample frames — same logic as cpal path
-                drain_and_send_frames(
-                    &mut buf,
-                    frame_size,
-                    is_muted,
-                    ns_enabled,
-                    &noise_proc,
-                    &audio_state,
-                    &frame_tx,
-                );
+                let capture_delay = pipeline_thread.current_running_time()
+                    .zip(buffer.pts())
+                    .map(|(now, pts)| Duration::from_nanos(now.nseconds().saturating_sub(pts.nseconds())))
+                    .unwrap_or_default();
+                capture.send_frames(&mut buf, is_muted, ns_enabled, &audio_state, capture_delay);
             }
 
             use gstreamer::prelude::*;

@@ -1,5 +1,6 @@
 const MUTE_KEY = "pax-voice-muted";
 const DEAFEN_KEY = "pax-voice-deafened";
+const ECHO_CANCELLATION_KEY = "pax-voice-echo-cancellation";
 
 function readBool(key: string, fallback: boolean): boolean {
   try {
@@ -31,4 +32,12 @@ export function getStoredDeafenPreference(): boolean {
 
 export function setStoredDeafenPreference(deafened: boolean) {
   writeBool(DEAFEN_KEY, deafened);
+}
+
+export function getStoredEchoCancellation(): boolean {
+  return readBool(ECHO_CANCELLATION_KEY, true);
+}
+
+export function setStoredEchoCancellation(enabled: boolean) {
+  writeBool(ECHO_CANCELLATION_KEY, enabled);
 }

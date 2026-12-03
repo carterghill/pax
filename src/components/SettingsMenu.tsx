@@ -312,7 +312,7 @@ export default function SettingsMenu({
       label: "Audio",
       description: "Voice devices and filters",
       title: "Audio",
-      blurb: "Manage your microphone, speakers, and noise suppression settings from one place.",
+      blurb: "Manage your microphone, speakers, echo cancellation, and noise suppression.",
       icon: Volume2,
     },
     {
@@ -1037,7 +1037,7 @@ export default function SettingsMenu({
             <section style={panelStyle}>
               <h3 style={sectionHeadingStyle}>Voice preferences</h3>
               <p style={{ ...sectionDescriptionStyle, marginBottom: spacing.unit * 4 }}>
-                Configure your default input and output devices, plus noise suppression tuning.
+                Choose your microphone and speakers and adjust call audio processing.
               </p>
               <VoiceAudioSettingsSection
                 active
@@ -1046,6 +1046,8 @@ export default function SettingsMenu({
                 setNoiseSuppressionConfig={voiceCall.setNoiseSuppressionConfig}
                 toggleNoiseSuppression={voiceCall.toggleNoiseSuppression}
                 isNoiseSuppressed={voiceCall.isNoiseSuppressed}
+                echoCancellation={voiceCall.echoCancellation}
+                setEchoCancellation={voiceCall.setEchoCancellation}
                 onAfterDevicePreferenceChange={reconnectVoiceAfterDeviceChange}
               />
             </section>

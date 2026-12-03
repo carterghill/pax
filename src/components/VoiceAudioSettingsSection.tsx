@@ -24,6 +24,8 @@ export interface VoiceAudioSettingsSectionProps {
   }) => void | Promise<void>;
   toggleNoiseSuppression: () => void;
   isNoiseSuppressed: boolean;
+  echoCancellation: boolean;
+  setEchoCancellation: (enabled: boolean) => Promise<void>;
   /** After input/output preference is stored; e.g. force-reconnect if in a voice room. */
   onAfterDevicePreferenceChange?: () => void | Promise<void>;
 }
@@ -35,6 +37,8 @@ export default function VoiceAudioSettingsSection({
   setNoiseSuppressionConfig,
   toggleNoiseSuppression,
   isNoiseSuppressed,
+  echoCancellation,
+  setEchoCancellation,
   onAfterDevicePreferenceChange,
 }: VoiceAudioSettingsSectionProps) {
   const { palette, spacing, typography } = useTheme();
@@ -47,6 +51,8 @@ export default function VoiceAudioSettingsSection({
     output: [],
   });
   const [audioDevicesLoading, setAudioDevicesLoading] = useState(false);
+  const [savingEcho, setSavingEcho] = useState(false);
+  const [echoError, setEchoError] = useState<string | null>(null);
   const [audioDeviceError, setAudioDeviceError] = useState<string | null>(null);
   const [selectedInputDeviceId, setSelectedInputDeviceId] = useState(() =>
     getStoredInputDeviceId(),
@@ -245,6 +251,37 @@ export default function VoiceAudioSettingsSection({
           Device changes apply immediately and briefly reconnect voice.
         </div>
       </div>
+
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: spacing.unit,
+          marginTop: spacing.unit * 3,
+          fontWeight: 600,
+          fontSize: typography.fontSizeSmall,
+        }}
+      >
+        <input
+          type="checkbox"
+          role="switch"
+          checked={echoCancellation}
+          disabled={savingEcho}
+          onChange={async (event) => {
+            setSavingEcho(true);
+            setEchoError(null);
+            try {
+              await setEchoCancellation(event.target.checked);
+            } catch (error) {
+              setEchoError(String(error));
+            } finally {
+              setSavingEcho(false);
+            }
+          }}
+        />
+        Echo cancellation
+      </label>
+      {echoError && <div role="alert">{echoError}</div>}
 
       <div
         style={{
