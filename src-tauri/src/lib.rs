@@ -521,6 +521,8 @@ pub fn run() {
             commands::room_settings::set_history_visibility,
             commands::room_settings::get_room_general_settings,
             commands::room_settings::apply_room_general_settings,
+            commands::room_tags::get_room_favorite,
+            commands::room_tags::set_room_favorite,
             commands::room_settings::get_room_power_levels_settings,
             commands::room_settings::set_room_power_levels,
             commands::room_creation::can_create_rooms,

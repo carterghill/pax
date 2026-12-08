@@ -706,7 +706,24 @@ export default function RoomSidebar({
     y: number;
     roomId: string;
     roomName: string;
+    isFavorite: boolean;
   } | null>(null);
+
+  /** Open the room context menu, fetching the current `m.favourite` tag state.
+   *  Falls back to "not favourite" if the read fails (e.g. room unknown to the
+   *  store); the toggle itself then surfaces any error inside the menu. */
+  const openRoomContextMenu = useCallback((roomId: string, roomName: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    const x = e.clientX;
+    const y = e.clientY;
+    void invoke("get_room_favorite", { roomId })
+      .then((favorite) => {
+        setRoomContextMenu({ x, y, roomId, roomName, isFavorite: favorite === true });
+      })
+      .catch(() => {
+        setRoomContextMenu({ x, y, roomId, roomName, isFavorite: false });
+      });
+  }, []);
   const [settingsRoomId, setSettingsRoomId] = useState<string | null>(null);
   const [rssFeedsRoom, setRssFeedsRoom] = useState<{ id: string; name: string } | null>(null);
   const [inviteRoom, setInviteRoom] = useState<{ id: string; name: string } | null>(null);
@@ -1661,15 +1678,7 @@ export default function RoomSidebar({
                           activeRoomId={activeRoomId}
                           userId={userId}
                           onSelectRoom={onSelectRoom}
-                          onRoomContextMenu={(rid, rname, e) => {
-                            e.preventDefault();
-                            setRoomContextMenu({
-                              x: e.clientX,
-                              y: e.clientY,
-                              roomId: rid,
-                              roomName: rname,
-                            });
-                          }}
+                          onRoomContextMenu={openRoomContextMenu}
                           voiceParticipants={voiceParticipants}
                           connectedVoiceRoomId={connectedVoiceRoomId}
                           screenSharingOwners={screenSharingOwners}
@@ -1733,15 +1742,7 @@ export default function RoomSidebar({
                 activeRoomId={activeRoomId}
                 userId={userId}
                 onSelectRoom={onSelectRoom}
-                onRoomContextMenu={(rid, rname, e) => {
-                  e.preventDefault();
-                  setRoomContextMenu({
-                    x: e.clientX,
-                    y: e.clientY,
-                    roomId: rid,
-                    roomName: rname,
-                  });
-                }}
+                onRoomContextMenu={openRoomContextMenu}
                 voiceParticipants={voiceParticipants}
                 connectedVoiceRoomId={connectedVoiceRoomId}
                 screenSharingOwners={screenSharingOwners}
@@ -1815,6 +1816,13 @@ export default function RoomSidebar({
               return;
             }
             await invoke("clear_room_notification", { roomId: roomContextMenu.roomId, expectedUserId: userId });
+          }}
+          isFavorite={roomContextMenu.isFavorite}
+          onToggleFavorite={async () => {
+            await invoke("set_room_favorite", {
+              roomId: roomContextMenu.roomId,
+              favorite: !roomContextMenu.isFavorite,
+            });
           }}
           onInvite={() => {
             const t = roomContextMenu;

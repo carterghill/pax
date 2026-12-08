@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCheck, Settings, UserPlus, LogOut, Layers, Rss } from "lucide-react";
+import { CheckCheck, Settings, UserPlus, LogOut, Layers, Rss, Star } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { useOverlayObstruction } from "../hooks/useOverlayObstruction";
 
@@ -14,6 +14,9 @@ interface RoomContextMenuProps {
   onLeave: () => void;
   onClose: () => void;
   onClearNotification: () => Promise<void>;
+  /** Current `m.favourite` tag state for this room. */
+  isFavorite: boolean;
+  onToggleFavorite: () => Promise<void>;
 }
 
 export default function RoomContextMenu({
@@ -27,11 +30,15 @@ export default function RoomContextMenu({
   onLeave,
   onClose,
   onClearNotification,
+  isFavorite,
+  onToggleFavorite,
 }: RoomContextMenuProps) {
   const { palette, spacing, typography } = useTheme();
   const menuRef = useRef<HTMLDivElement>(null);
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
+  const [tagging, setTagging] = useState(false);
+  const [tagError, setTagError] = useState<string | null>(null);
   useOverlayObstruction(menuRef);
 
   useEffect(() => {
@@ -124,6 +131,23 @@ export default function RoomContextMenu({
       </button>
       {clearError && <p role="alert" style={{ margin: 0, padding: spacing.unit * 2, maxWidth: 240,
         fontSize: typography.fontSizeSmall, color: palette.textPrimary, overflowWrap: "anywhere" }}>{clearError}</p>}
+
+      {/* Favourite toggle — spec `m.favourite` tag, synced across devices and clients */}
+      <button type="button" disabled={tagging} onClick={() => {
+        setTagging(true); setTagError(null);
+        void onToggleFavorite().then(onClose).catch((error) => setTagError(String(error))).finally(() => setTagging(false));
+      }} style={{ display: "flex", alignItems: "center", gap: spacing.unit * 2, width: "100%",
+        padding: `${spacing.unit * 1.5}px ${spacing.unit * 2}px`, border: "none", borderRadius: 4,
+        backgroundColor: "transparent", color: palette.textPrimary, fontSize: typography.fontSizeSmall,
+        cursor: tagging ? "wait" : "pointer", textAlign: "left", opacity: tagging ? 0.6 : 1 }}
+        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = palette.bgActive; }}
+        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}>
+        <Star size={14} color={isFavorite ? palette.textHeading : palette.textSecondary}
+          fill={isFavorite ? palette.textHeading : "none"} />
+        {tagging ? "Updating…" : isFavorite ? "Remove from favourites" : "Mark as favourite"}
+      </button>
+      {tagError && <p role="alert" style={{ margin: 0, padding: spacing.unit * 2, maxWidth: 240,
+        fontSize: typography.fontSizeSmall, color: palette.textPrimary, overflowWrap: "anywhere" }}>{tagError}</p>}
 
       <button
         onClick={() => {
