@@ -53,6 +53,10 @@ export interface Room {
   dmPeerUserId?: string | null;
   dmPeerPresence?: string | null;
   dmPeerStatusMsg?: string | null;
+  /** The per-user spec `m.favourite` tag; favourites sort first in the Home list. */
+  isFavorite?: boolean;
+  /** `origin_server_ts` (ms) of the latest locally-known event; Home-list recency key. */
+  latestEventTs?: number | null;
 }
 
 export interface MessageReaction {

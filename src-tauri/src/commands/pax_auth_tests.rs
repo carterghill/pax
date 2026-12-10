@@ -639,7 +639,7 @@ pub(crate) async fn client_without_sync(home: &str, path: &Path, session: SavedS
     client
         .restore_session(MatrixSession {
             meta: SessionMeta {
-                user_id: USER.try_into().unwrap(),
+                user_id: session.user_id.try_into().unwrap(),
                 device_id: session.device_id.into(),
             },
             tokens: SessionTokens {

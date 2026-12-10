@@ -2514,6 +2514,9 @@ pub async fn start_sync(
 
     #[cfg(desktop)]
     let notification_session = state.notifications.session();
+
+    let mut recency = super::room_recency::RoomRecency::open(&client).await;
+
     // Spawn the continuous sync loop in the background.
     // Uses sync_once in a manual loop so we can read `desired_presence` on each
     // iteration and set the sync's `set_presence` accordingly:
@@ -2525,6 +2528,7 @@ pub async fn start_sync(
         let mut sync_count: u64 = 0;
         let mut room_upgrade_attempts = super::room_upgrades::UpgradeAttempts::default();
         let mut room_upgrade_tasks = tokio::task::JoinSet::new();
+        let mut history = futures_util::stream::empty().boxed();
 
         loop {
             sync_count += 1;
@@ -2551,7 +2555,20 @@ pub async fn start_sync(
             }
 
             sync_ignore_revision.store(ignored_users.revision(), Ordering::Relaxed);
-            let (response, unlinked_children) = match space_children.sync_once(&client, settings).await {
+            // Keep one sync request in flight while missing room history loads.
+            // Dropping the sync task also drops the stream and its requests.
+            let poll = space_children.sync_once(&client, settings);
+            futures_util::pin_mut!(poll);
+            let result = loop {
+                tokio::select! {
+                    result = &mut poll => break result,
+                    Some(batch) = history.next() => {
+                        let changed = recency.record_history(batch).await;
+                        recency.publish(&app, changed);
+                    }
+                }
+            };
+            let (response, unlinked_children) = match result {
                 Ok(r) => r,
                 Err(e) => {
                     if super::auth::handle_sync_session_error(
@@ -2568,9 +2585,14 @@ pub async fn start_sync(
                 }
             };
 
+            // Tag changes can reorder favourites with no timeline event.
+            let tags_changed = response.rooms.joined.values()
+                .flat_map(|room| &room.account_data)
+                .any(|event| event.get_field::<&str>("type").ok().flatten() == Some("m.tag"));
             // Membership buckets can change without a full member event in the
             // timeline. Leaving a space also changes where its rooms appear.
-            if !unlinked_children.is_empty()
+            if tags_changed
+                || !unlinked_children.is_empty()
                 || !response.rooms.invited.is_empty()
                 || !response.rooms.left.is_empty()
             {
@@ -2592,6 +2614,9 @@ pub async fn start_sync(
                 }))
                 .map(|(room_id, _)| room_id)
                 .chain(response.rooms.left.keys())).await;
+
+            let changed = recency.record_sync(&response).await;
+            recency.publish(&app, changed);
 
             for event in &response.account_data {
                 if let Ok(value) = event.deserialize_as::<serde_json::Value>() {
@@ -2624,6 +2649,8 @@ pub async fn start_sync(
                 first_sync_done = true;
                 reconcile_state_arc.sync_ready.store(true, Ordering::Release);
                 let _ = app.emit("sync-ready", ());
+
+                history = recency.missing_history();
 
                 reconcile_gate_for_loop.store(true, Ordering::Release);
                 reconcile_state_arc.notifications.schedule(

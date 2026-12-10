@@ -990,8 +990,9 @@ pub(super) async fn restore_authenticated_client(
     Ok(client)
 }
 
-async fn initial_sync(client: &Client) -> Result<(), String> {
-    timeout(
+pub(super) async fn initial_sync(client: &Client) -> Result<(), String> {
+    let mut recency = super::room_recency::RoomRecency::open(client).await;
+    let (response, _) = timeout(
         Duration::from_secs(30),
         crate::room_relationships::SpaceChildSync::default().sync_once(
             client,
@@ -1002,6 +1003,7 @@ async fn initial_sync(client: &Client) -> Result<(), String> {
     .await
     .map_err(|_| "Initial sync timed out. Sign in again to continue.".to_string())?
     .map_err(|_| "Initial sync failed. Check your connection and sign in again.".to_string())?;
+    recency.record_sync(&response).await;
     Ok(())
 }
 

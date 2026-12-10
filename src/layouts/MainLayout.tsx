@@ -37,6 +37,7 @@ import {
   normalizeUserId,
   pendingDmRoomId,
 } from "../utils/matrix";
+import { compareHomeRoomOrder } from "../utils/homeRoomOrdering";
 import { spaceDescendants } from "../utils/spaceTree";
 import { setAppNotificationCount } from "../utils/appBadge";
 import { sortBySpaceChildOrder } from "../utils/spaceChildOrdering";
@@ -631,6 +632,9 @@ export default function MainLayout({
    * Rooms shown in the Home view (no active space).  Includes any
    * pending DM placeholder so the user has somewhere to type while the
    * room is being created on the homeserver.
+   *
+   * Home groups favourites first, then sorts each group by activity.
+   * Display name and room ID break ties.
    */
   const homeRooms = useMemo(() => {
     let base: Room[] = roomsBySpace(null);
@@ -648,9 +652,7 @@ export default function MainLayout({
           isDirect: true,
           dmPeerUserId: pendingDm.peerUserId,
         };
-        const merged = [...base, fake];
-        merged.sort((a, b) => compareByDisplayThenKey(a.name, a.id, b.name, b.id));
-        base = merged;
+        base = [...base, fake];
       }
     }
     if (dmTransitionHint) {
@@ -666,7 +668,7 @@ export default function MainLayout({
           : r
       );
     }
-    return base;
+    return [...base].sort(compareHomeRoomOrder);
   }, [
     pendingDm,
     pendingDmPeerProfile.displayName,

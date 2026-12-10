@@ -55,6 +55,7 @@ async fn build_room_info(
     avatars: &Arc<crate::avatars::AvatarService>,
     presence: &PresenceCache,
     membership: &str,
+    latest_event_ts: Option<u64>,
 ) -> RoomInfo {
     let room_id_str = room.room_id().to_string();
 
@@ -151,6 +152,8 @@ async fn build_room_info(
         dm_peer_user_id,
         dm_peer_presence,
         dm_peer_status_msg,
+        is_favorite: room.is_favourite(),
+        latest_event_ts,
     }
 }
 
@@ -302,14 +305,20 @@ pub async fn get_rooms(state: State<'_, Arc<AppState>>) -> Result<Vec<RoomInfo>,
 
     let parent_spaces = Arc::new(index_parent_spaces(&space_children));
 
+    let activity = super::room_recency::stored_times(&client).await.unwrap_or_else(|error| {
+        log::warn!("Could not read room activity: {error}");
+        Default::default()
+    });
+
     // Joined rooms: project cached metadata, preserving sidebar order via index sort.
     let mut joined_parts: Vec<(usize, RoomInfo)> =
         stream::iter(joined_rooms.into_iter().enumerate().map(|(idx, room)| {
+            let latest_event_ts = activity.get(room.room_id()).copied();
             let sc = parent_spaces.clone();
             let ac = avatars.clone();
             let presence = presence.clone();
             async move {
-                let info = build_room_info(&room, &sc, &ac, &presence, "joined").await;
+                let info = build_room_info(&room, &sc, &ac, &presence, "joined", latest_event_ts).await;
                 (idx, info)
             }
         }))
@@ -324,6 +333,7 @@ pub async fn get_rooms(state: State<'_, Arc<AppState>>) -> Result<Vec<RoomInfo>,
     let mut invited_parts: Vec<(usize, RoomInfo)> =
         stream::iter(invited_rooms.into_iter().enumerate().map(|(idx, room)| {
             let ignored = ignored.clone();
+            let latest_event_ts = activity.get(room.room_id()).copied();
             let sc = parent_spaces.clone();
             let ac = avatars.clone();
             let presence = presence.clone();
@@ -334,7 +344,7 @@ pub async fn get_rooms(state: State<'_, Arc<AppState>>) -> Result<Vec<RoomInfo>,
                 {
                     return None;
                 }
-                let info = build_room_info(&room, &sc, &ac, &presence, "invited").await;
+                let info = build_room_info(&room, &sc, &ac, &presence, "invited", latest_event_ts).await;
                 Some((idx, info))
             }
         }))
@@ -573,7 +583,7 @@ pub(super) mod tests {
             (group_chat, true, None),
         ] {
             let room = sdk.get_room(&RoomId::parse(id).unwrap()).unwrap();
-            let info = build_room_info(&room, &parents, &avatars, &presence, "joined").await;
+            let info = build_room_info(&room, &parents, &avatars, &presence, "joined", None).await;
             assert_eq!(info.is_direct, expected_direct, "{id}");
             assert_eq!(info.dm_peer_user_id.as_deref(), expected_peer, "{id}");
             assert_eq!(info.direct_target_user_id.as_deref(), expected_direct.then_some(bob), "{id}");

@@ -34,6 +34,7 @@ pub mod room_creation;
 pub mod room_discovery;
 pub mod room_listing;
 pub mod room_membership;
+pub mod room_recency;
 pub mod room_settings;
 pub mod room_tags;
 pub mod room_upgrades;

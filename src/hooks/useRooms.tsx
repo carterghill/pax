@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { withLiveActivity } from "../utils/homeRoomOrdering";
 import { indexSpaceChildren } from "../utils/spaceTree";
 import { Room } from "../types/matrix";
 import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, withStableRoomName, type FetchedRoom } from "../utils/roomsCache";
@@ -103,6 +104,7 @@ export type RoomsForLayout = {
 export function useRooms(userId: string | null) {
   const [fetchedRooms, setFetchedRooms] = useState<Room[]>([]);
   const [optimisticRooms, setOptimisticRooms] = useState<Room[]>([]);
+  const [liveActivity, setLiveActivity] = useState(() => new Map<string, number>());
   const [initialLoadComplete, setInitialLoadComplete] = useState(() => !userId);
   const refreshSession = useRef({ userId, fetching: false });
   const fetchedRoomsRef = useRef<Room[]>([]);
@@ -188,6 +190,7 @@ export function useRooms(userId: string | null) {
     const cached = userId ? loadPersistedRooms(userId) : null;
     fetchedRoomsRef.current = cached ?? [];
     optimisticRoomsRef.current = [];
+    setLiveActivity(new Map());
     setFetchedRooms(fetchedRoomsRef.current);
     setOptimisticRooms([]);
     setInitialLoadComplete(!userId);
@@ -220,6 +223,19 @@ export function useRooms(userId: string | null) {
       timer = setTimeout(refreshWhenIdle, 500);
     };
     const listeners = ["rooms-changed", "sync-ready"].map((event) => listen(event, schedule));
+    const session = refreshSession.current;
+    listeners.push(listen<{ userId: string; timestamps: Record<string, number> }>(
+      "rooms-recency-changed", ({ payload }) => {
+        if (cancelled || session !== refreshSession.current || payload.userId !== userId) return;
+        setLiveActivity((previous) => {
+          const next = new Map(previous);
+          for (const [id, ts] of Object.entries(payload.timestamps)) {
+            next.set(id, Math.max(next.get(id) ?? 0, ts));
+          }
+          return next;
+        });
+      },
+    ));
     void Promise.allSettled(listeners).then(async () => {
       if (cancelled) return;
       await refreshRooms(true);
@@ -249,8 +265,8 @@ export function useRooms(userId: string | null) {
   }, [fetchedRooms, optimisticRooms]);
 
   const roomsById = useMemo(() => {
-    const byId = new Map(allRooms.map((room) => [room.id, room]));
-    for (const room of allRooms) {
+    const byId = new Map(allRooms.map((room) => [room.id, withLiveActivity(room, liveActivity)]));
+    for (const room of byId.values()) {
       if (!room.historyRoomIds?.length) continue;
       const parents = new Set(room.parentSpaceIds);
       const orders = { ...room.spaceChildOrders };
@@ -266,7 +282,7 @@ export function useRooms(userId: string | null) {
       byId.set(room.id, { ...room, parentSpaceIds: [...parents], spaceChildOrders: orders });
     }
     return byId;
-  }, [allRooms]);
+  }, [allRooms, liveActivity]);
   const rooms = useMemo(() => Array.from(roomsById.values()).filter((room) =>
     !room.replacementRoomId || !roomsById.has(room.replacementRoomId)
   ), [roomsById]);

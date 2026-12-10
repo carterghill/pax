@@ -56,6 +56,14 @@ pub struct RoomInfo {
     pub direct_target_user_id: Option<String>,
     /// Other participant in a 1:1 DM (for presence / display).
     pub dm_peer_user_id: Option<String>,
+    /// The per-user `m.favourite` room tag ("Room Tagging" in the spec).
+    /// Fed by the sync loop; drives the favourites-first Home sidebar order.
+    pub is_favorite: bool,
+    /// `origin_server_ts` (ms) of the latest event the local store knows
+    /// about, used to sort the Home room list by recency.  `None` when the
+    /// store has no events for the room yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_event_ts: Option<u64>,
     /// Last known presence for `dm_peer_user_id` from sync (`online`, `offline`, …).
     pub dm_peer_presence: Option<String>,
     /// Matrix `status_msg` for the DM peer (may contain `[dnd]` prefix).
