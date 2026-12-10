@@ -5,13 +5,14 @@ import { useRoomCanPinMessages } from "../hooks/useRoomCanPinMessages";
 import { useRoomPinnedEventIds } from "../hooks/useRoomPinnedEventIds";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Hash, MessageCircle, Rss, Users } from "lucide-react";
+import { ArrowLeft, Hash, MessageCircle, Rss, Search, Users } from "lucide-react";
 import DmCallButtons from "../components/DmCallButtons";
 import { RssFeedStatusPanel, RssFeedStatusToggle, useRssFeedStatus } from "../components/RssFeedStatus";
 import NavBackButton from "../components/NavBackButton";
 import UserAvatar from "../components/UserAvatar";
 import MessageList, { type MessageListHandle } from "../components/MessageList";
 import PinnedMessagesMenu from "../components/PinnedMessagesMenu";
+import RoomSearch from "../components/RoomSearch";
 import MessageInput, { type EditingMessageRef, type MessageFileSendBridge } from "../components/MessageInput";
 import UserMenu from "../components/UserMenu";
 import RoomMemberContextMenu, { type MemberMenuTarget } from "../components/RoomMemberContextMenu";
@@ -209,6 +210,7 @@ export default function ChatView({
     loadingOlder,
     initialLoading,
     initialFetchFinished,
+    searchHistoryCursor,
     pendingRecentCount,
     showJumpToRecent,
     jumpToRecent,
@@ -360,6 +362,26 @@ export default function ChatView({
     return counts;
   }, [activeThread?.root.eventId, rssRoomId, rssThreads, threadCounts, ignoredUsers]);
   const [pinnedMenuOpen, setPinnedMenuOpen] = useState(false);
+  const [searchRoom, setSearchRoom] = useState<string | null>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searching = !!activeRoom && searchRoom === activeRoom.id && roomVisible;
+  const closeSearch = useCallback(() => {
+    setSearchRoom(null);
+    requestAnimationFrame(() => searchButton.current?.focus());
+  }, []);
+  useEffect(() => { setSearchRoom(null); }, [activeRoom?.id, roomVisible]);
+  useEffect(() => {
+    if (!activeRoom || !roomVisible || searching || isDraft) return;
+    const open = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" || event.altKey
+        || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      setPinnedMenuOpen(false);
+      setSearchRoom(activeRoom.id);
+    };
+    document.addEventListener("keydown", open);
+    return () => document.removeEventListener("keydown", open);
+  }, [activeRoom, roomVisible, searching, isDraft]);
   const [messageSenderProfileUserId, setMessageSenderProfileUserId] = useState<string | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const encryption = useEncryption();
@@ -651,6 +673,11 @@ export default function ChatView({
     : undefined;
   const caption = topic || encryptionLabel || (isOneToOne ? "Direct message" : isGroupChat ? "Group chat" : undefined);
   const RoomIcon = activeRoom.isRss ? Rss : isGroupChat ? MessageCircle : Hash;
+  const searchToggle = <button ref={searchButton} type="button" title="Search this room (Ctrl/Cmd+F)"
+    aria-label="Search this room" onClick={() => { setPinnedMenuOpen(false); setSearchRoom(activeRoom.id); }}
+    style={{ display: "flex", padding: spacing.unit, border: 0, background: "none", cursor: "pointer", color: palette.textSecondary }}>
+    <Search size={20} />
+  </button>;
   const roomHeading = (
     <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: spacing.unit * 2 }}>
       <RoomHeaderTitle
@@ -684,7 +711,15 @@ export default function ChatView({
       overflow: "hidden",
     }}>
       {/* Channel header — 1:1 DM matches draft banner (no member list toggle) */}
-      {isOneToOne ? (
+      {searching ? (
+        <RoomSearch key={`search-${activeRoom.id}`} room={activeRoom} userId={userId}
+          loaded={initialFetchFinished ? messages : []} historyCursor={initialFetchFinished ? searchHistoryCursor : undefined}
+          onClose={closeSearch} onSelect={id => {
+            setSearchRoom(null);
+            closeThread();
+            handleReplyPreviewClick(id);
+          }} />
+      ) : isOneToOne ? (
         <div style={dmBannerStyle}>
           {isMobile && onOpenNavigation && (
             <NavBackButton onClick={onOpenNavigation} palette={palette} />
@@ -705,6 +740,7 @@ export default function ChatView({
               onOpenChange={setPinnedMenuOpen}
               onSelectEventId={handleSelectPinnedMessage}
             />
+            {searchToggle}
             <RoomDownloadsButton roomId={activeRoom.id} />
             {!callContent && <DmCallButtons onStartCall={onStartCall} unavailable={callUnavailable} />}
           </div>
@@ -739,6 +775,7 @@ export default function ChatView({
               onOpenChange={setPinnedMenuOpen}
               onSelectEventId={handleSelectPinnedMessage}
             />
+            {searchToggle}
             <RoomDownloadsButton roomId={activeRoom.id} />
             {isGroupChat && !callContent && <DmCallButtons group onStartCall={onStartCall} unavailable={callUnavailable} />}
             <button

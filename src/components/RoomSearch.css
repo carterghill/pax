@@ -1,0 +1,67 @@
+.room-search {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--search-border);
+  color: var(--search-text);
+}
+.room-search-bar {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+.room-search input, .room-search select, .room-search button {
+  font: inherit;
+  color: inherit;
+}
+.room-search input:not([type="checkbox"]), .room-search select {
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--search-border);
+  background: var(--search-field);
+}
+.room-search-bar input { flex: 1; }
+.room-search :focus-visible { outline: 2px solid var(--search-accent); outline-offset: 1px; }
+.room-search button {
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--search-border);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+.room-search button:hover { background: var(--search-hover); }
+.room-search-bar button { border: 0; display: flex; }
+.room-search-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: min(100%, 480px);
+  max-height: min(65vh, 560px);
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 14px;
+  background: var(--search-bg);
+  border: 1px solid var(--search-border);
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 8px 24px #0003;
+}
+.room-search-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.room-search-filters label { display: grid; gap: 3px; color: var(--search-muted); }
+.room-search-sender { min-width: 0; color: var(--search-muted); font-size: 0.85em; }
+.room-search-sender details { margin-top: 3px; }
+.room-search-sender summary { padding: 6px 8px; background: var(--search-field); border: 1px solid var(--search-border); border-radius: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.room-search-members { display: grid; gap: 3px; max-height: 190px; overflow-y: auto; margin-top: 4px; }
+.room-search-members button { text-align: start; overflow-wrap: anywhere; }
+.room-search-filters label, .room-search-status, .room-search-byline time { font-size: 0.85em; }
+.room-search-mentions { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; cursor: pointer; }
+.room-search-mentions input { accent-color: var(--search-accent); }
+.room-search-status { color: var(--search-muted); margin-top: 10px; }
+.room-search-results { list-style: none; margin: 6px 0; padding: 0; }
+.room-search-results button { display: grid; gap: 3px; width: 100%; text-align: start; overflow-wrap: anywhere; padding: 8px 4px; border: 0; }
+.room-search-byline { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.room-search-byline time { color: var(--search-muted); }

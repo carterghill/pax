@@ -1151,6 +1151,9 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
   return {
     messages: visibleMessages,
+    // A trimmed or contextual window may have a gap between it and the live tail.
+    searchHistoryCursor: latestPageRequestedAt.current > 0 && latestCursor.roomId === roomId
+      && isAtLatest && messages.length < WINDOW_SIZE ? olderToken : undefined,
     latestEventId: latestCursor.roomId === roomId ? latestCursor.eventId : null,
     latestPageRequestedAt: latestPageRequestedAt.current,
     loadOlder,

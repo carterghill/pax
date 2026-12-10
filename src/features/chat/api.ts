@@ -119,6 +119,11 @@ export function getMessages(request: GetMessagesRequest): Promise<MessageBatch> 
   return invoke<MessageBatch>("get_messages", invokeArgs(request));
 }
 
+/** A null page requests local search because the native encryption check ruled out server search. */
+export function searchRoomMessages(roomId: string, term: string, sender: string, nextBatch: string | null) {
+  return invoke<MessageBatch | null>("search_room_messages", { roomId, term, sender: sender || null, nextBatch });
+}
+
 export function getMessagesAroundEvent(request: MessageEventRequest): Promise<MessageBatch> {
   return invoke<MessageBatch>("get_messages_around_event", invokeArgs(request));
 }

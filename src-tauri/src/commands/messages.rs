@@ -1019,7 +1019,7 @@ async fn current_pinned_event_ids(room: &Room) -> Result<Vec<OwnedEventId>, Stri
 }
 
 /// Build [`MessageInfo`] rows from decrypted timeline events (chronological order in, any order out).
-async fn build_message_infos_from_timeline_events(
+pub(super) async fn build_message_infos_from_timeline_events(
     room: &Room,
     mut timeline_events: Vec<TimelineEvent>,
     avatars: &std::sync::Arc<crate::avatars::AvatarService>,

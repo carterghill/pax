@@ -641,6 +641,7 @@ pub fn run() {
             commands::messages::pin_room_message,
             commands::messages::unpin_room_message,
             commands::messages::get_messages_around_event,
+            commands::message_search::search_room_messages,
             commands::messages::get_room_message,
             commands::messages::get_rss_thread_replies,
             commands::messages::send_rss_thread_reply,
