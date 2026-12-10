@@ -449,6 +449,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   const [latestCursor, setLatestCursor] = useState<{ roomId: string | null; eventId: string | null }>({ roomId: null, eventId: null });
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [initialLoading, setInitialLoading] = useState(false);
+  const [initialFetchFinishedFor, setInitialFetchFinishedFor] = useState<string | null>(null);
   const [pendingRecentCount, setPendingRecentCount] = useState(0);
 
   /* ---- Refs (sync reads across callbacks) ---- */
@@ -463,6 +464,8 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   const loadingLockRef = useRef(false);
   const initialFetchingRef = useRef(false);
   const latestFetchRef = useRef<LatestTimelineFetch | null>(null);
+  const contextRequestRef = useRef<symbol | null>(null);
+  const latestPageRequestedAt = useRef(0);
   /** True after `loadOlder` / `loadMessagesAroundEvent` — tail-only cache would have wrong pagination. */
   const hasLoadedOlderRef = useRef(false);
   const prevRoomIdRef = useRef<string | null>(null);
@@ -484,6 +487,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   );
 
   const fetchLatest = useCallback(async (target: string) => {
+    const requestedAt = Date.now();
     const fetch: LatestTimelineFetch = { roomId: target, updates: new Map(), latestEventId: null };
     latestFetchRef.current = fetch;
     try {
@@ -493,6 +497,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         limit: INITIAL_LOAD_SIZE,
       });
       if (latestFetchRef.current !== fetch || activeRoomIdRef.current !== target) return null;
+      latestPageRequestedAt.current = requestedAt;
 
       const recent = batch.messages.slice().reverse();
       const byId = new Map(recent.map((message) => [message.eventId, message]));
@@ -537,11 +542,14 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       });
     }
     prevRoomIdRef.current = roomId;
+    setInitialFetchFinishedFor(null);
     setLatestCursor({ roomId, eventId: null });
 
     loadingLockRef.current = false;
     initialFetchingRef.current = false;
     latestFetchRef.current = null;
+    contextRequestRef.current = null;
+    latestPageRequestedAt.current = 0;
     setLoadingOlder(false);
     setPendingRecentCount(0);
 
@@ -602,6 +610,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       } finally {
         if (!cancelled && activeRoomIdRef.current === target) {
           initialFetchingRef.current = false;
+          setInitialFetchFinishedFor(target);
           setInitialLoading(false);
         }
       }
@@ -1098,9 +1107,11 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   );
 
   const loadMessagesAroundEvent = useCallback(
-    async (eventId: string) => {
+    async (eventId: string, signal?: AbortSignal) => {
       if (!roomId) return;
       const target = roomId;
+      const request = Symbol();
+      contextRequestRef.current = request;
       loadingLockRef.current = true;
       setLoadingOlder(true);
       try {
@@ -1108,7 +1119,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
           roomId: target,
           eventId,
         });
-        if (activeRoomIdRef.current !== target) return;
+        if (contextRequestRef.current !== request || signal?.aborted) return;
         hasLoadedOlderRef.current = true;
         const msgs = batch.messages.slice().reverse();
         commit(msgs, batch.prevBatch, false);
@@ -1117,10 +1128,11 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       } catch (e) {
         console.error("[useMessages] loadMessagesAroundEvent error:", e);
       } finally {
-        if (activeRoomIdRef.current === target) {
+        if (contextRequestRef.current === request) {
+          contextRequestRef.current = null;
           setLoadingOlder(false);
+          loadingLockRef.current = false;
         }
-        loadingLockRef.current = false;
       }
     },
     [roomId, commit],
@@ -1140,12 +1152,14 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   return {
     messages: visibleMessages,
     latestEventId: latestCursor.roomId === roomId ? latestCursor.eventId : null,
+    latestPageRequestedAt: latestPageRequestedAt.current,
     loadOlder,
     loadNewer,
     hasOlder,
     isAtLatest,
     loadingOlder,
     initialLoading: initialLoading || latestCursor.roomId !== roomId,
+    initialFetchFinished: initialFetchFinishedFor === roomId,
     pendingRecentCount,
     showJumpToRecent,
     jumpToRecent,

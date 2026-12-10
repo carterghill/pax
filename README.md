@@ -73,7 +73,7 @@ Encrypted events that cannot currently be decrypted remain in the timeline as **
 - **Clear notification** sends a private Matrix read receipt through the newest observed server event, independently of decryption. It clears the room, sidebar and tray counts without publishing a read receipt. The placeholders remain, and new incoming messages still notify normally. Jump to recent first if viewing older history.
 - **Try recovery** opens the existing encryption recovery controls. Restored keys replace the placeholders with readable content.
 - **Ignore** hides the warning for that conversation on this device, including after reopening it or restarting Pax. It does not clear notifications or remove message placeholders.
-- **Clear notification** is also available by right-clicking any room or conversation in the sidebar, whether its messages are readable or unavailable and whether the chat is open or closed.
+- Selecting a room with a red badge clears its notification, including when the room is already open. You can also right-click a room and choose **Clear notification**. Tapping an Android message notification opens the originating room at that message.
 
 Unacknowledged unavailable incoming messages block automatic read receipts. A timeline containing unavailable messages uses private receipts even when public receipts are enabled. Acknowledged event IDs are stored in private room account data and survive reopening the chat or using another installation. No message contents or encryption keys are stored in that record.
 

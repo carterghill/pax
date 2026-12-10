@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { clearRoomNotification } from "../features/chat/api";
 import { listen } from "@tauri-apps/api/event";
 import UserAvatar from "./UserAvatar";
 import {
@@ -1815,7 +1816,7 @@ export default function RoomSidebar({
               onClearInvite(roomContextMenu.roomId);
               return;
             }
-            await invoke("clear_room_notification", { roomId: roomContextMenu.roomId, expectedUserId: userId });
+            await clearRoomNotification(roomContextMenu.roomId, userId);
           }}
           isFavorite={roomContextMenu.isFavorite}
           onToggleFavorite={async () => {

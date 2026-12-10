@@ -27,6 +27,41 @@ pub struct PendingRead {
 }
 pub type PendingUnavailableReads = Arc<Mutex<HashMap<OwnedRoomId, PendingRead>>>;
 
+pub(super) async fn begin_read(
+    reads: &PendingUnavailableReads,
+    room: &Room,
+    event_id: &EventId,
+) -> uuid::Uuid {
+    let operation = uuid::Uuid::new_v4();
+    reads.lock().await.insert(room.room_id().to_owned(), PendingRead {
+        operation,
+        event_id: event_id.to_owned(),
+        confirmed: false,
+        newer_activity: false,
+        echoed: false,
+    });
+    operation
+}
+
+pub(super) async fn finish_read(
+    reads: &PendingUnavailableReads,
+    room: &Room,
+    operation: uuid::Uuid,
+    remaining: Option<u64>,
+) -> Option<PendingRead> {
+    let mut reads = reads.lock().await;
+    if let Some(read) = reads.get_mut(room.room_id()).filter(|r| r.operation == operation) {
+        if let Some(count) = remaining {
+            read.confirmed = true;
+            read.newer_activity |= count > 0;
+        }
+        if remaining.is_none() {
+            reads.remove(room.room_id());
+        }
+    }
+    reads.get(room.room_id()).cloned()
+}
+
 pub(super) fn apply_pending(
     state: RoomUnreadState,
     pending: Option<&PendingRead>,
@@ -54,15 +89,48 @@ pub(super) async fn note_receipt_echo(
     let mut reads = pending.lock().await;
     if let Some(read) = reads.get_mut(room.room_id()) {
         if events.contains(&read.event_id) {
-            if read.confirmed {
-                reads.remove(room.room_id());
-            } else {
-                read.echoed = true;
-            }
+            read.echoed = true;
             return true;
         }
     }
     false
+}
+
+/// A receipt and the corrected unread counters can arrive in different syncs.
+/// Retire the local acknowledgement when the counts catch up or the room moves on.
+pub(super) async fn reconcile_synced_reads(
+    pending: &PendingUnavailableReads,
+    client: &Client,
+    sync: &matrix_sdk::sync::SyncResponse,
+) {
+    pending.lock().await.retain(|id, read| {
+        if sync.rooms.left.contains_key(id) {
+            return false;
+        }
+        if !read.confirmed || !read.echoed {
+            return true;
+        }
+        let Some(room) = client.get_room(id) else {
+            return false;
+        };
+        if read.newer_activity
+            || RoomUnreadState::from_room_with_raw(&room, 0) == RoomUnreadState::default()
+        {
+            return false;
+        }
+        let Some(update) = sync.rooms.joined.get(id) else {
+            return true;
+        };
+        let head = update.timeline.events.last().and_then(|e| e.event_id());
+        let marked_unread = room.is_marked_unread()
+            && update.account_data.iter().any(|event| {
+                matches!(
+                    event.get_field::<&str>("type").ok().flatten(),
+                    Some("m.marked_unread" | "com.famedly.marked_unread")
+                )
+            });
+        !marked_unread && head.is_none_or(|head| head == read.event_id)
+    });
 }
 
 const ACK_TYPE: &str = "com.carter.pax.unavailable_messages";
@@ -196,18 +264,18 @@ pub async fn acknowledge_unavailable_messages(
     })
 }
 
-/// Available from any joined room's menu, without opening or decrypting it.
+/// Clear a selected room's badge or a notification explicitly dismissed from the room menu.
 #[tauri::command]
 pub async fn clear_room_notification(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     room_id: String,
     expected_user_id: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let _session = state.encryption.operation.lock().await;
     let client = get_client(&state).await?;
     if client.user_id().map(|u| u.as_str()) != Some(expected_user_id.as_str()) {
-        return Err("The signed-in account changed. Reopen the conversation menu.".into());
+        return Err("The signed-in account changed. Reopen the conversation.".into());
     }
     let room = resolve_room(&client, &room_id)?;
     let record = clear_notification(
@@ -222,10 +290,11 @@ pub async fn clear_room_notification(
         },
     )
     .await?;
+    let through = record.as_ref().and_then(|r| r.through_event_id.clone());
     if let Some(record) = record {
         let _ = app.emit("room-unavailable-acknowledged", record);
     }
-    Ok(())
+    Ok(through)
 }
 
 async fn notification_target(
@@ -309,7 +378,7 @@ async fn clear_notification(
         .lock()
         .await
         .get(room.room_id())
-        .copied()
+        .map(|raw| raw.count())
         .unwrap_or(0);
     let mut snapshot = RoomUnreadState::from_room_with_raw(room, count);
     if snapshot.messages > 0 || snapshot.notifications > 0 || snapshot.mentions > 0 {
@@ -354,29 +423,13 @@ async fn acknowledge(
         .lock()
         .await
         .get(room.room_id())
-        .copied()
+        .map(|raw| raw.position(&event_id).unwrap_or_else(|| raw.received()))
         .unwrap_or(0);
-    let operation = uuid::Uuid::new_v4();
-    pending_reads.lock().await.insert(
-        room.room_id().to_owned(),
-        PendingRead {
-            operation,
-            event_id: event_id.clone(),
-            confirmed: false,
-            newer_activity: false,
-            echoed: false,
-        },
-    );
+    let operation = begin_read(pending_reads, room, &event_id).await;
     let mut record = match fetch_ack(http, client, room).await {
         Ok(record) => record,
         Err(error) => {
-            let mut pending = pending_reads.lock().await;
-            if pending
-                .get(room.room_id())
-                .is_some_and(|p| p.operation == operation)
-            {
-                pending.remove(room.room_id());
-            }
+            finish_read(pending_reads, room, operation, None).await;
             return Err(error);
         }
     };
@@ -391,13 +444,7 @@ async fn acknowledge(
         .await
         .is_err()
     {
-        let mut pending = pending_reads.lock().await;
-        if pending
-            .get(room.room_id())
-            .is_some_and(|p| p.operation == operation)
-        {
-            pending.remove(room.room_id());
-        }
+        finish_read(pending_reads, room, operation, None).await;
         return Err(
             "Could not clear the notification. Check your connection and try again.".into(),
         );
@@ -405,23 +452,10 @@ async fn acknowledge(
     let remaining = {
         let mut raw = raw_unread.lock().await;
         let count = raw.entry(room.room_id().to_owned()).or_default();
-        *count = count.saturating_sub(baseline);
-        *count
+        count.acknowledge(baseline);
+        count.count()
     };
-    let pending = {
-        let mut reads = pending_reads.lock().await;
-        if let Some(read) = reads
-            .get_mut(room.room_id())
-            .filter(|r| r.operation == operation)
-        {
-            read.confirmed = true;
-            read.newer_activity |= remaining > 0;
-            if read.echoed {
-                reads.remove(room.room_id());
-            }
-        }
-        reads.get(room.room_id()).cloned()
-    };
+    let pending = finish_read(pending_reads, room, operation, Some(remaining)).await;
     let snapshot = apply_pending(
         RoomUnreadState::from_room_with_raw(&room, remaining),
         pending.as_ref(),

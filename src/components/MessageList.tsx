@@ -53,7 +53,7 @@ import { useMessageScrollAnimation } from "../features/chat/messages/useMessageS
 /* ------------------------------------------------------------------ */
 
 export type MessageListHandle = {
-  scrollToEventId: (eventId: string, highlight?: boolean) => void;
+  scrollToEventId: (eventId: string, highlight?: boolean, fromNotification?: boolean) => void;
 };
 
 interface MessageListProps {
@@ -71,6 +71,7 @@ interface MessageListProps {
   historyError?: string | null;
   isAtLatest: boolean;
   latestEventId?: string | null;
+  latestPageRequestedAt?: number;
   automaticReadBlocked?: boolean;
   privateReadOnly?: boolean;
   acknowledgedThrough?: string | null;
@@ -137,6 +138,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     historyError,
     isAtLatest,
     latestEventId,
+    latestPageRequestedAt = 0,
     automaticReadBlocked = false,
     privateReadOnly = false,
     acknowledgedThrough = null,
@@ -192,7 +194,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     useMessageScrollAnimation(scrollContainerRef);
 
   useImperativeHandle(ref, () => ({
-    scrollToEventId: (eventId: string, highlight = false) => {
+    scrollToEventId: (eventId: string, highlight = false, fromNotification = false) => {
       const root = scrollContainerRef.current;
       if (!root) return;
       const el = root.querySelector(
@@ -200,9 +202,14 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
       ) as HTMLElement | null;
       if (!el) return;
       cancelScrollAnimation();
-      shouldAutoScrollRef.current = false;
-      setAtBottom(false);
-      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (fromNotification) holdingNotificationPosition.current = true;
+      el.scrollIntoView({ block: "center", behavior: fromNotification ? "instant" : "smooth" });
+      const atTail = fromNotification && root.scrollHeight - root.clientHeight - root.scrollTop < SCROLL_BOTTOM_EPSILON_PX;
+      shouldAutoScrollRef.current = atTail;
+      setAtBottom(atTail);
+      if (fromNotification && timeline.some((entry) => entry.eventId === eventId && !entry.historyRoomId)) {
+        setViewedNotification(eventId);
+      }
       if (highlight) {
         root.querySelectorAll(".pax-message-jump-highlight").forEach((row) => {
           row.classList.remove("pax-message-jump-highlight");
@@ -214,6 +221,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     },
   }));
   const shouldAutoScrollRef = useRef(true);
+  const holdingNotificationPosition = useRef(false);
   const reactionPickerMountRef = useRef<HTMLDivElement>(null);
   const reactionPickerMountKeyRef = useRef<string | null>(null);
 
@@ -224,6 +232,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
    * renders) and only commit to state when the boolean value actually flips.
    */
   const [atBottom, setAtBottom] = useState(true);
+  const [viewedNotification, setViewedNotification] = useState<string | null>(null);
   const [hasNewMessages, setHasNewMessages] = useState(false);
 
   /* ---- Popover hooks ---- */
@@ -389,6 +398,8 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     shouldAutoScrollRef.current = true;
     setAtBottom(true);
     setHasNewMessages(false);
+    setViewedNotification(null);
+    holdingNotificationPosition.current = false;
     menu.setOpenId(null);
     reactionPicker.setOpenId(null);
     setMediaViewer(null);
@@ -529,13 +540,21 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   /*  Read receipts                                                    */
   /* ================================================================ */
 
-  // Acknowledge the timeline through the events covered by the visible entries
-  // when the user is at the latest page, near the bottom, and the window is focused.
+  const readingTail = !replyDrawer && isAtLatest && atBottom;
+  useEffect(() => {
+    if (readingTail) setViewedNotification(null);
+  }, [readingTail, viewedNotification]);
+
+  // Filtered events (such as a reaction after the last chat row) still belong
+  // to the server's timeline. At the bottom the receipt covers that head too.
+  const receiptTarget = readingTail ? latestEventId ?? readThroughEventId : viewedNotification;
   useReadReceiptSender(
     roomId,
     {
-      readThroughEventId,
-      atBottom: isAtLatest && atBottom,
+      readThroughEventId: receiptTarget,
+      timeline,
+      readingTail: readingTail && !!latestEventId,
+      latestPageRequestedAt,
       blocked: initialLoading || automaticReadBlocked,
       privateOnly: privateReadOnly,
       alreadyAcknowledgedEventId: acknowledgedThrough,
@@ -555,7 +574,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
 
   const tryTriggerLoadOlder = useCallback(() => {
     const el = scrollContainerRef.current;
-    if (!el) return;
+    if (!el || holdingNotificationPosition.current) return;
     if (loadCooldownRef.current) return;
     if (loadingOlderRef.current) return;
     if (!hasOlderRef.current) return;
@@ -573,7 +592,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
 
   const tryTriggerLoadNewer = useCallback(() => {
     const el = scrollContainerRef.current;
-    if (!el) return;
+    if (!el || holdingNotificationPosition.current) return;
     if (loadCooldownRef.current) return;
     if (loadingOlderRef.current) return;
     if (isAtLatestRef.current) return;
@@ -645,6 +664,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   }, [tryTriggerLoadOlder, tryTriggerLoadNewer, scrollAnimationRef]);
 
   const handleScrollIntent = useCallback(() => {
+    holdingNotificationPosition.current = false;
     if (!scrollAnimationRef.current) return;
     cancelScrollAnimation();
     shouldAutoScrollRef.current = false;

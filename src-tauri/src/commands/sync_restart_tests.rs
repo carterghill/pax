@@ -79,14 +79,14 @@ async fn restarting_sync_on_the_same_client_counts_and_delivers_each_message_onc
         std::future::pending::<()>().await;
     });
     first_poll.await.unwrap();
-    assert_eq!(raw.lock().await[room_id], 1);
+    assert_eq!(raw.lock().await[room_id].count(), 1);
     first_run.abort();
     assert!(first_run.await.unwrap_err().is_cancelled());
 
     // A poll by another caller while Pax sync is stopped must have no Pax callbacks.
     next_message(&server, "$paused");
     sdk.sync_once(SyncSettings::default()).await.unwrap();
-    assert_eq!(raw.lock().await[room_id], 1);
+    assert_eq!(raw.lock().await[room_id].count(), 1);
 
     next_message(&server, "$after");
     let second_client = sdk.clone();
@@ -102,6 +102,6 @@ async fn restarting_sync_on_the_same_client_counts_and_delivers_each_message_onc
 
     next_message(&server, "$finished");
     sdk.sync_once(SyncSettings::default()).await.unwrap();
-    assert_eq!(raw.lock().await[room_id], 2);
+    assert_eq!(raw.lock().await[room_id].count(), 2);
     assert_eq!(*delivered.lock().unwrap(), ["$before", "$after"]);
 }

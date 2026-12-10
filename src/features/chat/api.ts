@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { androidMessageNotifications } from "../../utils/androidMessageNotifications.ts";
 import type {
   MessageBatch,
   Message,
@@ -10,6 +11,23 @@ import type {
 import type { ComposerMessageContent } from "../../utils/composerEditorDom";
 
 type MessageFormatting = Partial<Pick<ComposerMessageContent, "formattedBody" | "mentions">>;
+
+const pendingNotificationClears = new Map<string, Promise<void>>();
+
+export function clearRoomNotification(roomId: string, userId: string): Promise<void> {
+  const key = JSON.stringify([userId, roomId]);
+  const pending = pendingNotificationClears.get(key);
+  if (pending) return pending;
+
+  const requestedAt = Date.now();
+  const clear = invoke<string | null>("clear_room_notification", { roomId, expectedUserId: userId })
+    .then((through) => {
+      androidMessageNotifications()?.dismissReadMessages?.(roomId, JSON.stringify(through ? [through] : []), requestedAt);
+    })
+    .finally(() => pendingNotificationClears.delete(key));
+  pendingNotificationClears.set(key, clear);
+  return clear;
+}
 
 export interface GetMessagesRequest {
   roomId: string;

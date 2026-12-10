@@ -9,16 +9,12 @@ use serde_json::json;
 const ROOM: &str = "!test:example.org";
 
 #[tokio::test]
-async fn context_menu_clears_a_readable_conversation_without_loading_it_in_the_ui() {
-    let (server, _dir, sdk, room) = setup().await;
-    {
-        let mut state = server.state.lock().unwrap();
-        // Timeline order, not a sender's clock, chooses the acknowledgement.
-        state.timeline = vec![
-            json!({"type":"m.room.message","event_id":"$older","sender":"@bob:example.org","origin_server_ts":900,"content":{"msgtype":"m.text","body":"older"}}),
-            json!({"type":"m.room.message","event_id":"$latest","sender":"@bob:example.org","origin_server_ts":100,"content":{"msgtype":"m.text","body":"latest"}}),
-        ];
-    }
+async fn clearing_a_readable_room_keeps_its_badge_cleared_while_sync_catches_up() {
+    // Timeline order, not a sender's clock, chooses the acknowledgement.
+    let (server, dir, sdk, room) = setup_with_timeline(vec![
+        json!({"type":"m.room.message","event_id":"$older","sender":"@bob:example.org","origin_server_ts":900,"content":{"msgtype":"m.text","body":"older"}}),
+        json!({"type":"m.room.message","event_id":"$latest","sender":"@bob:example.org","origin_server_ts":100,"content":{"msgtype":"m.text","body":"latest"}}),
+    ]).await;
     let http = reqwest::Client::new();
     let pending = Default::default();
     let raw = Default::default();
@@ -40,6 +36,36 @@ async fn context_menu_clears_a_readable_conversation_without_loading_it_in_the_u
         cache.lock().await[room.room_id()],
         RoomUnreadState::default()
     );
+    // The echo can arrive before a sync with corrected highlight counts.
+    assert!(note_receipt_echo(&pending, &room, &[EventId::parse("$latest").unwrap()]).await);
+    reconcile_synced_reads(&pending, &sdk, &Default::default()).await;
+    let stale = RoomUnreadState::from_room_with_raw(&room, 0);
+    assert_eq!(stale.mentions, 1);
+    assert_eq!(
+        apply_pending(stale, pending.lock().await.get(room.room_id())),
+        RoomUnreadState::default()
+    );
+
+    let second = client(
+        &server.home,
+        &dir.0.join("second"),
+        SavedSession {
+            user_id: USER.into(),
+            device_id: "SECOND".into(),
+            access_token: "second".into(),
+            refresh_token: None,
+        },
+    )
+    .await;
+    let synced = second.get_room(room.room_id()).unwrap();
+    assert_eq!(
+        RoomUnreadState::from_room_with_raw(&synced, 0),
+        RoomUnreadState::default()
+    );
+    // On the original device a later message must be allowed to show a fresh badge.
+    note_incoming(&pending, &room).await;
+    reconcile_synced_reads(&pending, &sdk, &Default::default()).await;
+    assert!(!pending.lock().await.contains_key(room.room_id()));
     assert!(server
         .state
         .lock()
@@ -135,13 +161,17 @@ fn encrypted(id: &str, timestamp: u64) -> serde_json::Value {
 }
 
 async fn setup() -> (Server, TestDir, Client, Room) {
+    setup_with_timeline(vec![encrypted("$missing", 100)]).await
+}
+
+async fn setup_with_timeline(timeline: Vec<serde_json::Value>) -> (Server, TestDir, Client, Room) {
     let server = Server::start().await;
     let dir = TestDir::new();
     {
         let mut s = server.state.lock().unwrap();
         s.joined_test_room = true;
         s.unread_count = 1;
-        s.timeline = vec![encrypted("$missing", 100)];
+        s.timeline = timeline;
     }
     let sdk = client(
         &server.home,
@@ -249,7 +279,7 @@ async fn private_clear_is_immediate_persistent_and_independent_of_decryption() {
     let pending: PendingUnavailableReads = Default::default();
     let raw: super::super::unread::RawUnreadMessageCounts = Default::default();
     let cache: super::super::unread::UnreadStateCache = Default::default();
-    raw.lock().await.insert(room.room_id().to_owned(), 1);
+    raw.lock().await.entry(room.room_id().to_owned()).or_default().record_message();
     let page = room
         .messages(matrix_sdk::room::MessagesOptions::backward())
         .await
@@ -333,7 +363,9 @@ async fn failed_private_receipt_keeps_unread_and_can_be_retried() {
     let pending: PendingUnavailableReads = Default::default();
     let raw: super::super::unread::RawUnreadMessageCounts = Default::default();
     let cache: super::super::unread::UnreadStateCache = Default::default();
-    raw.lock().await.insert(room.room_id().to_owned(), 2);
+    for _ in 0..2 {
+        raw.lock().await.entry(room.room_id().to_owned()).or_default().record_message();
+    }
     server.state.lock().unwrap().fail_receipt = true;
     assert!(acknowledge(
         &http,
@@ -349,7 +381,7 @@ async fn failed_private_receipt_keeps_unread_and_can_be_retried() {
     .await
     .is_err());
     assert!(pending.lock().await.is_empty());
-    assert_eq!(raw.lock().await[room.room_id()], 2);
+    assert_eq!(raw.lock().await[room.room_id()].count(), 2);
     assert!(fetch_ack(&http, &sdk, &room)
         .await
         .unwrap()
@@ -379,7 +411,9 @@ async fn a_message_arriving_during_clear_remains_unread_even_after_the_receipt_e
     let pending: PendingUnavailableReads = Default::default();
     let raw: super::super::unread::RawUnreadMessageCounts = Default::default();
     let cache: super::super::unread::UnreadStateCache = Default::default();
-    raw.lock().await.insert(room.room_id().to_owned(), 4);
+    for _ in 0..4 {
+        raw.lock().await.entry(room.room_id().to_owned()).or_default().record_message();
+    }
     server.state.lock().unwrap().receipt_delay_ms = 100;
     let future = acknowledge(
         &http,
@@ -405,12 +439,12 @@ async fn a_message_arriving_during_clear_remains_unread_even_after_the_receipt_e
             s.unread_count = 1;
         }
         note_incoming(&pending, &room).await;
-        *raw.lock().await.get_mut(room.room_id()).unwrap() += 1;
+        raw.lock().await.get_mut(room.room_id()).unwrap().record_message();
     };
     let (result, _) = tokio::join!(future, arrival);
     result.unwrap();
     assert_eq!(
-        raw.lock().await[room.room_id()],
+        raw.lock().await[room.room_id()].count(),
         1,
         "Only the pre-existing raw count is cleared"
     );
@@ -420,7 +454,7 @@ async fn a_message_arriving_during_clear_remains_unread_even_after_the_receipt_e
         .unwrap();
     assert!(note_receipt_echo(&pending, &room, &["$missing".try_into().unwrap()]).await);
     assert_eq!(
-        raw.lock().await[room.room_id()],
+        raw.lock().await[room.room_id()].count(),
         1,
         "An acknowledgement echo must not erase later arrivals"
     );

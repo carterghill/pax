@@ -121,7 +121,7 @@ pub struct AppState {
     ///   - Cleared in the `SyncReceiptEvent` handler in `start_sync`
     ///     when a receipt for our MXID arrives (covers reads on other
     ///     devices syncing down).
-    pub raw_unread_messages: Arc<Mutex<HashMap<matrix_sdk::ruma::OwnedRoomId, u64>>>,
+    pub raw_unread_messages: commands::unread::RawUnreadMessageCounts,
 }
 
 impl AppState {

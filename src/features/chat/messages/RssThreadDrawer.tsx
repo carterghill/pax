@@ -37,6 +37,9 @@ interface RssThreadDrawerProps {
   onSenderContextMenu: (event: React.MouseEvent, message: Message) => void;
   onRoomMessagesMutated: () => void;
   jumpEventId?: string;
+  fromNotification?: boolean;
+  allowNotificationReceipt: boolean;
+  privateReadOnly: boolean;
 }
 
 export default function RssThreadDrawer({
@@ -56,6 +59,9 @@ export default function RssThreadDrawer({
   onSenderContextMenu,
   onRoomMessagesMutated,
   jumpEventId,
+  fromNotification = false,
+  allowNotificationReceipt,
+  privateReadOnly,
 }: RssThreadDrawerProps) {
   const { palette, spacing, typography } = useTheme();
   const { userIds: ignoredUsers, revision: ignoreListRevision } = useIgnoredUsers();
@@ -166,10 +172,10 @@ export default function RssThreadDrawer({
       || !replies.some((reply) => reply.eventId === jumpEventId)) return;
     const frame = requestAnimationFrame(() => {
       highlightedReply.current = jumpEventId;
-      listRef.current?.scrollToEventId(jumpEventId, true);
+      listRef.current?.scrollToEventId(jumpEventId, true, fromNotification);
     });
     return () => cancelAnimationFrame(frame);
-  }, [jumpEventId, replies]);
+  }, [jumpEventId, replies, fromNotification]);
 
   const title = thread.article.headline ?? thread.article.hostname;
   const latest = sentReplies.slice().reverse().find((message) => message.threadRootId === rootId);
@@ -270,7 +276,8 @@ export default function RssThreadDrawer({
           initialLoading={nextPage === undefined && !loadError && replies.length === 0}
           hasOlder={typeof nextPage === "string"}
           isAtLatest
-          automaticReadBlocked
+          automaticReadBlocked={!fromNotification || !allowNotificationReceipt || replies.some((m) => m.decryptionFailed && m.sender !== userId)}
+          privateReadOnly={privateReadOnly || replies.some((m) => m.decryptionFailed)}
           onLoadOlder={() => { if (nextPage) void load(nextPage); }}
           onLoadNewer={() => {}}
           pendingRecentCount={0}

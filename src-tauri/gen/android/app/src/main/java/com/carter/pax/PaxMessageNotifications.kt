@@ -17,7 +17,10 @@ internal object PaxMessageNotifications {
     private const val LEGACY_UNREAD = "pax_unread_messages"
     private const val ACTIVE = "badge_session_active"
     private const val EXTRA_SILENT = "com.carter.pax.silent"
+    private const val EXTRA_ROOM_ID = "com.carter.pax.roomId"
+    private const val EXTRA_EVENT_ID = "com.carter.pax.eventId"
     private val nextId = AtomicInteger()
+    private val recentlyRead = LinkedHashSet<Pair<String, String>>()
 
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -55,8 +58,26 @@ internal object PaxMessageNotifications {
     fun pushRegistrationActive(context: Context): Boolean = prefs(context).getBoolean(ACTIVE, false)
 
     @Synchronized
+    fun dismissRead(context: Context, roomId: String, eventIds: Set<String>, latestPageRequestedAt: Long) {
+        // FCM and Matrix sync can deliver the same event in either order.
+        for (eventId in eventIds) recentlyRead.add(roomId to eventId)
+        while (recentlyRead.size > 512) recentlyRead.remove(recentlyRead.first())
+        val manager = context.getSystemService(NotificationManager::class.java)
+        for (alert in manager.activeNotifications) {
+            val extras = alert.notification.extras
+            val room = extras.getString(EXTRA_ROOM_ID)
+            // Older versions tagged ordinary alerts with the Matrix event ID alone.
+            val event = extras.getString(EXTRA_EVENT_ID) ?: alert.tag
+            if (isReadAlert(roomId, eventIds, latestPageRequestedAt, room, event, alert.postTime)) {
+                manager.cancel(alert.tag, alert.id)
+            }
+        }
+    }
+
+    @Synchronized
     fun setSessionActive(context: Context, active: Boolean) {
         prefs(context).edit().putBoolean(ACTIVE, active).apply()
+        if (!active) recentlyRead.clear()
         if (!active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(NotificationManager::class.java)
             for (alert in manager.activeNotifications) {
@@ -80,11 +101,12 @@ internal object PaxMessageNotifications {
         missedCall: Boolean = false,
         silent: Boolean = false,
     ) {
-        if (!sessionActive(context)) return
+        if (!sessionActive(context) || (roomId to eventId) in recentlyRead) return
         // Tap opens the app (MainActivity is singleTask, so it'll reuse the existing instance).
         // `event_id` lets the WebView scroll to the notified message after switching rooms.
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = "com.carter.pax.MESSAGE.$roomId/$eventId"
             putExtra("room_id", roomId)
             if (eventId.isNotEmpty()) putExtra("event_id", eventId)
         }
@@ -115,6 +137,8 @@ internal object PaxMessageNotifications {
                 .setOnlyAlertOnce(eventId.isNotEmpty() && (silent || !wasSilent))
                 .setContentIntent(pendingIntent)
                 .apply {
+                    extras.putString(EXTRA_ROOM_ID, roomId)
+                    extras.putString(EXTRA_EVENT_ID, eventId)
                     if (silent) extras.putBoolean(EXTRA_SILENT, true)
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && !silent) {
                         setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
@@ -134,4 +158,15 @@ internal object PaxMessageNotifications {
             manager.notify(tag, id, buildNotification(android.R.drawable.ic_dialog_info))
         }
     }
+}
+
+internal fun isReadAlert(
+    readRoom: String, coveredEvents: Set<String>, latestPageRequestedAt: Long,
+    alertRoom: String?, alertEvent: String?, postedAt: Long,
+): Boolean {
+    if (alertRoom == null) return alertEvent in coveredEvents
+    if (alertRoom != readRoom) return false
+    // A receipt at the live head also covers alerts posted before the history
+    // request, even when their rows fall outside the returned page.
+    return alertEvent in coveredEvents || postedAt < latestPageRequestedAt
 }

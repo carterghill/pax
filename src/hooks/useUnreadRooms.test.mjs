@@ -3,7 +3,40 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useSpaceUnreadRollup } from "./useUnreadRooms.ts";
+import { clearRoomNotification } from "../features/chat/api.ts";
 import { indexSpaceChildren, spaceDescendants } from "../utils/spaceTree.ts";
+
+test("repeat clicks share a room receipt and a failed clear can be retried", async (t) => {
+  const calls = [];
+  const dismissed = [];
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      invoke: (command, args) => new Promise((resolve, reject) => {
+        calls.push({ command, args, resolve, reject });
+      }),
+    },
+    PaxAndroid: {
+      dismissReadMessages: (roomId, eventIds) => dismissed.push([roomId, JSON.parse(eventIds)]),
+    },
+  };
+  t.after(() => { delete globalThis.window; });
+  const first = clearRoomNotification("!room:test", "@me:test");
+  assert.equal(clearRoomNotification("!room:test", "@me:test"), first);
+  const other = clearRoomNotification("!other:test", "@me:test");
+  assert.deepEqual(calls.map(({ command, args }) => [command, args]), [
+    ["clear_room_notification", { roomId: "!room:test", expectedUserId: "@me:test" }],
+    ["clear_room_notification", { roomId: "!other:test", expectedUserId: "@me:test" }],
+  ]);
+  calls[0].reject(new Error("offline"));
+  await assert.rejects(first, /offline/);
+  assert.deepEqual(dismissed, []);
+  calls[1].resolve("$other");
+  await other;
+  const retry = clearRoomNotification("!room:test", "@me:test");
+  calls[2].resolve("$read");
+  await retry;
+  assert.deepEqual(dismissed, [["!other:test", ["$other"]], ["!room:test", ["$read"]]]);
+});
 
 function badges(rooms) {
   const spaces = rooms.filter((room) => room.isSpace);

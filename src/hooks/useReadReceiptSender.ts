@@ -1,12 +1,15 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getSendPublicReceipts } from "../utils/readReceiptPrefs";
+import { androidMessageNotifications, canReadVisibleRoom } from "../utils/androidMessageNotifications";
+import type { Message } from "../types/matrix";
 
 export interface ReadReceiptTrigger {
   /** Latest event covered by the visible timeline, including grouped call signals. */
   readonly readThroughEventId: string | null;
-  /** True when the user is scrolled near the bottom of the latest timeline page. */
-  readonly atBottom: boolean;
+  readonly timeline: readonly Message[];
+  readonly readingTail: boolean;
+  readonly latestPageRequestedAt: number;
   /** An unavailable message needs explicit acknowledgement before advancing. */
   readonly blocked?: boolean;
   /** Acknowledging a gap must never broadcast a public read receipt. */
@@ -16,45 +19,69 @@ export interface ReadReceiptTrigger {
 
 export function useReadReceiptSender(
   roomId: string | null,
-  { readThroughEventId, atBottom, blocked, privateOnly, alreadyAcknowledgedEventId }: ReadReceiptTrigger,
+  { readThroughEventId, timeline, readingTail, latestPageRequestedAt, blocked, privateOnly, alreadyAcknowledgedEventId }: ReadReceiptTrigger,
   userId: string | null,
 ): void {
   const sentRef = useRef<{ roomId: string | null; eventId: string | null }>({
     roomId: null,
     eventId: null,
   });
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
 
   useEffect(() => {
     sentRef.current = { roomId, eventId: null };
   }, [roomId, userId]);
 
   useEffect(() => {
-    if (!roomId || !userId || blocked || !atBottom || !readThroughEventId) return;
+    if (!roomId || !userId || blocked || !readThroughEventId) return;
     if (readThroughEventId === alreadyAcknowledgedEventId) return;
 
-    function sendReceipt() {
-      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      const previous = sentRef.current;
-      if (previous.roomId === roomId && previous.eventId === readThroughEventId) return;
+    let disposed = false;
+    let sending = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 1000;
+    const sendReceipt = () => {
+      const android = androidMessageNotifications();
+      if (!canReadVisibleRoom()) return;
+      if (sending || (sentRef.current.roomId === roomId && sentRef.current.eventId === readThroughEventId)) return;
 
-      const next = { roomId, eventId: readThroughEventId };
-      sentRef.current = next;
+      sending = true;
+      const entries = timelineRef.current;
       void invoke("send_room_read_receipt", {
         roomId,
         eventId: readThroughEventId,
+        atLatest: readingTail,
         asPublic: !privateOnly && getSendPublicReceipts(),
-      }).catch((error) => {
-        if (sentRef.current === next) sentRef.current = previous;
+      }).then(() => {
+        if (!disposed) sentRef.current = { roomId, eventId: readThroughEventId };
+        if (!android?.dismissReadMessages) return;
+        const end = readingTail ? entries.length : entries.findIndex((m) => m.eventId === readThroughEventId) + 1;
+        const covered = entries.slice(0, end).filter((m) => !m.historyRoomId).map((m) => m.eventId);
+        android.dismissReadMessages(roomId, JSON.stringify([...covered, readThroughEventId]), readingTail ? latestPageRequestedAt : 0);
+      }, (error) => {
+        sending = false;
+        if (!disposed) {
+          clearTimeout(retry);
+          retry = setTimeout(sendReceipt, retryDelay);
+          retryDelay = Math.min(30_000, retryDelay * 2);
+        }
         console.warn("[useReadReceiptSender] invoke failed:", error);
       });
-    }
+    };
 
     sendReceipt();
     window.addEventListener("focus", sendReceipt);
+    window.addEventListener("pax-android-focus", sendReceipt);
+    window.addEventListener("online", sendReceipt);
     document.addEventListener("visibilitychange", sendReceipt);
     return () => {
+      disposed = true;
+      clearTimeout(retry);
       window.removeEventListener("focus", sendReceipt);
+      window.removeEventListener("pax-android-focus", sendReceipt);
+      window.removeEventListener("online", sendReceipt);
       document.removeEventListener("visibilitychange", sendReceipt);
     };
-  }, [roomId, userId, readThroughEventId, atBottom, blocked, privateOnly, alreadyAcknowledgedEventId]);
+  }, [roomId, userId, readThroughEventId, readingTail, latestPageRequestedAt, blocked, privateOnly, alreadyAcknowledgedEventId]);
 }

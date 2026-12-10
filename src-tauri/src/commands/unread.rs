@@ -34,12 +34,14 @@
 //! `messages` value is the max of all three sources, so nothing ever gets counted
 //! less than reality.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use futures_util::{stream, StreamExt};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::events::receipt::ReceiptThread;
+use matrix_sdk::ruma::events::receipt::{
+    ReceiptThread, ReceiptType as SyncedReceiptType, SyncReceiptEvent,
+};
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId};
 use matrix_sdk::Client;
 use serde::Serialize;
@@ -120,8 +122,102 @@ pub struct RoomUnreadChangedPayload {
 /// any single sync iteration and is read/written from the sync task.
 pub type UnreadStateCache = Arc<Mutex<HashMap<OwnedRoomId, RoomUnreadState>>>;
 
-/// Shared type alias for the raw-message-counter map on AppState.
-pub type RawUnreadMessageCounts = Arc<Mutex<HashMap<OwnedRoomId, u64>>>;
+/// The receipt for a notification can be partway through a room's timeline.
+/// Keep the cumulative message count at recent sync events, including events
+/// like reactions that can be receipt targets without adding to the count.
+#[derive(Default)]
+pub struct RawUnreadMessages {
+    received: u64,
+    read: u64,
+    positions: VecDeque<(OwnedEventId, u64)>,
+}
+
+impl RawUnreadMessages {
+    pub(super) fn count(&self) -> u64 {
+        self.received - self.read
+    }
+
+    pub(super) fn record_message(&mut self) {
+        self.received += 1;
+    }
+
+    pub(super) fn record_position(&mut self, id: OwnedEventId) {
+        if self.count() == 0 {
+            return;
+        }
+        if self.positions.len() == 512 {
+            self.positions.pop_front();
+        }
+        self.positions.push_back((id, self.received));
+    }
+
+    pub(super) fn position(&self, id: &EventId) -> Option<u64> {
+        self.positions
+            .iter()
+            .rev()
+            .find(|(event, _)| event == id)
+            .map(|(_, count)| *count)
+    }
+
+    pub(super) fn received(&self) -> u64 {
+        self.received
+    }
+
+    pub(super) fn acknowledge(&mut self, position: u64) {
+        self.read = self.read.max(position.min(self.received));
+        if self.read == self.received {
+            self.positions.clear();
+        }
+    }
+}
+
+pub type RawUnreadMessageCounts = Arc<Mutex<HashMap<OwnedRoomId, RawUnreadMessages>>>;
+
+pub(super) async fn apply_synced_receipts(
+    room: &matrix_sdk::Room,
+    event: &SyncReceiptEvent,
+    counts: &RawUnreadMessageCounts,
+    pending: &super::unavailable_messages::PendingUnavailableReads,
+) {
+    let mine: Vec<_> = event
+        .content
+        .0
+        .iter()
+        .filter_map(|(id, by_type)| {
+            by_type
+                .iter()
+                .any(|(kind, users)| {
+                    matches!(
+                        kind,
+                        SyncedReceiptType::Read | SyncedReceiptType::ReadPrivate
+                    ) && users.get(room.own_user_id()).is_some_and(|receipt| {
+                        matches!(
+                            receipt.thread,
+                            ReceiptThread::Unthreaded | ReceiptThread::Main
+                        )
+                    })
+                })
+                .then(|| id.clone())
+        })
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    super::unavailable_messages::note_receipt_echo(pending, room, &mine).await;
+    if let Some(raw) = counts.lock().await.get_mut(room.room_id()) {
+        if let Some(position) = mine.iter().filter_map(|id| raw.position(id)).max() {
+            raw.acknowledge(position);
+        }
+    }
+}
+
+async fn raw_counts(raw: &RawUnreadMessageCounts) -> HashMap<OwnedRoomId, u64> {
+    raw.lock()
+        .await
+        .iter()
+        .map(|(room, messages)| (room.clone(), messages.count()))
+        .collect()
+}
 
 // ---------- Commands ----------
 
@@ -144,18 +240,16 @@ async fn room_unread_snapshot(state: &AppState, room: &matrix_sdk::Room) -> Room
         .lock()
         .await
         .get(room.room_id())
-        .copied()
+        .map(RawUnreadMessages::count)
         .unwrap_or(0);
+    let snapshot = state.unread_projection.snapshot(room, raw).await;
     let pending = state
         .pending_unavailable_reads
         .lock()
         .await
         .get(room.room_id())
         .cloned();
-    super::unavailable_messages::apply_pending(
-        state.unread_projection.snapshot(room, raw).await,
-        pending.as_ref(),
-    )
+    super::unavailable_messages::apply_pending(snapshot, pending.as_ref())
 }
 
 pub(super) async fn acknowledge_calls(
@@ -164,7 +258,10 @@ pub(super) async fn acknowledge_calls(
     room: &matrix_sdk::Room,
     call_ids: &[String],
 ) {
-    state.unread_projection.acknowledge_calls(room, call_ids).await;
+    state
+        .unread_projection
+        .acknowledge_calls(room, call_ids)
+        .await;
     let (state, app, room) = (state.clone(), app.clone(), room.clone());
     // Refresh in parallel so a slow timeline read cannot delay the decline signal.
     tauri::async_runtime::spawn(async move {
@@ -221,21 +318,25 @@ pub async fn get_all_unread_states(
     state: State<'_, Arc<AppState>>,
 ) -> Result<HashMap<String, RoomUnreadState>, String> {
     let client = get_client(&state).await?;
-    let raw_map = state.raw_unread_messages.lock().await.clone();
-    let pending = state.pending_unavailable_reads.lock().await.clone();
-    let snapshots = unread_snapshots(&client, &state.unread_projection, &raw_map, &pending).await;
+    let raw_map = raw_counts(&state.raw_unread_messages).await;
+    let snapshots = unread_snapshots(&client, &state.unread_projection, &raw_map).await;
+    let pending = state.pending_unavailable_reads.lock().await;
     Ok(snapshots
         .into_iter()
-        .map(|(id, snapshot)| (id.to_string(), snapshot))
+        .map(|(id, snapshot)| {
+            let snapshot = super::unavailable_messages::apply_pending(snapshot, pending.get(&id));
+            (id.to_string(), snapshot)
+        })
         .collect())
 }
 
 async fn apply_room_read_receipt(
-    state: &Arc<AppState>,
-    app: &AppHandle,
     room: &matrix_sdk::Room,
+    counts: &RawUnreadMessageCounts,
+    reads: &super::unavailable_messages::PendingUnavailableReads,
     event_id: OwnedEventId,
     as_public: bool,
+    at_latest: bool,
 ) -> Result<(), String> {
     let receipt_type = if as_public {
         ReceiptType::Read
@@ -243,37 +344,40 @@ async fn apply_room_read_receipt(
         ReceiptType::ReadPrivate
     };
 
-    room.send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id)
-        .await
-        .map_err(|e| format!("Failed to send read receipt: {}", fmt_error_chain(&e)))?;
-
-    // Clear the raw-message counter for this room; we've acknowledged up through
-    // `event_id`.  Any fresh messages arriving after this point will be
-    // counted anew via the message-event handler.
-    state
-        .raw_unread_messages
-        .lock()
-        .await
-        .remove(room.room_id());
-
-    // Publish the current local snapshot. The SDK/server notification counts
-    // reconcile through sync. Explicit unavailable-message acknowledgements
-    // additionally mask the old counts until their private receipt echoes.
-    state
-        .unread_projection
-        .invalidate([&room.room_id().to_owned()])
-        .await;
-    let new_state = state.unread_projection.snapshot(room, 0).await;
-    let payload = RoomUnreadChangedPayload {
-        room_id: room.room_id().to_string(),
-        state: new_state.clone(),
+    let position = counts.lock().await.get(room.room_id()).and_then(|raw| {
+        raw.position(&event_id)
+            .or_else(|| at_latest.then(|| raw.received()))
+    });
+    let operation = if at_latest {
+        Some(super::unavailable_messages::begin_read(reads, room, &event_id).await)
+    } else {
+        None
     };
-    let _ = app.emit("room-unread-changed", payload);
+    if let Err(error) = room
+        .send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id.clone())
+        .await
+    {
+        if let Some(op) = operation {
+            super::unavailable_messages::finish_read(reads, room, op, None).await;
+        }
+        return Err(format!(
+            "Failed to send read receipt: {}",
+            fmt_error_chain(&error)
+        ));
+    }
 
-    // Update the dedup cache so the sync-loop emitter doesn't re-emit the same value.
-    let mut cache = state.unread_cache.lock().await;
-    cache.insert(room.room_id().to_owned(), new_state);
+    let remaining = {
+        let mut counts = counts.lock().await;
+        let raw = counts.entry(room.room_id().to_owned()).or_default();
+        if let Some(position) = raw.position(&event_id).or(position) {
+            raw.acknowledge(position);
+        }
+        raw.count()
+    };
 
+    if let Some(op) = operation {
+        super::unavailable_messages::finish_read(reads, room, op, Some(remaining)).await;
+    }
     Ok(())
 }
 
@@ -294,13 +398,37 @@ pub async fn send_room_read_receipt(
     room_id: String,
     event_id: String,
     as_public: bool,
+    at_latest: Option<bool>,
 ) -> Result<(), String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
 
     let event_id = EventId::parse(&event_id).map_err(|e| format!("Invalid event ID: {e}"))?;
 
-    apply_room_read_receipt(&state, &app, &room, event_id, as_public).await
+    apply_room_read_receipt(
+        &room,
+        &state.raw_unread_messages,
+        &state.pending_unavailable_reads,
+        event_id,
+        as_public,
+        at_latest.unwrap_or(true),
+    )
+    .await?;
+    state
+        .unread_projection
+        .invalidate([&room.room_id().to_owned()])
+        .await;
+    let snapshot = room_unread_snapshot(&state, &room).await;
+    let mut cache = state.unread_cache.lock().await;
+    cache.insert(room.room_id().to_owned(), snapshot.clone());
+    let _ = app.emit(
+        "room-unread-changed",
+        RoomUnreadChangedPayload {
+            room_id,
+            state: snapshot,
+        },
+    );
+    Ok(())
 }
 
 /// Mark / unmark a room as unread (MSC2867).  The Matrix server stores this flag
@@ -345,17 +473,17 @@ pub async fn emit_unread_snapshot_if_changed(
 ) -> HashMap<OwnedRoomId, u64> {
     // Snapshot the raw-message map first so we hold its lock briefly; the
     // matrix-sdk room reads are synchronous below.
-    let raw_map: HashMap<OwnedRoomId, u64> = raw_unread.lock().await.clone();
-    let pending = pending_reads.lock().await.clone();
-
-    // Snapshot current state first (no locks held across .emit()).
-    let snapshots = unread_snapshots(client, unread_projection, &raw_map, &pending).await;
+    let raw_map = raw_counts(raw_unread).await;
+    let snapshots = unread_snapshots(client, unread_projection, &raw_map).await;
 
     // Also detect rooms that have been left since last pass: emit a zero state so
     // the UI can drop them cleanly.
     let known_now: std::collections::HashSet<OwnedRoomId> =
         snapshots.iter().map(|(id, _)| id.clone()).collect();
 
+    // A room may have been opened while the timeline projection was loading.
+    // Apply the latest receipts when publishing, so a slow sync cannot undo a click.
+    let pending = pending_reads.lock().await;
     let mut cache = cache.lock().await;
 
     // Remove entries for rooms we no longer see (left, kicked, forgot).
@@ -372,7 +500,8 @@ pub async fn emit_unread_snapshot_if_changed(
     }
 
     let mut badge_increases = HashMap::new();
-    for (room_id, new_state) in snapshots {
+    for (room_id, snapshot) in snapshots {
+        let new_state = super::unavailable_messages::apply_pending(snapshot, pending.get(&room_id));
         let changed = match cache.get(&room_id) {
             Some(prev) => *prev != new_state,
             None => true, // First time we've seen this room — always emit.
@@ -381,8 +510,14 @@ pub async fn emit_unread_snapshot_if_changed(
             continue;
         }
         let previous = cache.get(&room_id);
-        let increase = new_state.notifications.saturating_sub(previous.map_or(0, |s| s.notifications))
-            .max(new_state.mentions.saturating_sub(previous.map_or(0, |s| s.mentions)));
+        let increase = new_state
+            .notifications
+            .saturating_sub(previous.map_or(0, |s| s.notifications))
+            .max(
+                new_state
+                    .mentions
+                    .saturating_sub(previous.map_or(0, |s| s.mentions)),
+            );
         if increase > 0 {
             badge_increases.insert(room_id.clone(), increase);
         }
@@ -401,15 +536,11 @@ async fn unread_snapshots(
     client: &Client,
     unread_projection: &UnreadProjectionCache,
     raw_map: &HashMap<OwnedRoomId, u64>,
-    pending: &HashMap<OwnedRoomId, super::unavailable_messages::PendingRead>,
 ) -> Vec<(OwnedRoomId, RoomUnreadState)> {
     stream::iter(client.joined_rooms().into_iter().map(|room| async move {
         let raw = raw_map.get(room.room_id()).copied().unwrap_or(0);
         let snapshot = unread_projection.snapshot(&room, raw).await;
-        (
-            room.room_id().to_owned(),
-            super::unavailable_messages::apply_pending(snapshot, pending.get(room.room_id())),
-        )
+        (room.room_id().to_owned(), snapshot)
     }))
     .buffer_unordered(24)
     .collect()
@@ -422,4 +553,91 @@ pub async fn clear_unread_cache(state: &Arc<AppState>) {
     state.unread_projection.clear().await;
     state.raw_unread_messages.lock().await.clear();
     state.pending_unavailable_reads.lock().await.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{
+        auth::SavedSession,
+        pax_auth::tests::{client, client_without_sync, Server, TestDir, USER},
+        unavailable_messages::{apply_pending, PendingUnavailableReads},
+    };
+    use matrix_sdk::ruma::room_id;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn opening_a_message_clears_local_and_synced_badges() {
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let room_id = room_id!("!test:example.org");
+        let event_id = EventId::parse("$notified").unwrap();
+        {
+            let mut state = server.state.lock().unwrap();
+            state.joined_test_room = true;
+            state.unread_count = 1;
+            state.timeline.push(json!({
+                "type": "m.room.message", "event_id": event_id, "sender": "@bob:example.org",
+                "origin_server_ts": 10, "content": {"msgtype": "m.text", "body": "hello"}
+            }));
+        }
+        let session = |device: &str| SavedSession {
+            user_id: USER.into(),
+            device_id: device.into(),
+            access_token: device.into(),
+            refresh_token: None,
+        };
+        let phone = client(&server.home, &dir.0.join("phone"), session("PHONE")).await;
+        let room = phone.get_room(room_id).unwrap();
+        let pending = PendingUnavailableReads::default();
+        let raw = RawUnreadMessageCounts::default();
+        assert_eq!(RoomUnreadState::from_room_with_raw(&room, 0).mentions, 1);
+        apply_room_read_receipt(&room, &raw, &pending, event_id.clone(), false, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            apply_pending(
+                RoomUnreadState::from_room_with_raw(&room, 0),
+                pending.lock().await.get(room_id)
+            ),
+            RoomUnreadState::default()
+        );
+
+        let desktop =
+            client_without_sync(&server.home, &dir.0.join("desktop"), session("DESKTOP")).await;
+        let desktop_raw = RawUnreadMessageCounts::default();
+        {
+            let mut counts = desktop_raw.lock().await;
+            let seen = counts.entry(room_id.into()).or_default();
+            seen.record_message();
+            seen.record_position(event_id);
+        }
+        let counts = desktop_raw.clone();
+        desktop.add_event_handler(move |event: SyncReceiptEvent, room: matrix_sdk::Room| {
+            let counts = counts.clone();
+            async move {
+                apply_synced_receipts(&room, &event, &counts, &Default::default()).await;
+            }
+        });
+        desktop.sync_once(Default::default()).await.unwrap();
+        let room = desktop.get_room(room_id).unwrap();
+        assert_eq!(
+            RoomUnreadState::from_room_with_raw(&room, desktop_raw.lock().await[room_id].count()),
+            RoomUnreadState::default()
+        );
+    }
+
+    #[test]
+    fn receipt_at_an_older_message_preserves_newer_activity_and_ignores_repeated_echoes() {
+        let mut raw = RawUnreadMessages::default();
+        let target = EventId::parse("$older").unwrap();
+        raw.record_message();
+        raw.record_position(target.clone());
+        raw.record_message();
+        raw.record_position(EventId::parse("$newer").unwrap());
+        for _ in 0..2 {
+            raw.acknowledge(raw.position(&target).unwrap());
+            assert_eq!(raw.count(), 1);
+        }
+    }
 }

@@ -64,7 +64,8 @@ interface ChatViewProps {
   callUnavailable?: string;
   callContent?: ReactNode;
   /** Opened from a system notification: scroll this timeline event after the room is active. */
-  notificationJump?: { roomId: string; eventId: string } | null;
+  notificationJump?: { roomId: string; eventId: string; fromNotification: boolean } | null;
+  roomVisible?: boolean;
   onNotificationJumpConsumed?: () => void;
   /** Root of the active space when the selected room belongs to its hierarchy. */
   moderationSpaceRootId?: string | null;
@@ -183,6 +184,7 @@ export default function ChatView({
   callUnavailable,
   callContent,
   notificationJump = null,
+  roomVisible = true,
   onNotificationJumpConsumed,
   moderationSpaceRootId = null,
   moderationSpaceName = null,
@@ -199,12 +201,14 @@ export default function ChatView({
   const {
     messages,
     latestEventId,
+    latestPageRequestedAt,
     loadOlder,
     loadNewer,
     hasOlder,
     isAtLatest,
     loadingOlder,
     initialLoading,
+    initialFetchFinished,
     pendingRecentCount,
     showJumpToRecent,
     jumpToRecent,
@@ -317,6 +321,7 @@ export default function ChatView({
     roomId: string;
     thread: RssThread;
     jumpEventId?: string;
+    fromNotification?: boolean;
   } | null>(null);
   const [threadCounts, setThreadCounts] = useState<{
     roomId: string;
@@ -332,8 +337,8 @@ export default function ChatView({
     }
     : null;
   const closeThread = useCallback(() => setSelectedThread(null), []);
-  const openThread = useCallback((root: Message, article: RssArticleCandidate, jumpEventId?: string) => {
-    if (rssRoomId) setSelectedThread({ roomId: rssRoomId, thread: { root, article }, jumpEventId });
+  const openThread = useCallback((root: Message, article: RssArticleCandidate, jumpEventId?: string, fromNotification = false) => {
+    if (rssRoomId) setSelectedThread({ roomId: rssRoomId, thread: { root, article }, jumpEventId, fromNotification });
   }, [rssRoomId]);
   const updateThreadCount = useCallback((eventId: string, count: number) => {
     if (!rssRoomId) return;
@@ -427,17 +432,18 @@ export default function ChatView({
     setReplyDraft(msg);
   }, []);
 
-  const scrollToMessage = useCallback((eventId: string, highlight = false) => {
+  const scrollToMessage = useCallback((eventId: string, highlight = false, fromNotification = false) => {
     const { articles, rootByReply } = threadSnapshotRef.current;
     const rootId = rootByReply.get(eventId);
     const thread = rootId ? articles.get(rootId) : undefined;
     if (thread) {
       messageListRef.current?.scrollToEventId(thread.root.eventId);
-      openThread(thread.root, thread.article, eventId);
+      openThread(thread.root, thread.article, eventId, fromNotification);
     } else {
-      messageListRef.current?.scrollToEventId(eventId, highlight);
+      if (fromNotification) closeThread();
+      messageListRef.current?.scrollToEventId(eventId, highlight, fromNotification);
     }
-  }, [openThread]);
+  }, [openThread, closeThread]);
 
   const handleReplyPreviewClick = useCallback(
     (eventId: string, sourceRoomId?: string) => {
@@ -488,49 +494,26 @@ export default function ChatView({
   );
 
   // Android / desktop notification tap: jump to the exact Matrix event when provided.
+  const [loadedJumpContext, setLoadedJumpContext] = useState<typeof notificationJump>(null);
+  const jumpInWindow = notificationJump && messagesSnapshotRef.current.some((m) => m.eventId === notificationJump.eventId);
   useEffect(() => {
-    if (isDraft || !activeRoom || !notificationJump) return;
+    if (isDraft || !activeRoom || !notificationJump || !initialFetchFinished) return;
     if (notificationJump.roomId !== activeRoom.id && !activeRoom.historyRoomIds?.includes(notificationJump.roomId)) return;
-    const eventId = notificationJump.eventId;
-    if (!eventId) return;
-    let cancelled = false;
-    const finish = () => {
-      if (!cancelled) onNotificationJumpConsumed?.();
-    };
-    const msgs = messagesSnapshotRef.current;
-    const inWindow = msgs.some((m) => m.eventId === eventId);
-    if (inWindow) {
-      requestAnimationFrame(() => {
-        scrollToMessage(eventId);
-        finish();
-      });
-      return () => {
-        cancelled = true;
-      };
+    const { eventId } = notificationJump;
+    if (jumpInWindow || loadedJumpContext === notificationJump) {
+      scrollToMessage(eventId, true, notificationJump.fromNotification);
+      onNotificationJumpConsumed?.();
+      return;
     }
-    void (async () => {
-      try {
-        if (notificationJump.roomId === activeRoom.id) {
-          await loadMessagesAroundEvent(eventId);
-        } else {
-          await loadHistoryAround(notificationJump.roomId, eventId);
-        }
-      } finally {
-        if (cancelled) return;
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            if (!cancelled) {
-              scrollToMessage(eventId);
-              finish();
-            }
-          });
-        });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isDraft, activeRoom?.id, activeRoom?.historyRoomIds, notificationJump, loadMessagesAroundEvent, loadHistoryAround, onNotificationJumpConsumed, scrollToMessage]);
+    const controller = new AbortController();
+    const loading = notificationJump.roomId === activeRoom.id
+      ? loadMessagesAroundEvent(eventId, controller.signal)
+      : loadHistoryAround(notificationJump.roomId, eventId, controller.signal);
+    void loading.then(() => {
+      if (!controller.signal.aborted) setLoadedJumpContext(notificationJump);
+    });
+    return () => controller.abort();
+  }, [isDraft, activeRoom?.id, activeRoom?.historyRoomIds, initialFetchFinished, notificationJump, jumpInWindow, loadedJumpContext, loadMessagesAroundEvent, loadHistoryAround, onNotificationJumpConsumed, scrollToMessage]);
 
   const handlePinnedStateChanged = useCallback(() => {
     void refreshPinned();
@@ -839,7 +822,8 @@ export default function ChatView({
             hasUpgradeHistory={!!activeRoom.historyRoomIds?.length}
             isAtLatest={isAtLatest}
             latestEventId={latestEventId}
-            automaticReadBlocked={unavailable.blocked}
+            latestPageRequestedAt={latestPageRequestedAt}
+            automaticReadBlocked={!initialFetchFinished || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread}
             privateReadOnly={unavailable.privateOnly}
             acknowledgedThrough={unavailable.acknowledgedThrough}
             onLoadOlder={hasOlder ? loadOlder : history.loadOlder}
@@ -927,6 +911,9 @@ export default function ChatView({
               onSenderContextMenu={openSenderMenu}
               onRoomMessagesMutated={refresh}
               jumpEventId={selectedThread?.jumpEventId}
+              fromNotification={selectedThread?.fromNotification}
+              allowNotificationReceipt={roomVisible && !unavailable.blocked}
+              privateReadOnly={unavailable.privateOnly}
             />
           )}
         </div>

@@ -11,14 +11,16 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import android.webkit.JavascriptInterface
+import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.ContextUtils
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
-  /** Cold start: intent arrives before the WebView exists — flush after first page load. */
-  private var pendingNotificationOpen: Pair<String, String?>? = null
+  private val pendingNotificationOpen = AtomicReference<String?>()
+  @Volatile private var windowFocused = false
   private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted && PaxCallNotifications.canPost(this)) {
       webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-notification-permission-granted'))", null)
@@ -38,7 +40,24 @@ class MainActivity : TauriActivity() {
     PaxCallNotifications.createChannel(this)
     PaxMessageNotifications.createChannel(this)
     PaxCallNotifications.activity = WeakReference(this)
-    handleNotificationIntent(intent)
+    pendingNotificationOpen.set(savedInstanceState?.getString("pendingNotificationOpen"))
+    val restoringIntent = savedInstanceState != null &&
+      savedInstanceState.getString("launchRoom") == intent.getStringExtra("room_id") &&
+      savedInstanceState.getString("launchEvent") == intent.getStringExtra("event_id")
+    handleNotificationIntent(intent, restoring = restoringIntent)
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putString("pendingNotificationOpen", pendingNotificationOpen.get())
+    outState.putString("launchRoom", intent.getStringExtra("room_id"))
+    outState.putString("launchEvent", intent.getStringExtra("event_id"))
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    windowFocused = hasFocus
+    if (hasFocus) webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-android-focus'))", null)
   }
 
   override fun onDestroy() {
@@ -61,17 +80,6 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(PaxBridge(), "PaxAndroid")
     webViewRef = webView
-
-    webView.webViewClient = object : android.webkit.WebViewClient() {
-        override fun onPageFinished(view: WebView?, url: String?) {
-            super.onPageFinished(view, url)
-            val pending = pendingNotificationOpen
-            if (pending != null) {
-              dispatchOpenNotification(webView, pending.first, pending.second)
-              pendingNotificationOpen = null
-            }
-        }
-    }
 
     onBackPressedDispatcher.addCallback(
         this,
@@ -96,7 +104,7 @@ class MainActivity : TauriActivity() {
     )
   }
 
-  private fun handleNotificationIntent(intent: Intent?) {
+  private fun handleNotificationIntent(intent: Intent?, restoring: Boolean = false) {
     val i = intent ?: return
     if (i.action == PaxCallNotifications.ANSWER || i.action == PaxCallNotifications.OPEN) {
       val call = PaxCallNotifications.select(this, i) ?: return
@@ -105,38 +113,38 @@ class MainActivity : TauriActivity() {
       }
       return
     }
+    // The saved pending target already accounts for consumption of the activity's launch intent.
+    if (restoring || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
     val roomId = i.getStringExtra("room_id")?.trim() ?: return
     if (roomId.isEmpty()) return
     val eventId = i.getStringExtra("event_id")?.trim()?.takeIf { it.isNotEmpty() }
-    val wv = webViewRef
-    if (wv != null) {
-      dispatchOpenNotification(wv, roomId, eventId)
-    } else {
-      pendingNotificationOpen = roomId to eventId
-    }
+    pendingNotificationOpen.set(JSONObject().put("roomId", roomId).put("eventId", eventId).toString())
+    webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-android-notification-open'))", null)
   }
 
   internal fun dispatchCallNotificationAction() {
     webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-call-notification-action'))", null)
   }
 
-  /**
-   * Mirrors desktop `pax-notification-clicked` so MainLayout can open the room
-   * and ChatView can scroll to [eventId] when present.
-   */
-  private fun dispatchOpenNotification(webView: WebView, roomId: String, eventId: String?) {
-    val rid = JSONObject.quote(roomId)
-    val evPart =
-      if (eventId != null && eventId.isNotEmpty()) ",eventId:${JSONObject.quote(eventId)}" else ""
-    val js =
-      "(function(){var d={roomId:$rid$evPart};" +
-        "window.dispatchEvent(new CustomEvent('pax-notification-clicked',{detail:d}));})()"
-    webView.post {
-      webView.evaluateJavascript(js, null)
-    }
-  }
-
   inner class PaxBridge {
+    @JavascriptInterface
+    fun getPendingNotificationOpen(): String? = pendingNotificationOpen.get()
+
+    @JavascriptInterface
+    fun acknowledgeNotificationOpen(payload: String) {
+      pendingNotificationOpen.updateAndGet { if (it == payload) null else it }
+    }
+
+    @JavascriptInterface
+    fun isWindowFocused(): Boolean = windowFocused
+
+    @JavascriptInterface
+    fun dismissReadMessages(roomId: String, eventIds: String, latestPageRequestedAt: Long) {
+      val ids = JSONArray(eventIds)
+      val covered = (0 until ids.length()).map { ids.getString(it) }.toSet()
+      PaxMessageNotifications.dismissRead(this@MainActivity, roomId, covered, latestPageRequestedAt)
+    }
+
     @JavascriptInterface
     fun getShowMessagePreviews(): Boolean = PaxMessagePreview.enabled(this@MainActivity)
 
@@ -155,6 +163,7 @@ class MainActivity : TauriActivity() {
       if (active) {
         PaxPushJob.schedule(this@MainActivity, replacePending = true)
       } else {
+        pendingNotificationOpen.set(null)
         PaxPushJob.cancel(this@MainActivity)
       }
     }

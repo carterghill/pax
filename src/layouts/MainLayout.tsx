@@ -40,6 +40,8 @@ import {
 import { compareHomeRoomOrder } from "../utils/homeRoomOrdering";
 import { spaceDescendants } from "../utils/spaceTree";
 import { setAppNotificationCount } from "../utils/appBadge";
+import { clearRoomNotification } from "../features/chat/api";
+import { listenForAndroidNotificationOpen, type NotificationTarget } from "../utils/androidMessageNotifications";
 import { sortBySpaceChildOrder } from "../utils/spaceChildOrdering";
 import { useLivekitVoiceSnapshots } from "../hooks/useLivekitVoiceSnapshots";
 import { getRemoteVoiceCalls } from "../data/VoicePresenceStore";
@@ -270,6 +272,7 @@ export default function MainLayout({
   const [notificationJump, setNotificationJump] = useState<{
     roomId: string;
     eventId: string;
+    fromNotification: boolean;
   } | null>(null);
   /** DM composer before the Matrix room exists (first send creates the room). */
   const [pendingDm, setPendingDm] = useState<{ peerUserId: string; displayNameHint: string } | null>(null);
@@ -413,35 +416,32 @@ export default function MainLayout({
   // Click-to-focus: when the user clicks a notification, jump to that room
   // (and scroll to the notified event when `detail.eventId` is present).
   useEffect(() => {
-    function onClicked(e: Event) {
-      const ce = e as CustomEvent<{ roomId: string; eventId?: string }>;
-      const targetRoomId = ce.detail?.roomId;
-      if (!targetRoomId) return;
+    function openTarget(target: NotificationTarget, fromNotification = true) {
+      const targetRoomId = target?.roomId;
+      if (!targetRoomId) return false;
       const room = getRoom(targetRoomId);
-      if (!room) return;
-      e.preventDefault();
-      const scrollEventId = ce.detail?.eventId?.trim();
+      if (!room) return false;
+      const scrollEventId = target.eventId?.trim();
       // Pick any joined parent space — if none, null (DMs / orphaned rooms).
       const parentSpaceId = room.parentSpaceIds.find((pid) =>
         joinedSpaceIdSet.has(pid),
       ) ?? null;
-      startTransition(() => {
-        setNotificationJump(
-          scrollEventId
-            ? { roomId: targetRoomId, eventId: scrollEventId }
-            : null,
-        );
-        setActiveSpaceId(parentSpaceId);
-        setActiveRoomBySpace((prev) => ({
-          ...prev,
-          [parentSpaceId ?? ""]: room.id,
-        }));
-      });
+      setDiscoverOpen(false);
+      setSettingsOpen(false);
+      setNotificationJump(scrollEventId ? { roomId: targetRoomId, eventId: scrollEventId, fromNotification } : null);
+      setActiveSpaceId(parentSpaceId);
+      setActiveRoomBySpace((prev) => ({ ...prev, [parentSpaceId ?? ""]: room.id }));
       if (isMobile) setMobileNavDrawerOpen(false);
+      return true;
+    }
+    function onClicked(e: Event) {
+      if (openTarget((e as CustomEvent<NotificationTarget>).detail, e.type === "pax-notification-clicked")) e.preventDefault();
     }
     window.addEventListener("pax-notification-clicked", onClicked);
     window.addEventListener("pax-room-event-link", onClicked);
+    const stopAndroid = listenForAndroidNotificationOpen(openTarget);
     return () => {
+      stopAndroid();
       window.removeEventListener("pax-notification-clicked", onClicked);
       window.removeEventListener("pax-room-event-link", onClicked);
     };
@@ -897,8 +897,24 @@ export default function MainLayout({
     else void disconnectVoice(roomId);
   }, [directCall, disconnectVoice, endDirectCall, forgetVoice, getRoom, targetVoiceRoomId]);
 
-  // Handle room selection — clicking a voice room joins the call (only if already joined/member)
+  const [badgeError, setBadgeError] = useState<{ roomId: string; message: string } | null>(null);
+  const clearSelectedBadge = useCallback((room: Room) => {
+    setBadgeError(null);
+    if (roomBadgeCount(room) === 0) return;
+    if (room.membership === "invited") {
+      markInviteSeen(room.id);
+    } else if (room.membership === "joined") {
+      void clearRoomNotification(room.id, userId).catch((error) => {
+        setBadgeError({ roomId: room.id, message: String(error) });
+      });
+    }
+  }, [markInviteSeen, roomBadgeCount, userId]);
+
+  // A deliberate room selection acknowledges its badge, including a re-selection.
   const handleSelectRoom = useCallback((roomId: string) => {
+    const room = getRoom(roomId);
+    if (room) clearSelectedBadge(room);
+    setDiscoverOpen(false);
     if (isMobile && roomId === activeRoomId) {
       setMobileNavDrawerOpen(false);
       return;
@@ -906,7 +922,6 @@ export default function MainLayout({
     setActiveRoomId(roomId);
     if (isMobile) setMobileNavDrawerOpen(false);
 
-    const room = getRoom(roomId);
     if (room && room.roomType === VOICE_ROOM_TYPE && room.membership === "joined" && connectedVoiceRoomId !== roomId) {
       // Open the lobby for a transferable call so only "Join here instead"
       // disconnects another device. All other channels keep one-click joining.
@@ -918,6 +933,7 @@ export default function MainLayout({
     setMobileNavDrawerOpen,
     setActiveRoomId,
     getRoom,
+    clearSelectedBadge,
     connectedVoiceRoomId,
     connectVoiceCall,
     showRemoteCalls,
@@ -1571,6 +1587,12 @@ export default function MainLayout({
         }}>
           {!inlineCall && (!quietIncoming || viewingCallRoom) && directCallStatus}
           {directCallError && <DirectCallError message={directCallError} onDismiss={clearDirectCallError} />}
+          {badgeError && activeRoom?.id === badgeError.roomId && roomBadgeCount(activeRoom) > 0 && (
+            <div role="alert" style={{ padding: spacing.unit * 2 }}>
+              {badgeError.message}{" "}
+              <button type="button" onClick={() => clearSelectedBadge(activeRoom)}>Retry clearing badge</button>
+            </div>
+          )}
           <div style={{
             flex: 1,
             minHeight: 0,
@@ -1626,6 +1648,7 @@ export default function MainLayout({
                 userMenuWidth={userMenuWidth}
                 isMobile={isMobile}
                 notificationJump={notificationJump}
+                roomVisible={!settingsOpen && !mobileNavDrawerOpen}
                 onNotificationJumpConsumed={clearNotificationJump}
                 onUserMenuWidthChange={(next: number) => {
                   const clamped = Math.max(MIN_USER_MENU_WIDTH, Math.min(MAX_USER_MENU_WIDTH, next));

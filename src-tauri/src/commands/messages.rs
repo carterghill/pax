@@ -1760,7 +1760,7 @@ fn register_room_message_handler(
             if !is_self && !is_edit {
                 super::unavailable_messages::note_incoming(&pending_reads, &room).await;
                 let mut map = raw_unread.lock().await;
-                *map.entry(room.room_id().to_owned()).or_insert(0) += 1;
+                map.entry(room.room_id().to_owned()).or_default().record_message();
             }
 
             let room_id = room.room_id().to_string();
@@ -1988,6 +1988,7 @@ pub async fn start_sync(
     // Only events in the room's timeline belong in the chat history.
     {
         let app = app.clone();
+        let raw = state.raw_unread_messages.clone();
         let pending = state.pending_unavailable_reads.clone();
         let ignored = ignored_users.clone();
         handlers.add(
@@ -1995,11 +1996,19 @@ pub async fn start_sync(
                   room: Room,
                   encryption_info: Option<EncryptionInfo>| {
                 let app = app.clone();
+                let raw = raw.clone();
                 let pending = pending.clone();
                 let ignored = ignored.clone();
                 async move {
                     if room.is_space() {
                         return;
+                    }
+                    // The SDK delivers this timeline callback after the typed
+                    // message handler and before the batch's receipt events.
+                    if let Some(id) = event.get_field::<OwnedEventId>("event_id").ok().flatten() {
+                        if let Some(counts) = raw.lock().await.get_mut(room.room_id()) {
+                            counts.record_position(id);
+                        }
                     }
                     let users = ignored.users(&room.client()).await;
                     if hides_event(&users, &event) {
@@ -2068,10 +2077,10 @@ pub async fn start_sync(
                         .is_none_or(|u| u.as_str() != message.sender)
                     {
                         super::unavailable_messages::note_incoming(&pending, &room).await;
-                        *raw.lock()
+                        raw.lock()
                             .await
                             .entry(room.room_id().to_owned())
-                            .or_default() += 1;
+                            .or_default().record_message();
                     }
                     if let Ok(Some(member)) = room.get_member_no_sync(&ev.sender).await {
                         message.sender_name = member.display_name().map(str::to_owned);
@@ -2437,7 +2446,7 @@ pub async fn start_sync(
         );
     }
 
-    // Read-receipt handler — clears the raw-message counter for a room
+    // Explicit unavailable-message acknowledgements sync through room account data.
     {
         let app = app.clone();
         handlers.add(
@@ -2461,46 +2470,17 @@ pub async fn start_sync(
         );
     }
 
-    // Read-receipt handler — clears the raw-message counter for a room
-    // whenever a receipt for our MXID arrives.  This covers two paths:
-    //
-    //   * Our own `send_single_receipt` echoes back through sync; that's
-    //     harmless because `send_room_read_receipt` already cleared the
-    //     counter locally.
-    //   * Another device of ours (Element mobile, Cinny, etc.) reads the
-    //     room; the receipt syncs down and we need to drop our local
-    //     unread indicator.  The matrix-sdk `num_unread_*` fields will
-    //     also drop to zero on the same sync, so `from_room_with_raw`
-    //     needs us to clear our counter to report `messages=0`.
-    //
-    // The handler filters by MXID so other users' receipts don't reset
-    // our counter — they read the room, we haven't.
+    // Other devices advance the same account's read position through sync.
     {
-        let raw_unread = state.raw_unread_messages.clone();
+        let raw = state.raw_unread_messages.clone();
         let pending = state.pending_unavailable_reads.clone();
-        let self_uid = client.user_id().map(|u| u.to_owned());
-        handlers.add(
-            move |ev: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
-                let raw_unread = raw_unread.clone();
-                let pending = pending.clone();
-                let self_uid = self_uid.clone();
-                async move {
-                    let Some(me) = self_uid else { return };
-                    // `ev.content.0` is `EventId → ReceiptType → UserId → Receipt`.
-                    // We just need to know "was there any receipt for our MXID
-                    // anywhere in this event?"  One walk is enough.
-                    let mine: Vec<OwnedEventId> = ev
-                        .content
-                        .0
-                        .iter()
-                        .filter(|(_, by_type)| by_type.iter().any(|(kind, by_user)| matches!(kind, matrix_sdk::ruma::events::receipt::ReceiptType::Read | matrix_sdk::ruma::events::receipt::ReceiptType::ReadPrivate) && by_user.contains_key(&me)))
-                        .map(|(id, _)| id.clone()).collect();
-                    if !mine.is_empty() && !super::unavailable_messages::note_receipt_echo(&pending, &room, &mine).await {
-                        raw_unread.lock().await.remove(room.room_id());
-                    }
-                }
-            },
-        );
+        handlers.add(move |event: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
+            let raw = raw.clone();
+            let pending = pending.clone();
+            async move {
+                super::unread::apply_synced_receipts(&room, &event, &raw, &pending).await;
+            }
+        });
     }
 
     // Clone shared state needed inside the sync loop.
@@ -2681,6 +2661,7 @@ pub async fn start_sync(
             // reads (RwLock) — cheap even for hundreds of rooms.  See
             // `commands::unread` for why we poll instead of subscribing to
             // `room_info_notable_update_receiver`.
+            super::unavailable_messages::reconcile_synced_reads(&pending_unavailable_reads, &client, &response).await;
             let badge_increases = super::unread::emit_unread_snapshot_if_changed(
                 &client,
                 &unread_cache,

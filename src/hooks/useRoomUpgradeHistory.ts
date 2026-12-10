@@ -63,7 +63,7 @@ export function useRoomUpgradeHistory(
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
   const nextRoom = predecessorIds.find((id) => !pages[id] || pages[id].olderToken !== null);
-  const load = useCallback(async (source: string, eventId?: string) => {
+  const load = useCallback(async (source: string, eventId?: string, signal?: AbortSignal) => {
     if (!roomId || (!eventId && activeRequest.current)) return;
     const request = Symbol();
     activeRequest.current = request;
@@ -75,7 +75,7 @@ export function useRoomUpgradeHistory(
       const result = eventId
         ? await getMessagesAroundEvent({ roomId: source, eventId })
         : await getMessages({ roomId: source, from: token, limit: PAGE_SIZE });
-      if (activeRoom.current !== roomId || activeRequest.current !== request) return;
+      if (activeRoom.current !== roomId || activeRequest.current !== request || signal?.aborted) return;
       const earlier = result.messages.slice().reverse().map((message) => ({
         ...message,
         historyRoomId: source,
@@ -111,8 +111,8 @@ export function useRoomUpgradeHistory(
     if (nextRoom) void load(nextRoom);
   }, [load, nextRoom]);
 
-  const loadAround = useCallback(async (source: string, eventId: string) => {
-    if (predecessorIds.includes(source)) await load(source, eventId);
+  const loadAround = useCallback(async (source: string, eventId: string, signal?: AbortSignal) => {
+    if (predecessorIds.includes(source)) await load(source, eventId, signal);
   }, [load, predecessorIds]);
 
   const messages = useMemo(() => {
