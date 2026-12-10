@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -6,6 +6,7 @@ import { useSound } from "react-sounds";
 import type { Message, Room } from "../types/matrix";
 import { isOneToOneChatUi } from "../utils/dmDisplay";
 import { androidMessagePreviews } from "../utils/messageNotificationPreviews";
+import type { NotificationTarget } from "../utils/androidMessageNotifications";
 import { useNotificationSettings, type NotificationLevel } from "./useNotificationSettings";
 
 /* ------------------------------------------------------------------ */
@@ -114,14 +115,28 @@ export interface DesktopNotificationsOptions {
   activeRoomId: string | null;
   /** Synchronous lookup from `useRooms()`. */
   getRoom: (roomId: string) => Room | null;
+  openTarget: (target: NotificationTarget) => boolean;
 }
 
-/** Play the desktop alert sound and handle local mobile alerts. */
+interface DesktopNotificationOpen extends NotificationTarget {
+  id: string;
+  userId: string;
+}
+
+/** Handle desktop notification clicks and sounds, and deliver local mobile alerts. */
 export function useDesktopNotifications({
   userId,
   activeRoomId,
   getRoom,
+  openTarget,
 }: DesktopNotificationsOptions): void {
+  const [pendingOpen, setPendingOpen] = useState<DesktopNotificationOpen | null>(null);
+  useEffect(() => {
+    if (!pendingOpen || pendingOpen.userId !== userId || !openTarget(pendingOpen)) return;
+    setPendingOpen(null);
+    void invoke("acknowledge_desktop_notification_open", { id: pendingOpen.id })
+      .catch((error) => console.warn("Could not acknowledge notification click", error));
+  }, [pendingOpen, openTarget, userId]);
   const { userIds: ignoredUsers } = useIgnoredUsers();
   const ignoredUsersRef = useRef(ignoredUsers);
   ignoredUsersRef.current = ignoredUsers;
@@ -186,6 +201,7 @@ export function useDesktopNotifications({
     let cancelled = false;
     let permissionGranted = false;
     let unlisten: UnlistenFn | undefined;
+    let stopNotificationOpen: UnlistenFn | undefined;
 
     function playSound() {
       void playNotificationRef.current().catch((error) =>
@@ -274,6 +290,17 @@ export function useDesktopNotifications({
         unlisten = await listen<string>("desktop-message-notified", ({ payload }) => {
           if (!cancelled && payload === userId) playSound();
         }, { target: "main" });
+        if (cancelled) { unlisten(); return; }
+        let receivedClick = false;
+        stopNotificationOpen = await listen<DesktopNotificationOpen>("desktop-notification-open", ({ payload }) => {
+          if (cancelled) return;
+          receivedClick = true;
+          setPendingOpen(payload.userId === userId ? payload : null);
+        }, { target: "main" });
+        if (cancelled) { stopNotificationOpen(); return; }
+        const pending = await invoke<DesktopNotificationOpen | null>("pending_desktop_notification_open", { userId });
+        if (cancelled) return;
+        if (!receivedClick) setPendingOpen(pending);
       } else {
         permissionGranted = await invoke<boolean>("notify_supported").catch(() => false);
         if (cancelled) return;
@@ -287,6 +314,7 @@ export function useDesktopNotifications({
     return () => {
       cancelled = true;
       unlisten?.();
+      stopNotificationOpen?.();
     };
   }, [userId]);
 }

@@ -407,33 +407,30 @@ export default function MainLayout({
     [currentHomeserver, customDiscoverServers]
   );
 
+  const openTarget = useCallback((target: NotificationTarget, fromNotification = true) => {
+    const targetRoomId = target?.roomId;
+    if (!targetRoomId) return false;
+    const room = getRoom(targetRoomId);
+    if (!room) return false;
+    const scrollEventId = target.eventId?.trim();
+    const parentSpaceId = room.parentSpaceIds.find((pid) => joinedSpaceIdSet.has(pid)) ?? null;
+    setDiscoverOpen(false);
+    setSettingsOpen(false);
+    setNotificationJump(scrollEventId ? { roomId: targetRoomId, eventId: scrollEventId, fromNotification } : null);
+    setActiveSpaceId(parentSpaceId);
+    setActiveRoomBySpace((prev) => ({ ...prev, [parentSpaceId ?? ""]: room.id }));
+    if (isMobile) setMobileNavDrawerOpen(false);
+    return true;
+  }, [getRoom, joinedSpaceIdSet, isMobile]);
+
   useDesktopNotifications({
     userId,
     activeRoomId: discoverOpen || settingsOpen || mobileNavDrawerOpen ? null : activeRoomId,
     getRoom,
+    openTarget,
   });
 
-  // Click-to-focus: when the user clicks a notification, jump to that room
-  // (and scroll to the notified event when `detail.eventId` is present).
   useEffect(() => {
-    function openTarget(target: NotificationTarget, fromNotification = true) {
-      const targetRoomId = target?.roomId;
-      if (!targetRoomId) return false;
-      const room = getRoom(targetRoomId);
-      if (!room) return false;
-      const scrollEventId = target.eventId?.trim();
-      // Pick any joined parent space — if none, null (DMs / orphaned rooms).
-      const parentSpaceId = room.parentSpaceIds.find((pid) =>
-        joinedSpaceIdSet.has(pid),
-      ) ?? null;
-      setDiscoverOpen(false);
-      setSettingsOpen(false);
-      setNotificationJump(scrollEventId ? { roomId: targetRoomId, eventId: scrollEventId, fromNotification } : null);
-      setActiveSpaceId(parentSpaceId);
-      setActiveRoomBySpace((prev) => ({ ...prev, [parentSpaceId ?? ""]: room.id }));
-      if (isMobile) setMobileNavDrawerOpen(false);
-      return true;
-    }
     function onClicked(e: Event) {
       if (openTarget((e as CustomEvent<NotificationTarget>).detail, e.type === "pax-notification-clicked")) e.preventDefault();
     }
@@ -445,7 +442,7 @@ export default function MainLayout({
       window.removeEventListener("pax-notification-clicked", onClicked);
       window.removeEventListener("pax-room-event-link", onClicked);
     };
-  }, [getRoom, joinedSpaceIdSet, isMobile, setMobileNavDrawerOpen]);
+  }, [openTarget]);
 
   // Clicking the already-active space clears room selection to show the space home
   const handleSelectSpace = useCallback((spaceId: string) => {

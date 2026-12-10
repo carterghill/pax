@@ -32,6 +32,8 @@ export function useRoomInviteLink() {
     async function receive(urls: string[]) {
       const url = urls[urls.length - 1];
       if (stopped || !url || pendingUrl === url) return;
+      // Windows toast activation is delivered directly to the signed-in chat layout.
+      if (/^pax:\/\/notification(?:[/?#]|$)/i.test(url)) return;
       pendingUrl = url;
       const sequence = ++request.current;
       setLoading(true);

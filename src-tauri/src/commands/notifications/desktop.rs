@@ -1,13 +1,23 @@
 use std::{collections::HashMap, sync::Arc};
 
+use super::message_open::MessageTarget;
 use matrix_sdk::{
     deserialized_responses::TimelineEvent,
-    ruma::{push::Action, OwnedRoomId, OwnedUserId},
+    ruma::{push::Action, OwnedEventId, OwnedRoomId, OwnedUserId},
     sync::SyncResponse,
     Client, Room,
 };
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
+
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
 
 use crate::{
     commands::{
@@ -18,6 +28,7 @@ use crate::{
 };
 
 struct Message {
+    event_id: Option<OwnedEventId>,
     sender: OwnedUserId,
     body: String,
     earns_badge: bool,
@@ -74,6 +85,7 @@ fn message(
             .unwrap_or("New message"),
     };
     Some(Message {
+        event_id: event.event_id(),
         sender,
         body: truncate(body, 200),
         earns_badge: earns_badge(event.push_actions().unwrap_or_default()),
@@ -166,9 +178,11 @@ async fn show_room(
         post(
             app,
             &room,
+            None,
             room_name.as_deref().unwrap_or("Pax"),
             "New message",
-        )?;
+        )
+        .await?;
     }
     Ok(())
 }
@@ -215,49 +229,40 @@ async fn show_message(
         Some(name) if !one_to_one => format!("{sender} ({name})"),
         _ => sender.to_owned(),
     };
-    post(app, room, &truncate(&title, 80), &message.body)
+    post(
+        app,
+        room,
+        message.event_id.clone(),
+        &truncate(&title, 80),
+        &message.body,
+    )
+    .await
 }
 
-fn post(app: &AppHandle, room: &Room, title: &str, body: &str) -> Result<(), String> {
+async fn post(
+    app: &AppHandle,
+    room: &Room,
+    event_id: Option<OwnedEventId>,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
     if !super::notification_permission(app)? {
         return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    let shown_in_dev = show_unbundled_message(title, body);
-    #[cfg(not(target_os = "macos"))]
-    let shown_in_dev = false;
-    if !shown_in_dev {
-        app.notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show()
-            .map_err(|e| e.to_string())?;
-    }
+    let target = MessageTarget {
+        user_id: room.own_user_id().to_owned(),
+        room_id: room.room_id().to_owned(),
+        event_id,
+    };
+    platform::show(app, target, title, body)
+        .await
+        .map_err(|e| e.to_string())?;
     let _ = app.emit_to(
         "main",
         "desktop-message-notified",
         room.own_user_id().as_str(),
     );
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn show_unbundled_message(title: &str, body: &str) -> bool {
-    use std::ffi::{c_char, CString};
-    extern "C" {
-        fn pax_show_unbundled_message(
-            title: *const c_char,
-            body: *const c_char,
-            icon_png: *const u8,
-            icon_length: usize,
-        ) -> bool;
-    }
-    let title = CString::new(title.replace('\0', " ")).expect("NULs replaced");
-    let body = CString::new(body.replace('\0', " ")).expect("NULs replaced");
-    const ICON: &[u8] = include_bytes!("../../../icons/128x128.png");
-    // AppKit copies the strings immediately. The embedded icon lives for the process lifetime.
-    unsafe { pax_show_unbundled_message(title.as_ptr(), body.as_ptr(), ICON.as_ptr(), ICON.len()) }
 }
 
 #[cfg(test)]
@@ -268,7 +273,7 @@ mod tests {
 
     fn candidate(body: &str, actions: Vec<Action>) -> Message {
         let event = json!({
-            "type": "m.room.message", "sender": "@peer:example.org", "event_id": "$message",
+            "type": "m.room.message", "sender": "@peer:example.org", "event_id": format!("${body}"),
             "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": body }
         });
         let mut event =
@@ -300,6 +305,13 @@ mod tests {
         assert_eq!(
             banners.iter().map(|b| b.body.as_str()).collect::<Vec<_>>(),
             ["keyword", "notification"]
+        );
+        assert_eq!(
+            banners
+                .iter()
+                .filter_map(|b| b.event_id.as_ref().map(|id| id.as_str()))
+                .collect::<Vec<_>>(),
+            ["$keyword", "$notification"]
         );
         assert_eq!(
             select_banners(&batch, NotificationLevel::RoomPings, true, 0)

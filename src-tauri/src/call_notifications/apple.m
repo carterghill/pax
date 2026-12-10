@@ -236,6 +236,8 @@ void pax_ios_close_ringing_call(const char *id) {
 #import <UserNotifications/UserNotifications.h>
 
 static NSString * const PaxCallCategory = @"pax.incoming-call";
+static NSString * const PaxMessageCategory = @"pax.message";
+extern void pax_mac_message_open(const char *target);
 
 // A bare development executable cannot register with Notification Center.
 @interface PaxDevelopmentCallAlert : NSObject
@@ -310,8 +312,14 @@ API_AVAILABLE(macos(10.14))
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completion {
-    if ([notification.request.content.categoryIdentifier isEqualToString:PaxCallCategory]) {
-        if (@available(macOS 11.0, *)) completion(UNNotificationPresentationOptionBanner);
+    NSString *category = notification.request.content.categoryIdentifier;
+    BOOL message = [category isEqualToString:PaxMessageCategory];
+    if (message || [category isEqualToString:PaxCallCategory]) {
+        if (@available(macOS 11.0, *)) {
+            UNNotificationPresentationOptions options = UNNotificationPresentationOptionBanner;
+            if (message) options |= UNNotificationPresentationOptionList;
+            completion(options);
+        }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         else completion(UNNotificationPresentationOptionAlert);
@@ -327,6 +335,13 @@ API_AVAILABLE(macos(10.14))
 didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completion {
     UNNotificationRequest *request = response.notification.request;
+    if ([request.content.categoryIdentifier isEqualToString:PaxMessageCategory]) {
+        NSString *target = request.content.userInfo[@"target"];
+        if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] &&
+            [target isKindOfClass:NSString.class]) pax_mac_message_open(target.UTF8String);
+        completion();
+        return;
+    }
     if (![request.content.categoryIdentifier isEqualToString:PaxCallCategory] && [self.previous respondsToSelector:_cmd]) {
         [self.previous userNotificationCenter:center didReceiveNotificationResponse:response withCompletionHandler:completion];
         return;
@@ -376,12 +391,31 @@ static void PaxCloseMacCall(NSString *callID) {
 }
 
 void pax_macos_call_enable(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    void (^enable)(void) = ^{
         if (@available(macOS 10.14, *)) {
             if (!PaxUsesNotificationCenter()) return;
             [PaxCallNotificationCenter() requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError *error) {
                 if (error) NSLog(@"Pax could not request notification authorization: %@", error);
                 else if (!granted) NSLog(@"Pax call banners are disabled in macOS notification settings.");
+            }];
+        }
+    };
+    if (NSThread.isMainThread) enable();
+    else dispatch_async(dispatch_get_main_queue(), enable);
+}
+
+void pax_show_mac_message(const char *title, const char *body, const char *target) {
+    NSString *heading = @(title), *preview = @(body), *destination = @(target);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 10.14, *)) {
+            UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+            content.title = heading;
+            content.body = preview;
+            content.categoryIdentifier = PaxMessageCategory;
+            content.userInfo = @{@"target": destination};
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil];
+            [PaxCallNotificationCenter() addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+                if (error) NSLog(@"Pax could not post a message notification: %@", error);
             }];
         }
     });

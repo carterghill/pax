@@ -1,12 +1,25 @@
 #import <AppKit/AppKit.h>
 #include <stdbool.h>
 
+extern void pax_mac_message_open(const char *target);
+static NSMutableArray<NSPanel *> *banners;
+static void layoutBanners(void);
+
 // AppKit draws the card in the current appearance, including when the user
 // switches between light and dark mode while a banner is on screen.
 @interface PaxMessageCard : NSView
+@property(nonatomic, copy) NSString *notificationTarget;
 @end
 
 @implementation PaxMessageCard
+- (void)openMessage:(id)sender {
+    NSPanel *panel = (NSPanel *)self.window;
+    [panel orderOut:nil];
+    [banners removeObject:panel];
+    layoutBanners();
+    pax_mac_message_open(self.notificationTarget.UTF8String);
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     BOOL dark = NO;
     if (@available(macOS 10.14, *)) {
@@ -26,8 +39,6 @@
 @end
 
 // A tauri dev executable has no application bundle to register with Notification Center.
-static NSMutableArray<NSPanel *> *banners;
-
 static void layoutBanners(void) {
     NSScreen *screen = NSApp.mainWindow.screen ?: NSScreen.mainScreen;
     NSRect area = screen.visibleFrame;
@@ -38,10 +49,11 @@ static void layoutBanners(void) {
     }
 }
 
-bool pax_show_unbundled_message(const char *title, const char *body, const uint8_t *iconPNG, size_t iconLength) {
+bool pax_show_unbundled_message(const char *title, const char *body, const char *target, const uint8_t *iconPNG, size_t iconLength) {
     if ([NSBundle.mainBundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return false;
     NSString *heading = @(title);
     NSString *preview = @(body);
+    NSString *destination = @(target);
     // Rust passes an embedded, process-lifetime PNG. Decode it once on the UI thread.
     dispatch_async(dispatch_get_main_queue(), ^{
         static NSImage *paxIcon;
@@ -58,11 +70,11 @@ bool pax_show_unbundled_message(const char *title, const char *body, const uint8
         panel.hasShadow = YES;
         panel.level = NSStatusWindowLevel;
         panel.hidesOnDeactivate = NO;
-        panel.ignoresMouseEvents = YES;
         panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
             NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
 
         PaxMessageCard *card = [[PaxMessageCard alloc] initWithFrame:panel.contentView.bounds];
+        card.notificationTarget = destination;
         panel.contentView = card;
         NSImageView *icon = [NSImageView imageViewWithImage:paxIcon];
         icon.imageScaling = NSImageScaleProportionallyUpOrDown;
@@ -102,6 +114,12 @@ bool pax_show_unbundled_message(const char *title, const char *body, const uint8
         ]];
         [card layoutSubtreeIfNeeded];
         [panel setContentSize:NSMakeSize(width, ceil(NSMaxY(card.bounds) - NSMinY(text.frame)) + 12)];
+        NSButton *open = [NSButton buttonWithTitle:@"" target:card action:@selector(openMessage:)];
+        open.transparent = YES;
+        open.frame = card.bounds;
+        open.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [open setAccessibilityLabel:[@"Open message from " stringByAppendingString:heading]];
+        [card addSubview:open];
 
         if (!banners) banners = [[NSMutableArray alloc] init];
         if (banners.count >= 3) {

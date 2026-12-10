@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use matrix_sdk::Client;
+#[cfg(desktop)]
+use commands::notifications::message_open;
 use tauri::Emitter;
 use tauri::Manager;
 #[cfg(desktop)]
@@ -374,7 +376,12 @@ pub fn run() {
 
     let app_builder = tauri::Builder::default();
     #[cfg(desktop)]
-    let app_builder = app_builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let app_builder = app_builder.plugin(tauri_plugin_single_instance::init(|app, _args, _| {
+        #[cfg(target_os = "windows")]
+        if let Some(target) = message_open::MessageTarget::from_toast_args(&_args) {
+            message_open::open(app, target);
+            return;
+        }
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.unminimize();
             let _ = window.show();
@@ -447,7 +454,9 @@ pub fn run() {
     let app_builder = {
         #[cfg(desktop)]
         {
-            app_builder.plugin(tauri_plugin_autostart::Builder::new().build())
+            app_builder
+                .plugin(tauri_plugin_autostart::Builder::new().build())
+                .manage(message_open::PendingMessageOpen::default())
         }
         #[cfg(not(desktop))]
         {
@@ -711,6 +720,10 @@ pub fn run() {
             commands::notifications::notify_supported,
             commands::notifications::notify_send,
             commands::notifications::message_notification_delivery,
+            #[cfg(desktop)]
+            message_open::pending_desktop_notification_open,
+            #[cfg(desktop)]
+            message_open::acknowledge_desktop_notification_open,
             // --- Push notifications (Android) ---
             commands::push::register_pusher,
             commands::push::unregister_pusher,
@@ -726,6 +739,12 @@ pub fn run() {
             commands::lifecycle::clear_close_window_preference,
         ])
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Some(target) = message_open::MessageTarget::from_toast_args(
+                &std::env::args().collect::<Vec<_>>(),
+            ) {
+                message_open::open(app.handle(), target);
+            }
             #[cfg(target_os = "ios")]
             call_notifications::initialize_ios(app.handle());
             #[cfg(target_os = "macos")]

@@ -95,6 +95,17 @@ extern "C" fn pax_apple_call_action(id: *const c_char, action: u32) {
     report_action(app, id, action);
 }
 
+#[cfg(target_os = "macos")]
+#[no_mangle]
+extern "C" fn pax_mac_message_open(target: *const c_char) {
+    let Some(app) = APP.get() else { return };
+    if !target.is_null() {
+        if let Ok(target) = serde_json::from_slice(unsafe { CStr::from_ptr(target) }.to_bytes()) {
+            crate::commands::notifications::message_open::open(app, target);
+        }
+    }
+}
+
 pub(super) struct Notification(CString);
 
 impl Notification {

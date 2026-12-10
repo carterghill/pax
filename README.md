@@ -124,7 +124,7 @@ Local regression checks: `npm run build` and, from `src-tauri`, `cargo test --li
 
 ## Desktop message notifications
 
-While Pax is running, incoming messages that earn a notification or highlight badge show a banner, including keyword matches and unread messages in unmuted DMs. This also applies while the room is focused. The first sync establishes the unread baseline silently. The macOS `tauri dev` executable displays a temporary native panel because it runs outside an application bundle. Packaged desktop builds send banners through Tauri’s notification plugin.
+While Pax is running, incoming messages that earn a notification or highlight badge show a banner, including keyword matches and unread messages in unmuted DMs. This also applies while the room is focused. The first sync establishes the unread baseline silently. Clicking a message banner on Windows, macOS, or a Linux desktop that supports notification actions brings Pax forward and jumps to that message. When the homeserver supplies only a room-level count, clicking the banner opens the room. The macOS `tauri dev` executable displays a clickable native panel because it runs outside an application bundle.
 
 ## Incoming call notifications
 

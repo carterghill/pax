@@ -57,3 +57,6 @@ pub async fn notify_send(
 
 #[cfg(desktop)]
 pub(super) mod desktop;
+
+#[cfg(desktop)]
+pub(crate) mod message_open;
