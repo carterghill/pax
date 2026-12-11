@@ -1,8 +1,9 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clearRoomNotification } from "../features/chat/api";
-import { listen } from "@tauri-apps/api/event";
 import UserAvatar from "./UserAvatar";
+import PresenceBadge from "./PresenceBadge";
+import { useDmPeerPresence } from "../context/DmPresenceContext";
 import {
   Hash,
   MessageCircle,
@@ -37,12 +38,11 @@ import CreateRoomDialog from "./CreateRoomDialog";
 import type { RoomsChangedPayload } from "../types/roomsChanged";
 import { useUserVolume } from "../hooks/useUserVolume";
 import type { AudioControls } from "../hooks/useAudioControls";
-import { dmPresenceDotColor, effectiveDmTitle, isDmChatUi, isOneToOneChatUi } from "../utils/dmDisplay";
-import { resolvePresenceWithDnd, parseStatusMsg } from "../utils/statusMessage";
+import { effectiveDmTitle, isDmChatUi, isOneToOneChatUi } from "../utils/dmDisplay";
+import { parseStatusMsg } from "../utils/statusMessage";
 import {
   VOICE_ROOM_TYPE,
   isPendingDmRoomId,
-  normalizeUserId,
   parsePendingDmPeerUserId,
 } from "../utils/matrix";
 import {
@@ -359,8 +359,6 @@ function ChannelBlock({
   screenSharingOwners,
   voiceParticipantStatesByRoom,
   onParticipantContextMenu,
-  peerPresenceByUserId,
-  peerStatusMsgByUserId,
   palette,
   spacing,
   typography,
@@ -385,10 +383,6 @@ function ChannelBlock({
     identity: string,
     displayName: string
   ) => void;
-  /** Live presence from sync (`presence` events), keyed by normalized user id. */
-  peerPresenceByUserId: Record<string, string>;
-  /** Live status_msg from sync, keyed by normalized user id. */
-  peerStatusMsgByUserId: Record<string, string | null>;
   palette: ReturnType<typeof useTheme>["palette"];
   spacing: ReturnType<typeof useTheme>["spacing"];
   typography: ReturnType<typeof useTheme>["typography"];
@@ -401,12 +395,8 @@ function ChannelBlock({
   const isOneToOne = isOneToOneChatUi(room);
   const isDirectChat = isDmChatUi(room);
   const dmPeerId = room.dmPeerUserId ?? parsePendingDmPeerUserId(room.id) ?? room.id;
-  const rawPeerPresence =
-    peerPresenceByUserId[normalizeUserId(dmPeerId)] ?? room.dmPeerPresence ?? "offline";
-  const peerStatusMsg =
-    peerStatusMsgByUserId[normalizeUserId(dmPeerId)] ?? room.dmPeerStatusMsg ?? null;
-  const dmPeerPresenceLive = resolvePresenceWithDnd(rawPeerPresence, peerStatusMsg);
-  const peerStatusText = parseStatusMsg(peerStatusMsg).text;
+  const { presence, statusMsg } = useDmPeerPresence(room);
+  const peerStatusText = parseStatusMsg(statusMsg).text;
   const participants = isVoice ? (voiceParticipants[room.id] ?? []) : [];
   const isConnectedHere = connectedVoiceRoomId === room.id;
   const padLeft = indent ? spacing.unit * 6 : spacing.unit * 3;
@@ -489,20 +479,7 @@ function ChannelBlock({
                 fontSize={13}
               />
               {room.membership === "joined" && !!room.dmPeerUserId && (
-                <span
-                  title={dmPeerPresenceLive}
-                  style={{
-                    position: "absolute",
-                    bottom: -1,
-                    right: -1,
-                    width: 10,
-                    height: 10,
-                    borderRadius: "50%",
-                    backgroundColor: dmPresenceDotColor(dmPeerPresenceLive),
-                    border: `2px solid ${palette.bgSecondary}`,
-                    boxSizing: "border-box",
-                  }}
-                />
+                <PresenceBadge presence={presence} />
               )}
             </div>
           ) : isDirectChat ? (
@@ -749,21 +726,6 @@ export default function RoomSidebar({
     moderationSpaceRootId && activeSpaceId
       ? getRoom(activeSpaceId)?.name ?? null
       : null;
-
-  /** Live DM peer presence from sync (same `presence` event as space home / member list). */
-  const [peerPresenceByUserId, setPeerPresenceByUserId] = useState<Record<string, string>>({});
-  const [peerStatusMsgByUserId, setPeerStatusMsgByUserId] = useState<Record<string, string | null>>({});
-  useEffect(() => {
-    const unlisten = listen<{ userId: string; presence: string; statusMsg: string | null }>("presence", (event) => {
-      const { userId, presence, statusMsg } = event.payload;
-      const key = normalizeUserId(userId);
-      setPeerPresenceByUserId((prev) => ({ ...prev, [key]: presence }));
-      setPeerStatusMsgByUserId((prev) => ({ ...prev, [key]: statusMsg ?? null }));
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
 
   const isSubSpaceExpanded = (id: string) => subSpaceExpanded[id] !== false;
 
@@ -1692,8 +1654,6 @@ export default function RoomSidebar({
                               displayName,
                             });
                           }}
-                          peerPresenceByUserId={peerPresenceByUserId}
-                          peerStatusMsgByUserId={peerStatusMsgByUserId}
                           palette={palette}
                           spacing={spacing}
                           typography={typography}
@@ -1756,8 +1716,6 @@ export default function RoomSidebar({
                     displayName,
                   });
                 }}
-                peerPresenceByUserId={peerPresenceByUserId}
-                peerStatusMsgByUserId={peerStatusMsgByUserId}
                 palette={palette}
                 spacing={spacing}
                 typography={typography}

@@ -734,13 +734,13 @@ export default function ChatView({
           </RoomHeaderIcon>
           {roomHeading}
           <div style={{ display: "flex", alignItems: "center", gap: spacing.unit * 0.5, flexShrink: 0 }}>
+            {searchToggle}
             <PinnedMessagesMenu
               roomId={activeRoom.id}
               open={pinnedMenuOpen}
               onOpenChange={setPinnedMenuOpen}
               onSelectEventId={handleSelectPinnedMessage}
             />
-            {searchToggle}
             <RoomDownloadsButton roomId={activeRoom.id} />
             {!callContent && <DmCallButtons onStartCall={onStartCall} unavailable={callUnavailable} />}
           </div>
@@ -769,15 +769,13 @@ export default function ChatView({
             gap: spacing.unit * 0.5,
             flexShrink: 0,
           }}>
+            {searchToggle}
             <PinnedMessagesMenu
               roomId={activeRoom.id}
               open={pinnedMenuOpen}
               onOpenChange={setPinnedMenuOpen}
               onSelectEventId={handleSelectPinnedMessage}
             />
-            {searchToggle}
-            <RoomDownloadsButton roomId={activeRoom.id} />
-            {isGroupChat && !callContent && <DmCallButtons group onStartCall={onStartCall} unavailable={callUnavailable} />}
             <button
               type="button"
               onClick={() => setShowUsers((prev) => !prev)}
@@ -800,6 +798,8 @@ export default function ChatView({
                 strokeWidth={showUsers ? 2.5 : 2}
               />
             </button>
+            <RoomDownloadsButton roomId={activeRoom.id} />
+            {isGroupChat && !callContent && <DmCallButtons group onStartCall={onStartCall} unavailable={callUnavailable} />}
           </div>
         </div>
       )}

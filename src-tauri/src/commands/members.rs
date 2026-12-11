@@ -61,6 +61,7 @@ pub async fn get_room_members(
     room_id: String,
 ) -> Result<Vec<RoomMemberInfo>, String> {
     let client = get_client(&state).await?;
+    let viewer = client.user_id().ok_or("Not logged in")?;
     let room = resolve_room(&client, &room_id)?;
 
     let members = tokio::time::timeout(
@@ -74,7 +75,7 @@ pub async fn get_room_members(
     let mut result = Vec::with_capacity(members.len());
     for member in members {
         let user_id = member.user_id().to_string();
-        let (presence, status_msg) = state.presence.get(&user_id);
+        let (presence, status_msg) = state.presence.display_presence(member.user_id(), viewer);
         result.push(RoomMemberInfo {
             avatar_url: state.avatars.cached(member.avatar_url()).await,
             presence,

@@ -53,7 +53,7 @@ function loadFromStorage(): Map<string, SpaceInfo> {
     if (!obj || typeof obj !== "object") return map;
     for (const [id, info] of Object.entries(obj)) {
       if (info && typeof info === "object" && Array.isArray(info.children)) {
-        map.set(id, info);
+        map.set(id, stripForPersistence(info));
       }
     }
   } catch {
@@ -66,12 +66,12 @@ function loadFromStorage(): Map<string, SpaceInfo> {
   return map;
 }
 
-/** Strip avatar URLs (temp filesystem paths) before persisting — see header comment. */
+/** Avatar paths and DM presence are only valid for the current session. */
 function stripForPersistence(info: SpaceInfo): SpaceInfo {
   return {
     ...info,
     avatarUrl: null,
-    children: info.children.map((c) => ({ ...c, avatarUrl: null })),
+    children: info.children.map((c) => ({ ...c, avatarUrl: null, dmPeerPresence: undefined, dmPeerStatusMsg: undefined })),
   };
 }
 

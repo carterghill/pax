@@ -33,14 +33,33 @@ struct PresenceRefresh {
 }
 
 impl PresenceCache {
-    pub(super) fn get(&self, user_id: &str) -> (String, Option<String>) {
+    fn lookup(&self, user_id: &str) -> Option<(String, Option<String>)> {
         self.0
             .lock()
             .unwrap()
             .users
             .get(user_id)
             .map(|(_, update)| (update.presence.clone(), update.status_msg.clone()))
+    }
+
+    pub(super) fn get(&self, user_id: &str) -> (String, Option<String>) {
+        self.lookup(user_id)
             .unwrap_or_else(|| ("offline".into(), None))
+    }
+
+    pub(super) fn display_presence(
+        &self,
+        member: &UserId,
+        viewer: &UserId,
+    ) -> (String, Option<String>) {
+        self.lookup(member.as_str()).unwrap_or_else(|| {
+            let fallback = if member.server_name() == viewer.server_name() {
+                "offline"
+            } else {
+                "remote"
+            };
+            (fallback.into(), None)
+        })
     }
 
     pub(crate) fn clear(&self) {
@@ -105,10 +124,13 @@ pub(super) fn presence_label(state: &PresenceState) -> &'static str {
     }
 }
 
-async fn fetch_presence(client: &Client, user_id: OwnedUserId) -> Option<PresencePayload> {
-    let uid = user_id.to_string();
+async fn fetch_presence(
+    client: &Client,
+    user_id: OwnedUserId,
+    cache: &PresenceCache,
+) -> Option<PresencePayload> {
     let response = client
-        .send(get_presence::v3::Request::new(user_id))
+        .send(get_presence::v3::Request::new(user_id.clone()))
         .with_request_config(
             RequestConfig::new()
                 .timeout(Duration::from_secs(5))
@@ -116,10 +138,30 @@ async fn fetch_presence(client: &Client, user_id: OwnedUserId) -> Option<Presenc
         )
         .await
         .ok()?;
+    presence_from_lookup(cache, &user_id, client.user_id()?, response)
+}
+
+fn presence_from_lookup(
+    cache: &PresenceCache,
+    member: &UserId,
+    viewer: &UserId,
+    response: get_presence::v3::Response,
+) -> Option<PresencePayload> {
+    // A homeserver can answer a lookup with just "offline" when it has never
+    // received this user's presence. Preserve that uncertainty on first sight.
+    let status_msg = response.status_msg.filter(|msg| !msg.is_empty());
+    if member.server_name() != viewer.server_name()
+        && response.presence == PresenceState::Offline
+        && response.last_active_ago.is_none()
+        && status_msg.is_none()
+        && cache.lookup(member.as_str()).is_none()
+    {
+        return None;
+    }
     Some(PresencePayload {
-        user_id: uid,
+        user_id: member.to_string(),
         presence: presence_label(&response.presence).into(),
-        status_msg: response.status_msg.filter(|msg| !msg.is_empty()),
+        status_msg,
     })
 }
 
@@ -227,7 +269,7 @@ pub async fn sync_presence(
                 if refresh.session != session {
                     return;
                 }
-                if let Some(update) = fetch_presence(client, user_id).await {
+                if let Some(update) = fetch_presence(client, user_id, cache).await {
                     cache.update(update, Some(refresh), |update| {
                         let _ = app.emit("presence", update);
                     });
@@ -254,6 +296,42 @@ mod tests {
             presence: presence.into(),
             status_msg: None,
         }
+    }
+
+    #[test]
+    fn remote_member_with_only_a_bare_offline_lookup_has_unknown_presence() {
+        let cache = PresenceCache::default();
+        let member = UserId::parse(PEER).unwrap();
+        let local_viewer = UserId::parse(USER).unwrap();
+        let remote_viewer = UserId::parse("@viewer:example.org:8448").unwrap();
+        let offline = || get_presence::v3::Response::new(PresenceState::Offline);
+
+        assert_eq!(
+            cache.display_presence(&member, &local_viewer).0,
+            "offline"
+        );
+        assert_eq!(
+            cache.display_presence(&member, &remote_viewer).0,
+            "remote"
+        );
+        assert!(presence_from_lookup(&cache, &member, &remote_viewer, offline()).is_none());
+        assert!(presence_from_lookup(&cache, &member, &local_viewer, offline()).is_some());
+
+        let mut observed = offline();
+        observed.last_active_ago = Some(Duration::from_secs(60));
+        assert!(presence_from_lookup(&cache, &member, &remote_viewer, observed).is_some());
+
+        cache.update(update("online"), None, |_| {});
+        assert_eq!(
+            cache.display_presence(&member, &remote_viewer).0,
+            "online"
+        );
+        let update = presence_from_lookup(&cache, &member, &remote_viewer, offline()).unwrap();
+        cache.update(update, None, |_| {});
+        assert_eq!(
+            cache.display_presence(&member, &remote_viewer).0,
+            "offline"
+        );
     }
 
     #[tokio::test]
@@ -285,7 +363,7 @@ mod tests {
         cache.update(update("offline"), None, |_| {});
         let refresh = cache.begin_refresh();
 
-        let presence = fetch_presence(&client, UserId::parse(PEER).unwrap())
+        let presence = fetch_presence(&client, UserId::parse(PEER).unwrap(), &cache)
             .await
             .unwrap();
         cache.update(presence, Some(refresh), |payload| {

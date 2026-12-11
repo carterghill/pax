@@ -34,17 +34,3 @@ export function dmInitialsFromLabel(label: string): string {
   }
   return t.slice(0, 2).toUpperCase();
 }
-
-/** Presence badge color for DM rows (matches member list / space home). */
-export function dmPresenceDotColor(p: string | undefined): string {
-  switch (p) {
-    case "online":
-      return "#23a55a";
-    case "unavailable":
-      return "#f0b232";
-    case "dnd":
-      return "#f23f43";
-    default:
-      return "#80848e";
-  }
-}

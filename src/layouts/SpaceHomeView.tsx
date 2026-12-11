@@ -23,8 +23,9 @@ import { useTheme } from "../theme/ThemeContext";
 import { Room } from "../types/matrix";
 import type { RoomMembersChangedPayload } from "../types/matrix";
 import type { RoomsChangedPayload } from "../types/roomsChanged";
-import { dmPresenceDotColor, effectiveDmTitle } from "../utils/dmDisplay";
-import { resolvePresenceWithDnd } from "../utils/statusMessage";
+import { effectiveDmTitle } from "../utils/dmDisplay";
+import { useDmPeerPresence } from "../context/DmPresenceContext";
+import PresenceBadge from "../components/PresenceBadge";
 import { VOICE_ROOM_TYPE, SPACE_ROOM_TYPE, compareByDisplayThenKey } from "../utils/matrix";
 import { spaceInitialAvatarBackground } from "../utils/userAvatarColor";
 import CreateRoomDialog from "../components/CreateRoomDialog";
@@ -164,12 +165,6 @@ interface KnockData {
   canKick: boolean;
 }
 
-interface PresencePayload {
-  userId: string;
-  presence: string;
-  statusMsg: string | null;
-}
-
 export default function SpaceHomeView({
   space,
   onSelectRoom,
@@ -286,33 +281,6 @@ export default function SpaceHomeView({
         if (!background) setLoading(false);
       });
   }, [space.id, onRoomsChanged]);
-
-  // Live-update DM presence dots on the space home list (sync pushes `presence` events).
-  useEffect(() => {
-    const unlisten = listen<PresencePayload>("presence", (event) => {
-      const { userId, presence, statusMsg } = event.payload;
-      setInfo((prev) => {
-        if (!prev) return prev;
-        let changed = false;
-        const children = prev.children.map((c) => {
-          if (c.dmPeerUserId === userId && (c.dmPeerPresence !== presence || c.dmPeerStatusMsg !== statusMsg)) {
-            changed = true;
-            return { ...c, dmPeerPresence: presence, dmPeerStatusMsg: statusMsg };
-          }
-          return c;
-        });
-        if (!changed) return prev;
-        const next = { ...prev, children };
-        if (activeSpaceIdRef.current === space.id) {
-          setCachedSpaceInfo(space.id, next);
-        }
-        return next;
-      });
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, [space.id]);
 
   useEffect(() => {
     setSubSpaceExpandedHome({});
@@ -1603,7 +1571,7 @@ function RoomRow({
   const canJoin = !isJoined;
   const isDm = room.isDirect === true;
   const peerUserId = isDm ? room.dmPeerUserId : null;
-  const dmPresence = resolvePresenceWithDnd(room.dmPeerPresence ?? "offline", room.dmPeerStatusMsg);
+  const { presence } = useDmPeerPresence(room);
   const dmTitle = effectiveDmTitle({ name: room.name, dmPeerUserId: room.dmPeerUserId ?? null });
 
   const roomAvatar = useRoomAvatar(!peerUserId && isJoined ? room.id : null, !peerUserId ? room.avatarUrl : null);
@@ -1674,20 +1642,7 @@ function RoomRow({
           </div>
         )}
         {peerUserId && isJoined && (
-          <span
-            title={dmPresence}
-            style={{
-              position: "absolute",
-              bottom: 0,
-              right: 0,
-              width: 10,
-              height: 10,
-              borderRadius: "50%",
-              backgroundColor: dmPresenceDotColor(dmPresence),
-              border: `2px solid ${palette.bgPrimary}`,
-              boxSizing: "border-box",
-            }}
-          />
+          <PresenceBadge presence={presence} surface="bgPrimary" offset={0} />
         )}
       </div>
 

@@ -6,6 +6,7 @@ import { UserAvatarStoreProvider } from "./context/UserAvatarStore";
 import { NotificationSettingsProvider } from "./context/NotificationSettingsContext";
 import { IgnoredUsersProvider } from "./context/IgnoredUsersContext";
 import { VoicePresenceProvider } from "./context/VoicePresenceContext";
+import { DmPresenceProvider } from "./context/DmPresenceContext";
 import { RoomMemberStoreProvider } from "./context/RoomMemberStore";
 import { RoomDownloadsProvider } from "./context/RoomDownloadsContext";
 import { useTheme } from "./theme/ThemeContext";
@@ -510,15 +511,17 @@ function App() {
               <RoomMemberStoreProvider>
                 <RoomDownloadsProvider>
                   <IgnoredUsersProvider userId={userId}>
-                    <AuthedApp
-                      userId={userId}
-                      onSignOut={handleSignOut}
-                      loadingStyles={authStyles}
-                      joinedInviteRoomId={joinedInviteRoomId}
-                      onLinkedRoomOpen={setJoinedInviteRoomId}
-                      onInviteRoomOpened={clearJoinedInviteRoom}
-                      roomLink={roomLink}
-                    />
+                    <DmPresenceProvider viewerId={userId}>
+                      <AuthedApp
+                        userId={userId}
+                        onSignOut={handleSignOut}
+                        loadingStyles={authStyles}
+                        joinedInviteRoomId={joinedInviteRoomId}
+                        onLinkedRoomOpen={setJoinedInviteRoomId}
+                        onInviteRoomOpened={clearJoinedInviteRoom}
+                        roomLink={roomLink}
+                      />
+                    </DmPresenceProvider>
                   </IgnoredUsersProvider>
                 </RoomDownloadsProvider>
               </RoomMemberStoreProvider>

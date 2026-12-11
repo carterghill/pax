@@ -200,7 +200,7 @@ export interface RoomMember {
   userId: string;
   displayName: string | null;
   avatarUrl: string | null;
-  presence: string; // "online" | "offline" | "unavailable"
+  presence: string; // "online" | "offline" | "unavailable" | "remote" (unknown on another homeserver)
   statusMsg: string | null;
 }
 

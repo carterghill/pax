@@ -263,7 +263,7 @@ pub struct RoomMemberInfo {
     pub user_id: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
-    pub presence: String, // "online", "offline", "unavailable"
+    pub presence: String, // "online", "offline", "unavailable", or "remote" when unknown
     pub status_msg: Option<String>,
 }
 

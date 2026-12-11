@@ -208,7 +208,7 @@ async fn dm_one_to_one_peer_summary(
         .map(|s| s.to_string())
         .unwrap_or_else(|| peer_id.clone());
     let avatar = avatars.cached(m.avatar_url()).await;
-    let (presence, status_msg) = presence.get(&peer_id);
+    let (presence, status_msg) = presence.display_presence(m.user_id(), me);
     Some((display, avatar, peer_id, presence, status_msg))
 }
 
@@ -540,7 +540,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn direct_chat_marker_controls_classification_independently_of_members() {
-        let bob = "@bob:example.org";
+        let bob = "@bob:remote.example";
         let regular_room = "!regular:example.org";
         let pair_chat = "!pair:example.org";
         let group_chat = "!group:example.org";
@@ -586,6 +586,7 @@ pub(super) mod tests {
             let info = build_room_info(&room, &parents, &avatars, &presence, "joined", None).await;
             assert_eq!(info.is_direct, expected_direct, "{id}");
             assert_eq!(info.dm_peer_user_id.as_deref(), expected_peer, "{id}");
+            assert_eq!(info.dm_peer_presence.as_deref(), expected_peer.map(|_| "remote"), "{id}");
             assert_eq!(info.direct_target_user_id.as_deref(), expected_direct.then_some(bob), "{id}");
         }
     }

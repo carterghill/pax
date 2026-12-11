@@ -70,9 +70,9 @@ function isRoom(x: unknown): x is Room {
 /** Avatar URLs are filesystem paths into the Tauri temp dir, which is
  *  wiped on every app launch; persisting them across restarts only yields
  *  broken-image icons. Consumers should resolve avatars at runtime via
- *  `<UserAvatar>` / the backend cache. */
+ *  `<UserAvatar>` / the backend cache. DM presence also belongs to the current session. */
 function stripForPersistence(rooms: Room[]): Room[] {
-  return rooms.map((r) => ({ ...r, avatarUrl: null }));
+  return rooms.map((r) => ({ ...r, avatarUrl: null, dmPeerPresence: undefined, dmPeerStatusMsg: undefined }));
 }
 
 /** Last successful `get_rooms` for this Matrix user — instant sidebar after restart. */
@@ -96,7 +96,7 @@ export function loadPersistedRooms(userId: string): Room[] | null {
     const joinedSpaces = new Set(parsed.rooms
       .filter((room) => room.isSpace && room.membership === "joined")
       .map((room) => room.id));
-    return parsed.rooms.map((room) => {
+    return stripForPersistence(parsed.rooms).map((room) => {
       const parents = room.parentSpaceIds.filter((id) => joinedSpaces.has(id));
       if (parents.length === room.parentSpaceIds.length) return room;
       const orders = { ...room.spaceChildOrders };

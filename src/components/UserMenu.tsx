@@ -10,6 +10,7 @@ import type { RoomMember } from "../types/matrix";
 import { usePresenceContext } from "../hooks/PresenceContext";
 import { resolvePresenceWithDnd, parseStatusMsg, composeStatusMsg } from "../utils/statusMessage";
 import UserAvatar from "./UserAvatar";
+import PresenceBadge from "./PresenceBadge";
 
 interface UserMenuProps {
   width: number;
@@ -31,13 +32,6 @@ interface KnockMembersResponse {
   canInvite: boolean;
   canKick: boolean;
 }
-
-const presenceColor: Record<string, string> = {
-  online: "#23a55a",
-  unavailable: "#f0b232",
-  dnd: "#f23f43",
-  offline: "#80848e",
-};
 
 // ── Row heights (spacing.unit = 4) ──
 const MEMBER_HEIGHT = 44;
@@ -98,12 +92,7 @@ const MemberRow = memo(function MemberRow({
           size={32}
           fontSize={typography.fontSizeSmall}
         />
-        <div style={{
-          position: "absolute", bottom: -1, right: -1, width: 10, height: 10,
-          borderRadius: "50%",
-          backgroundColor: presenceColor[resolved] ?? presenceColor.offline,
-          border: `2px solid ${palette.bgSecondary}`,
-        }} />
+        <PresenceBadge presence={resolved} />
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -285,12 +274,16 @@ export default function UserMenu({
     const unignored = displayMembers.filter((m) => !ignoredUserIds.has(m.userId));
     const online = unignored.filter((m) => { const p = resolveP(m); return p === "online" || p === "dnd"; });
     const unavailable = unignored.filter((m) => resolveP(m) === "unavailable");
+    const remote = unignored.filter((m) => resolveP(m) === "remote");
     const offline = unignored.filter((m) => resolveP(m) === "offline");
 
     const groups: { sectionKey: string; label: string; members: RoomMember[] }[] = [
       { sectionKey: "online", label: `Online — ${online.length}`, members: online },
       ...(unavailable.length > 0
         ? [{ sectionKey: "away", label: `Away — ${unavailable.length}`, members: unavailable }]
+        : []),
+      ...(remote.length > 0
+        ? [{ sectionKey: "remote", label: `Remote — ${remote.length}`, members: remote }]
         : []),
       { sectionKey: "offline", label: `Offline — ${offline.length}`, members: offline },
       ...(ignored.length > 0
