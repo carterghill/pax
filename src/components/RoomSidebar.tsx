@@ -1042,6 +1042,7 @@ export default function RoomSidebar({
   const activeSpaceChildIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
 
   const hasChannelList = rooms.length > 0;
+  const showHomeFavorites = !discoverMode && activeSpaceId === null && rooms[0]?.isFavorite === true;
 
   // Extract local part of userId for display (e.g. @carter:matrix.org → carter)
   const displayName = userId.startsWith("@")
@@ -1440,6 +1441,17 @@ export default function RoomSidebar({
             </div>
           </div>
         )}
+        {showHomeFavorites && (
+          <h2 style={{
+            margin: 0,
+            padding: `0 ${spacing.unit * 3}px ${spacing.unit}px`,
+            color: palette.textSecondary,
+            fontSize: typography.fontSizeSmall,
+            fontWeight: typography.fontWeightMedium,
+          }}>
+            Favorites
+          </h2>
+        )}
         {/* Active-space children — sub-space headers and direct rooms
             interleaved by Matrix's `m.space.child` order, plus Home rooms
             when no space is active.  Each item dispatches at render time:
@@ -1698,6 +1710,16 @@ export default function RoomSidebar({
                 transition: "opacity 0.12s linear",
               }}
             >
+              {showHomeFavorites && !item.isFavorite && rooms[itemIdx - 1]?.isFavorite && (
+                <hr
+                  aria-label="Recent rooms"
+                  style={{
+                    margin: `${spacing.unit}px ${spacing.unit * 3}px`,
+                    border: 0,
+                    borderTop: `1px solid ${palette.border}`,
+                  }}
+                />
+              )}
               <ChannelBlock
                 room={item}
                 activeRoomId={activeRoomId}
