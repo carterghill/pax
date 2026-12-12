@@ -92,6 +92,22 @@ test("consumers share initial reads and overlapping visible rooms form one batch
   off.forEach((stop) => stop());
 });
 
+test("voice participants refresh when only display name ambiguity changes", async t => {
+  let nameAmbiguous = false;
+  const { store } = fixture(t, {
+    loadMatrix: () => matrix({ [a]: [{ ...member(), nameAmbiguous }] }),
+  });
+  store.start();
+  const current = () => store.getSnapshot().participantsByRoom[a]?.[0];
+  await until(() => current()?.nameAmbiguous === false);
+  nameAmbiguous = true;
+  store.invalidateMatrix([a]);
+  await until(() => current()?.nameAmbiguous === true);
+  nameAmbiguous = false;
+  store.invalidateMatrix([a]);
+  await until(() => current()?.nameAmbiguous === false);
+});
+
 test("a slow LiveKit request does not block scoped Matrix refreshes", async (t) => {
   const pending = deferred();
   let name = "Before";

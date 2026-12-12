@@ -5,6 +5,8 @@ import { useTheme } from "../theme/ThemeContext";
 import { getPinnedMessagePreviews } from "../features/chat/api";
 import type { PinnedMessagePreview } from "../types/matrix";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
+import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
+import MemberName from "./MemberName";
 
 const MENU_Z = 10_000;
 
@@ -23,6 +25,7 @@ export default function PinnedMessagesMenu({
 }: PinnedMessagesMenuProps) {
   const { palette, typography, spacing, resolvedColorScheme } = useTheme();
   const { userIds: ignoredUsers } = useIgnoredUsers();
+  const { resolveMemberLabel } = useResolveMemberLabel(roomId);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -200,7 +203,9 @@ export default function PinnedMessagesMenu({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {row.sender || "Unknown"}
+                    {row.senderUserId
+                      ? <MemberName userId={row.senderUserId} label={resolveMemberLabel(row.senderUserId, row.sender)} />
+                      : row.sender || "Unknown"}
                   </div>
                   <div
                     style={{

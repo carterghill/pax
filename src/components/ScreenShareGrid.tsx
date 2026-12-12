@@ -4,7 +4,6 @@ import { useTheme } from "../theme/ThemeContext";
 import CallVideo from "./CallVideo";
 import type { CallStream } from "../utils/callVideoLayout";
 import { useOverlayHover, useOverlayObstruction } from "../hooks/useOverlayObstruction";
-import { localpartFromUserId } from "../utils/matrix";
 import StreamVolumeControl from "./StreamVolumeControl";
 
 /**
@@ -18,8 +17,10 @@ import StreamVolumeControl from "./StreamVolumeControl";
  * Resolution adapts per-tile via ScreenShareViewer's ResizeObserver.
  */
 
+type NamedStream = CallStream & { displayName: string };
+
 interface ScreenShareGridProps {
-  streams: CallStream[];
+  streams: NamedStream[];
   /** Right-click a remote stream tile (e.g. volume menu over native overlay) */
   onStreamContextMenu?: (e: MouseEvent, identity: string, displayName: string) => void;
   /** Get the current volume for a participant (0–2) */
@@ -133,7 +134,7 @@ export default function ScreenShareGrid({
           fontSize: typography.fontSizeSmall, color: palette.textSecondary,
           overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         }}>
-          {focusedStream.local ? "Your" : `${localpartFromUserId(focusedStream.identity)}'s`} {focusedStream.source}
+          {focusedStream.local ? "Your" : `${focusedStream.displayName}'s`} {focusedStream.source}
         </span>}
       </div>
       {focusedStream ? <>
@@ -220,7 +221,7 @@ function StreamTile({
   typography,
   small,
 }: {
-  stream: CallStream;
+  stream: NamedStream;
   onClick?: () => void;
   onStreamContextMenu?: (e: MouseEvent, identity: string, displayName: string) => void;
   getVolume: (identity: string) => number;
@@ -247,7 +248,7 @@ function StreamTile({
     <div
       onContextMenu={(e) => {
         if (stream.local || !onStreamContextMenu) return;
-        onStreamContextMenu(e, stream.identity, localpartFromUserId(stream.identity));
+        onStreamContextMenu(e, stream.identity, stream.displayName);
       }}
       style={{
         borderRadius: spacing.unit,
@@ -271,12 +272,12 @@ function StreamTile({
       {placeholder ? <LocalSharePlaceholder palette={palette} small={small} /> : <CallVideo stream={stream} />}
       {interactive && <button
         type="button"
-        aria-label={`Focus ${stream.local ? "your" : localpartFromUserId(stream.identity) + "'s"} ${stream.source}`}
+        aria-label={`Focus ${stream.local ? "your" : stream.displayName + "'s"} ${stream.source}`}
         onClick={onClick}
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%", border: 0, background: "transparent", cursor: "pointer" }}
       />}
       <TileBottomBar
-        name={stream.local ? "You" : localpartFromUserId(stream.identity)}
+        name={stream.local ? "You" : stream.displayName}
         typography={typography}
         spacing={spacing}
         volumeControl={

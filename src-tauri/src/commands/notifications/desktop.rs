@@ -223,6 +223,8 @@ async fn show_message(
         .flatten();
     let sender = member
         .as_ref()
+        // Notification titles are truncated. Keep the MXID visible on collisions.
+        .filter(|member| !member.name_ambiguous())
         .and_then(|member| member.display_name())
         .unwrap_or(message.sender.as_str());
     let title = match room_name {

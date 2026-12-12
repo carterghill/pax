@@ -262,6 +262,8 @@ pub struct MessageBatch {
 pub struct RoomMemberInfo {
     pub user_id: String,
     pub display_name: Option<String>,
+    pub name_ambiguous: bool,
+    pub invited: bool,
     pub avatar_url: Option<String>,
     pub presence: String, // "online", "offline", "unavailable", or "remote" when unknown
     pub status_msg: Option<String>,
@@ -402,7 +404,6 @@ pub struct MessageRedactedPayload {
 pub struct TypingPayload {
     pub room_id: String,
     pub user_ids: Vec<String>,
-    pub display_names: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -410,6 +411,7 @@ pub struct TypingPayload {
 pub struct VoiceParticipant {
     pub user_id: String,
     pub display_name: Option<String>,
+    pub name_ambiguous: bool,
     pub avatar_url: Option<String>,
 }
 

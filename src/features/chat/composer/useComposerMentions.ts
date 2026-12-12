@@ -17,6 +17,7 @@ import {
   type ComposerMentionPillStyle,
 } from "../../../utils/composerEditorDom";
 import { localpartFromUserId } from "../../../utils/matrix";
+import { uniqueMentionMatch } from "../../../utils/memberLabel";
 import { mentionDisplayName } from "../../../utils/matrixBodyMxid";
 
 type UseComposerMentionsArgs = {
@@ -127,16 +128,7 @@ export function useComposerMentions({
   }, [editorRef]);
 
   const findExactMemberMatch = useCallback(
-    (query: string): RoomMember | null => {
-      const q = query.toLowerCase();
-      for (const m of roomMembers) {
-        if (m.userId === selfUserId) continue;
-        const localpart = localpartFromUserId(m.userId);
-        if (localpart.toLowerCase() === q) return m;
-        if (m.displayName && m.displayName.toLowerCase() === q) return m;
-      }
-      return null;
-    },
+    (query: string) => uniqueMentionMatch(roomMembers, selfUserId, query),
     [roomMembers, selfUserId],
   );
 

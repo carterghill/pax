@@ -3,6 +3,7 @@ import { useRoomRedactionPolicy } from "../hooks/useRoomRedactionPolicy";
 import { useRoomCanSendMessages } from "../hooks/useRoomCanSendMessages";
 import { useRoomCanPinMessages } from "../hooks/useRoomCanPinMessages";
 import { useRoomPinnedEventIds } from "../hooks/useRoomPinnedEventIds";
+import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Hash, MessageCircle, Rss, Search, Users } from "lucide-react";
@@ -83,7 +84,6 @@ interface ChatViewProps {
 interface TypingPayload {
   roomId: string;
   userIds: string[];
-  displayNames: string[];
 }
 
 function TypingIndicator({
@@ -99,7 +99,7 @@ function TypingIndicator({
   const ordered = localTyping ? ["You", ...names] : [...names];
   let text: string;
   if (ordered.length === 1) {
-    text = ordered[0] === "You" ? "You are typing" : `${ordered[0]} is typing`;
+    text = localTyping ? "You are typing" : `${ordered[0]} is typing`;
   } else if (ordered.length === 2) {
     text = `${ordered[0]} and ${ordered[1]} are typing`;
   } else {
@@ -292,8 +292,9 @@ export default function ChatView({
   );
   const { palette, typography, spacing } = useTheme();
   const [typing, setTyping] = useState<TypingPayload | null>(null);
-  const typingNames = typing?.roomId === activeRoom?.id
-    ? typing?.displayNames.filter((_, i) => typing.userIds[i] !== userId && !ignoredUsers.has(typing.userIds[i])) ?? []
+  const { resolveMemberLabel } = useResolveMemberLabel(activeRoom?.id ?? "");
+  const typingNames = typing && typing.roomId === activeRoom?.id
+    ? typing.userIds.filter(id => id !== userId && !ignoredUsers.has(id)).map(id => resolveMemberLabel(id))
     : [];
   const [localTyping, setLocalTyping] = useState(false);
   const [showUsers, setShowUsers] = useState(!isMobile);
@@ -314,8 +315,8 @@ export default function ChatView({
     });
   }, [activeRoom?.id]);
   const openSenderMenu = useCallback((event: React.MouseEvent, message: Message) => {
-    openMemberMenu(event, message.sender, message.senderName ?? message.sender);
-  }, [openMemberMenu]);
+    openMemberMenu(event, message.sender, resolveMemberLabel(message.sender, message.senderName));
+  }, [openMemberMenu, resolveMemberLabel]);
   const closeMemberMenu = useCallback(() => {
     setMemberMenu((current) => current === memberMenu ? null : current);
   }, [memberMenu]);

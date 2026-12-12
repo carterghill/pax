@@ -10,6 +10,8 @@ import type { RoomMember } from "../types/matrix";
 import { usePresenceContext } from "../hooks/PresenceContext";
 import { resolvePresenceWithDnd, parseStatusMsg, composeStatusMsg } from "../utils/statusMessage";
 import UserAvatar from "./UserAvatar";
+import MemberName from "./MemberName";
+import { memberLabel } from "../utils/memberLabel";
 import PresenceBadge from "./PresenceBadge";
 
 interface UserMenuProps {
@@ -42,6 +44,12 @@ type VRow =
   | { type: "header"; key: string; label: string }
   | { type: "member"; key: string; member: RoomMember };
 
+function rowHeight(row: VRow): number {
+  if (row.type === "header") return HEADER_HEIGHT;
+  // A disambiguated name and a status need three lines instead of two.
+  return MEMBER_HEIGHT + (row.member.nameAmbiguous && row.member.statusMsg ? 16 : 0);
+}
+
 interface MemberRowProps {
   member: RoomMember;
   avatarUrl: string | null;
@@ -58,6 +66,7 @@ const MemberRow = memo(function MemberRow({
   const { palette, typography, spacing } = useTheme();
   const resolved = resolvePresenceWithDnd(member.presence, member.statusMsg);
   const { text: statusText } = parseStatusMsg(member.statusMsg);
+  const label = memberLabel(member.userId, member.displayName, member.nameAmbiguous);
   return (
     <div
       style={{
@@ -69,13 +78,13 @@ const MemberRow = memo(function MemberRow({
         borderRadius: spacing.unit,
         margin: `0 ${spacing.unit * 2}px`,
         opacity: resolved === "offline" ? 0.5 : 1,
-        height: MEMBER_HEIGHT,
+        height: "100%",
         boxSizing: "border-box",
       }}
       onClick={() => onOpenProfile(member.userId)}
       onContextMenu={(e) => {
         e.preventDefault();
-        onContextMenu(e, member.userId, member.displayName ?? member.userId);
+        onContextMenu(e, member.userId, label);
       }}
       onMouseEnter={(e) => {
         (e.currentTarget as HTMLDivElement).style.backgroundColor = palette.bgHover;
@@ -87,7 +96,7 @@ const MemberRow = memo(function MemberRow({
       <div style={{ position: "relative", flexShrink: 0 }}>
         <UserAvatar
           userId={member.userId}
-          displayName={member.displayName ?? member.userId}
+          displayName={label}
           avatarUrlHint={avatarUrl}
           size={32}
           fontSize={typography.fontSizeSmall}
@@ -101,7 +110,7 @@ const MemberRow = memo(function MemberRow({
           color: resolved === "offline" ? palette.textSecondary : palette.textPrimary,
           overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
         }}>
-          {member.displayName ?? member.userId}
+          <MemberName userId={member.userId} label={label} stacked />
         </div>
         {statusText && (
           <div style={{
@@ -131,7 +140,7 @@ function computeWindow(
   let lo = 0, hi = rows.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    const rowBottom = offsets[mid] + (rows[mid].type === "header" ? HEADER_HEIGHT : MEMBER_HEIGHT);
+    const rowBottom = offsets[mid] + rowHeight(rows[mid]);
     if (rowBottom <= scrollTop) lo = mid + 1;
     else hi = mid;
   }
@@ -301,7 +310,7 @@ export default function UserMenu({
     let h = 0;
     for (let i = 0; i < r.length; i++) {
       o[i] = h;
-      h += r[i].type === "header" ? HEADER_HEIGHT : MEMBER_HEIGHT;
+      h += rowHeight(r[i]);
     }
 
     // Update refs for the scroll handler
@@ -355,7 +364,7 @@ export default function UserMenu({
                   role="button"
                   tabIndex={0}
                   onClick={() => onOpenProfile(knock.userId)}
-                  onContextMenu={(event) => onMemberContextMenu(event, knock.userId, knock.displayName ?? knock.userId)}
+                  onContextMenu={(event) => onMemberContextMenu(event, knock.userId, memberLabel(knock.userId, knock.displayName, true))}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
@@ -383,7 +392,7 @@ export default function UserMenu({
                       fontSize: typography.fontSizeBase, fontWeight: typography.fontWeightMedium,
                       color: palette.textPrimary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                     }}>
-                      {knock.displayName ?? knock.userId}
+                      <MemberName userId={knock.userId} label={memberLabel(knock.userId, knock.displayName, true)} stacked />
                     </div>
                     {knock.reason && (
                       <div style={{
@@ -468,7 +477,7 @@ export default function UserMenu({
               const resolvedAvatar = row.member.avatarUrl;
 
               return (
-                <div key={row.key} style={{ position: "absolute", top, left: 0, right: 0, height: MEMBER_HEIGHT }}>
+                <div key={row.key} style={{ position: "absolute", top, left: 0, right: 0, height: rowHeight(row) }}>
                   <MemberRow
                     member={row.member}
                     avatarUrl={resolvedAvatar}

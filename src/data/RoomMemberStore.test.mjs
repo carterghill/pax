@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RoomMemberStore } from "./RoomMemberStore.ts";
+import { memberLabel, uniqueMentionMatch } from "../utils/memberLabel.ts";
+import { getReplyThreadPreview } from "../features/chat/messages/messageListUtils.ts";
 
 const roomA = "!a:server";
 const roomB = "!b:server";
@@ -43,11 +45,59 @@ test("four consumers share one request, sorted members, and label lookup", async
   const snapshot = store.getSnapshot(roomA);
   assert.deepEqual(snapshot.members.map((m) => m.userId), ["@alice:server", "@bob:server"]);
   assert.equal(snapshot.resolveMemberLabel("@bob:server"), "Robert");
-  assert.equal(snapshot.resolveMemberLabel(" @ALICE:server "), "Alice");
+  assert.equal(snapshot.resolveMemberLabel(" @alice:server "), "Alice");
+  assert.equal(snapshot.resolveMemberLabel("@ALICE:server"), "@ALICE:server");
   assert.equal(snapshot.resolveMemberLabel("@unknown:server"), "@unknown:server");
   assert.equal(store.getSnapshot(roomA), snapshot);
   assert.equal(calls, 1);
   assert.equal(primes, 1);
+});
+
+test("an invite disambiguates both names, including cached replies, only in that room", async (t) => {
+  const a = "@alice:server", b = "@other:server";
+  let members = [member(a, "Alice")];
+  const store = storeFor(t, async (id) => id === roomA ? members : [member(a, "Alice")]);
+  watch(t, store, roomA);
+  watch(t, store, roomB);
+  const room = () => store.getSnapshot(roomA);
+  const label = (id) => room().resolveMemberLabel(id);
+  const parent = new Map([["$old", { sender: a, senderName: "Old name", body: "Hi" }]]);
+  const reply = () => getReplyThreadPreview({replyTo:{eventId:"$old"}}, parent, room().resolveMemberLabel);
+  await until(() => !room().loading && !store.getSnapshot(roomB).loading);
+  assert.equal(reply().senderLabel, "Alice");
+  members = [member(a, "Alice", { nameAmbiguous: true }), member(b, "Alice", { nameAmbiguous: true, invited: true })];
+  store.invalidate(roomA);
+  await until(() => label(b) !== b);
+  assert.deepEqual(room().members.map(m => m.userId), [a]);
+  assert.equal(label(a), "Alice (@alice:server)");
+  assert.equal(label(b), "Alice (@other:server)");
+  assert.equal(reply().senderLabel, label(a));
+  assert.equal(store.getSnapshot(roomB).resolveMemberLabel(a), "Alice");
+  members = [members[0], { ...members[1], invited: false }];
+  store.invalidate(roomA);
+  await until(() => room().members.length === 2);
+  assert.equal(uniqueMentionMatch(room().members, "@me:server", "Alice"), null);
+  members = [member(a, "Alice"), member(b, "Bob")];
+  store.invalidate(roomA);
+  await until(() => label(b) === "Bob");
+  assert.equal(reply().senderLabel, "Alice");
+  assert.equal(uniqueMentionMatch(room().members, "@me:server", "alice").userId, a);
+});
+
+test("MXIDs, including server case, stay distinct and missing names fall back to the exact ID", async t => {
+  const a = "@alex:example.org", b = "@alex:EXAMPLE.ORG";
+  const store = storeFor(t, async () => [member(a, "Alex"), member(b, null)]);
+  watch(t, store, roomA);
+  await until(() => !store.getSnapshot(roomA).loading);
+  const {members, resolveMemberLabel} = store.getSnapshot(roomA);
+  assert.equal(members.length, 2);
+  assert.equal(resolveMemberLabel(a), "Alex");
+  assert.equal(resolveMemberLabel(b), b);
+  assert.equal(uniqueMentionMatch(members, "@me:server", "alex"), null);
+  assert.equal(resolveMemberLabel("@former:server", "Alex"), "Alex (@former:server)");
+  assert.equal(memberLabel(a, "\u200b "), a);
+  assert.equal(memberLabel(a, "\u202eAlex", true), "Alex (@alex:example.org)");
+  assert.equal(memberLabel(a, "@admin:example.org", true), "@admin:example.org (@alex:example.org)");
 });
 
 test("loading waits until event listeners are ready", async (t) => {

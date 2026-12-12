@@ -255,6 +255,7 @@ pub(crate) async fn read_room(
                 .as_ref()
                 .and_then(|m| m.display_name())
                 .map(str::to_owned);
+            let name_ambiguous = member.as_ref().is_some_and(|m| m.name_ambiguous());
             let avatar_url = match member {
                 Some(member) => avatars.cached(member.avatar_url()).await,
                 None => None,
@@ -262,6 +263,7 @@ pub(crate) async fn read_room(
             participants.push(VoiceParticipant {
                 user_id,
                 display_name,
+                name_ambiguous,
                 avatar_url,
             });
         }

@@ -1,4 +1,5 @@
 import type { Message, MessageReaction, RoomRedactionPolicy } from "../../../types/matrix";
+import type { MemberLabelResolver } from "../../../data/RoomMemberStore";
 
 /* ------------------------------------------------------------------ */
 /*  DOM geometry helpers (popover positioning)                         */
@@ -81,14 +82,16 @@ export function replySnippetForMessage(m: Message): string {
 export function getReplyThreadPreview(
   msg: Message,
   byId: Map<string, Message>,
-): { targetEventId: string; senderLabel: string; text: string } | null {
+  resolveMemberLabel: MemberLabelResolver,
+): { targetEventId: string; senderId?: string; senderLabel: string; text: string } | null {
   const id = msg.replyTo?.eventId;
   if (!id) return null;
   const parent = byId.get(id);
   if (parent) {
     return {
       targetEventId: id,
-      senderLabel: (parent.senderName?.trim() || parent.sender).trim(),
+      senderId: parent.sender,
+      senderLabel: resolveMemberLabel(parent.sender, parent.senderName),
       text: replySnippetForMessage(parent),
     };
   }

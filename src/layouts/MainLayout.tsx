@@ -1374,12 +1374,12 @@ export default function MainLayout({
 
   const directCallRoom = directCall && getRoom(directCall.roomId, true);
   const groupCall = directCall?.transport === "group";
-  const { members: callMembers } = useRoomMembers(directCall?.roomId ?? "");
+  const { members: callMembers, resolveMemberLabel: callLabel } = useRoomMembers(directCall?.roomId ?? "");
   const peer = callMembers.find(member => member.userId === directCall?.peerUserId);
-  const peerName = peer?.displayName || directCall?.peerUserId || "";
+  const peerName = directCall ? callLabel(directCall.peerUserId) : "";
   const roomDescribesPeer = directCallRoom && directCallRoom.dmPeerUserId === directCall.peerUserId;
   const directCallName = groupCall ? directCallRoom?.name || "Group chat"
-    : roomDescribesPeer ? effectiveDmTitle(directCallRoom) : peerName;
+    : roomDescribesPeer && !peer?.nameAmbiguous ? effectiveDmTitle(directCallRoom) : peerName;
   const callAvatar = roomDescribesPeer ? directCallRoom.avatarUrl : peer?.avatarUrl;
   const quietIncoming = directCall?.phase === "incoming" && directCall.silent;
   useCallNotifications(quietIncoming ? null : directCall, groupCall && directCall.phase === "incoming" ? `${peerName} · ${directCallName}` : directCallName, answerDirectCall, endDirectCallFromNotification,
@@ -1509,11 +1509,12 @@ export default function MainLayout({
           userId={userId}
           groupCall={groupCall}
           participantStates={groupCall ? voiceParticipantStatesByRoom[inlineCall.roomId] : undefined}
-          voiceParticipants={groupCall ? callMembers : undefined}
+          voiceParticipants={callMembers}
           directCall={groupCall ? undefined : {
             peer: {
               userId: inlineCall.peerUserId,
-              displayName: directCallName,
+              displayName: peer?.nameAmbiguous ? peer.displayName : directCallName,
+              nameAmbiguous: peer?.nameAmbiguous ?? false,
               avatarUrl: callAvatar ?? null,
             },
             peerDeviceId: inlineCall.peerDeviceId,

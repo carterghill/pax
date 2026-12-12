@@ -3,9 +3,11 @@ import type { Message } from "../../../types/matrix";
 import type { ThemePalette, ThemeSpacing, ThemeTypography } from "../../../theme/types";
 import CircularUploadRing from "../../../components/CircularUploadRing";
 import type { PendingAttachment } from "./fileUpload";
+import type { MemberLabelResolver } from "../../../data/RoomMemberStore";
 
 interface ComposerContextBarProps {
   replyDraft: Message | null;
+  resolveMemberLabel: MemberLabelResolver;
   showReply: boolean;
   pendingFile: PendingAttachment | null;
   palette: ThemePalette;
@@ -16,8 +18,8 @@ interface ComposerContextBarProps {
   onClearPendingFile: () => void;
 }
 
-function replyTargetSummary(msg: Message): string {
-  const who = (msg.senderName?.trim() || msg.sender).trim() || "Message";
+function replyTargetSummary(msg: Message, resolveMemberLabel: MemberLabelResolver): string {
+  const who = resolveMemberLabel(msg.sender, msg.senderName);
   if (msg.imageMediaRequest) return `${who} · Image`;
   if (msg.localImagePreviewObjectUrl) return `${who} · Image`;
   if (msg.videoMediaRequest) return `${who} · Video`;
@@ -32,6 +34,7 @@ function replyTargetSummary(msg: Message): string {
 
 export default function ComposerContextBar({
   replyDraft,
+  resolveMemberLabel,
   showReply,
   pendingFile,
   palette,
@@ -41,7 +44,7 @@ export default function ComposerContextBar({
   onCancelEdit,
   onClearPendingFile,
 }: ComposerContextBarProps) {
-  const replySummary = showReply && replyDraft && onCancelReply ? replyTargetSummary(replyDraft) : null;
+  const replySummary = showReply && replyDraft && onCancelReply ? replyTargetSummary(replyDraft, resolveMemberLabel) : null;
   const cancelContext = onCancelEdit ?? (replySummary ? onCancelReply : undefined);
   return (
     <>

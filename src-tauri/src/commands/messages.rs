@@ -2243,21 +2243,12 @@ pub async fn start_sync(
             let ignored = ignored.users(&room.client()).await;
 
             let mut user_ids = Vec::new();
-            let mut display_names = Vec::new();
 
             for uid in &ev.content.user_ids {
                 if ignored.contains(uid) {
                     continue;
                 }
                 user_ids.push(uid.to_string());
-                let name = match room.get_member_no_sync(uid).await {
-                    Ok(Some(member)) => member
-                        .display_name()
-                        .map(|n| n.to_string())
-                        .unwrap_or_else(|| uid.to_string()),
-                    _ => uid.to_string(),
-                };
-                display_names.push(name);
             }
 
             let _ = app.emit(
@@ -2265,7 +2256,6 @@ pub async fn start_sync(
                 TypingPayload {
                     room_id,
                     user_ids,
-                    display_names,
                 },
             );
         }

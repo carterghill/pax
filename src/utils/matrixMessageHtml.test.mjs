@@ -47,7 +47,8 @@ test("a known member name takes priority over the mention link text", () => {
   assert.equal(mentionPillLabel(alice, name), "@Alice: Design");
 });
 
-test("without a member name, a display name from the link takes priority over the user ID", () => {
-  assert.equal(mentionPillLabel(alice, mentionDisplayName(alice, alice, "Alice Rivers")), "@Alice Rivers");
-  assert.equal(mentionPillLabel(alice, mentionDisplayName(alice, null, "alice:example.org")), "@alice");
+test("mention labels preserve disambiguation and never replace a resolved MXID with link text", () => {
+  assert.equal(mentionPillLabel(alice, mentionDisplayName(alice, alice, "Someone else")), alice);
+  assert.equal(mentionPillLabel(alice, mentionDisplayName(alice, null, "alice:example.org")), alice);
+  assert.equal(mentionPillLabel(alice, mentionDisplayName(alice, "Alice (" + alice + ")", "Someone else")), "@Alice (" + alice + ")");
 });

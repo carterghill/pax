@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { Room, VoiceParticipant } from "../types/matrix";
 import { useTheme } from "../theme/ThemeContext";
+import MemberName from "./MemberName";
+import { memberLabel } from "../utils/memberLabel";
 import StatusDropdown from "./StatusDropdown";
 import ActiveCallBar, { type ActiveCallBarProps } from "./ActiveCallBar";
 import VoiceLinkStatus from "./VoiceLinkStatus";
@@ -285,7 +287,7 @@ function VoiceParticipantRow({
   onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const { palette, spacing, typography } = useTheme();
-  const name = participant.displayName ?? participant.userId;
+  const name = memberLabel(participant.userId, participant.displayName, participant.nameAmbiguous);
 
   return (
     <div
@@ -325,7 +327,7 @@ function VoiceParticipantRow({
         minWidth: 0,
         flex: 1,
       }}>
-        {name}
+        <MemberName userId={participant.userId} label={name} stacked />
       </span>
       <span style={{
         marginLeft: "auto",
@@ -557,7 +559,7 @@ function ChannelBlock({
                 isSpeaking={!!state?.isSpeaking}
                 status={state?.status}
                 onContextMenu={(e) => {
-                  onParticipantContextMenu(e, p.userId, p.displayName ?? p.userId);
+                  onParticipantContextMenu(e, p.userId, memberLabel(p.userId, p.displayName, p.nameAmbiguous));
                 }}
               />
             );

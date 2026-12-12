@@ -40,7 +40,8 @@ function stableRows<T>(old: T[] | undefined, incoming: T[], key: (row: T) => str
   return old && rows.length === old.length && rows.every((row, i) => row === old[i]) ? old : rows;
 }
 
-const sameMatrix = (a: VoiceParticipant, b: VoiceParticipant) => a.userId === b.userId && a.displayName === b.displayName && a.avatarUrl === b.avatarUrl;
+const sameMatrix = (a: VoiceParticipant, b: VoiceParticipant) => a.userId === b.userId
+  && a.displayName === b.displayName && a.nameAmbiguous === b.nameAmbiguous && a.avatarUrl === b.avatarUrl;
 const sameLivekit = (a: LivekitVoiceParticipantInfo, b: LivekitVoiceParticipantInfo) => a.identity === b.identity && a.remoteJoin === b.remoteJoin && a.isMuted === b.isMuted && a.isDeafened === b.isDeafened && a.isSpeaking === b.isSpeaking;
 const sameMap = <T>(a: Record<string, T>, b: Record<string, T>) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((id) => a[id] === b[id]);
 

@@ -5,6 +5,8 @@ import { getMessages, searchRoomMessages } from "../features/chat/api";
 import { emptySearchFilters, matchesRoomSearch, resultSnippet, type SearchFilters } from "../features/chat/messages/roomSearch";
 import { applyMessageEdit, type MessageEditPayload, type MessageRedactedPayload } from "../hooks/useMessages";
 import { useRoomMembers } from "../hooks/useRoomMembers";
+import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
+import MemberName from "./MemberName";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import { useTheme } from "../theme/ThemeContext";
 import type { Message, Room } from "../types/matrix";
@@ -27,6 +29,7 @@ function Results({ room, userId, term, filters, localRows, localComplete, histor
   edits: Map<string, MessageEditPayload>; redactions: Set<string>; onSelect: Props["onSelect"];
 }) {
   const { userIds: ignored } = useIgnoredUsers();
+  const { resolveMemberLabel } = useResolveMemberLabel(room.id);
   const [remote, setRemote] = useState<Message[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [localOnly, setLocalOnly] = useState(room.isEncrypted === true || !term);
@@ -90,7 +93,9 @@ function Results({ room, userId, term, filters, localRows, localComplete, histor
     <ul className="room-search-results">
       {results.map(message => <li key={message.eventId}>
         <button type="button" onClick={() => onSelect(message.eventId)}>
-          <span className="room-search-byline"><strong title={message.sender}>{message.senderName || message.sender}</strong>
+          <span className="room-search-byline"><strong>
+            <MemberName userId={message.sender} label={resolveMemberLabel(message.sender, message.senderName)} />
+          </strong>
             <time dateTime={new Date(message.timestamp).toISOString()}>{new Date(message.timestamp).toLocaleString()}</time>
           </span>
           <span>{resultSnippet(message, term)}</span>

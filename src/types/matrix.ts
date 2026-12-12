@@ -199,6 +199,8 @@ export interface PinnedMessagePreview {
 export interface RoomMember {
   userId: string;
   displayName: string | null;
+  nameAmbiguous: boolean;
+  invited: boolean;
   avatarUrl: string | null;
   presence: string; // "online" | "offline" | "unavailable" | "remote" (unknown on another homeserver)
   statusMsg: string | null;
@@ -211,7 +213,7 @@ export interface RoomMembersChangedPayload {
   membershipChanged: boolean;
 }
 
-export interface RoomManagementMember extends RoomMember {
+export interface RoomManagementMember extends Omit<RoomMember, "nameAmbiguous" | "invited"> {
   role: "creator" | "administrator" | "moderator" | "user" | "banned";
   /** Present for joined members; whether the current user may kick. */
   canKick?: boolean;
@@ -251,6 +253,7 @@ export interface RoomMemberProfile {
 export interface VoiceParticipant {
   userId: string;
   displayName: string | null;
+  nameAmbiguous: boolean;
   avatarUrl: string | null;
 }
 

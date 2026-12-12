@@ -1,7 +1,8 @@
 import type { RoomMember } from "../types/matrix";
+import { memberLabel } from "../utils/memberLabel.ts";
 
 export type MemberPresenceUpdate = Pick<RoomMember, "userId" | "presence" | "statusMsg">;
-export type MemberLabelResolver = (userId: string) => string;
+export type MemberLabelResolver = (userId: string, fallbackName?: string | null) => string;
 export type RoomMemberSnapshot = {
   members: RoomMember[];
   loading: boolean;
@@ -28,14 +29,16 @@ type Entry = {
   timer: ReturnType<typeof setTimeout> | null;
 };
 
-const keyForUser = (userId: string) => userId.trim().toLowerCase();
-const fallbackLabel: MemberLabelResolver = (userId) => userId;
+const keyForUser = (userId: string) => userId.trim();
+// Historical senders and incomplete membership snapshots cannot prove a name is unique.
+const fallbackLabel: MemberLabelResolver = (userId, name) => memberLabel(userId, name, true);
 const emptySnapshot: RoomMemberSnapshot = {
   members: [], loading: false, error: null, resolveMemberLabel: fallbackLabel,
 };
 
 function sameMember(a: RoomMember, b: RoomMember): boolean {
   return a.userId === b.userId && a.displayName === b.displayName && a.avatarUrl === b.avatarUrl
+    && a.nameAmbiguous === b.nameAmbiguous
     && a.presence === b.presence && a.statusMsg === b.statusMsg;
 }
 
@@ -129,7 +132,8 @@ export class RoomMemberStore {
 
       const byId = new Map(result.map((member) => [keyForUser(member.userId), member]));
       const oldById = new Map(entry.snapshot.members.map((member) => [keyForUser(member.userId), member]));
-      const members = [...byId.values()].map((member) => {
+      // Invites participate in display-name disambiguation, but aren't joined members.
+      const members = [...byId.values()].filter((member) => !member.invited).map((member) => {
         const patch = this.presence.get(keyForUser(member.userId));
         // Only overlay events received during this query. Older presence must
         // not override a newer snapshot returned by the backend.
@@ -139,13 +143,13 @@ export class RoomMemberStore {
         return old && sameMember(old, next) ? old : next;
       }).sort((a, b) => keyForUser(a.userId).localeCompare(keyForUser(b.userId)));
 
-      const labels = new Map(members.map((member) => [
-        keyForUser(member.userId), (member.displayName?.trim() || member.userId).trim(),
+      const labels = new Map([...byId.values()].map((member) => [
+        keyForUser(member.userId), memberLabel(member.userId, member.displayName, member.nameAmbiguous),
       ]));
       const labelsChanged = labels.size !== entry.labels.size
         || [...labels].some(([id, label]) => entry.labels.get(id) !== label);
-      const resolveMemberLabel = labelsChanged
-        ? (userId: string) => labels.get(keyForUser(userId)) ?? userId
+      const resolveMemberLabel: MemberLabelResolver = labelsChanged
+        ? (userId, name) => labels.get(keyForUser(userId)) ?? fallbackLabel(userId, name)
         : entry.snapshot.resolveMemberLabel;
       const old = entry.snapshot;
       const sameMembers = members.length === old.members.length

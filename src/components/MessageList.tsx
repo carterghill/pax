@@ -1004,8 +1004,8 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
                 timestamp={msg.timestamp}
                 verticalOffset={membershipOffset}
                 notice={notice}
-                actorLabel={msg.senderName?.trim() || resolveMemberLabel(msg.sender)}
-                targetLabel={notice.targetName?.trim() || resolveMemberLabel(notice.targetUserId)}
+                actorLabel={resolveMemberLabel(msg.sender, msg.senderName)}
+                targetLabel={resolveMemberLabel(notice.targetUserId, notice.targetName)}
               />
             </Fragment>
           );
@@ -1015,7 +1015,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
           const outgoing = call.caller?.sender === userId;
           const peer = outgoing ? call.callee : call.caller;
           const peerId = outgoing ? call.invitee ?? peer?.sender ?? callPeerUserId : peer?.sender;
-          const peerName = peer?.senderName?.trim() || (peerId ? resolveMemberLabel(peerId) : undefined);
+          const peerName = peerId ? resolveMemberLabel(peerId, peer?.senderName) : undefined;
           return (
             <Fragment key={msg.eventId}>
               {crossedUpgrade && upgradeDivider}
@@ -1078,7 +1078,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
               palette={palette}
               typography={typography}
               resolvedColorScheme={resolvedColorScheme}
-              replyThread={replyDrawer ? null : getReplyThreadPreview(msg, messageByEventId)}
+              replyThread={replyDrawer ? null : getReplyThreadPreview(msg, messageByEventId, resolveMemberLabel)}
               onReplyThreadClick={onReplyPreviewClick}
               onOpenSenderProfile={onOpenSenderProfile}
               onSenderContextMenu={onSenderContextMenu}

@@ -66,7 +66,7 @@ pub async fn get_room_members(
 
     let members = tokio::time::timeout(
         Duration::from_secs(15),
-        room.members(matrix_sdk::RoomMemberships::JOIN),
+        room.members(matrix_sdk::RoomMemberships::JOIN | matrix_sdk::RoomMemberships::INVITE),
     )
     .await
     .map_err(|_| "Room member lookup timed out".to_string())?
@@ -77,6 +77,8 @@ pub async fn get_room_members(
         let user_id = member.user_id().to_string();
         let (presence, status_msg) = state.presence.display_presence(member.user_id(), viewer);
         result.push(RoomMemberInfo {
+            name_ambiguous: member.name_ambiguous(),
+            invited: member.membership() == &MembershipState::Invite,
             avatar_url: state.avatars.cached(member.avatar_url()).await,
             presence,
             status_msg,
@@ -967,6 +969,75 @@ mod member_update_tests {
     use super::member_list_changed;
     use matrix_sdk::ruma::events::room::member::OriginalSyncRoomMemberEvent;
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn sdk_marks_both_members_on_invite_and_clears_on_rename_or_leave() {
+        use crate::commands::{
+            auth::SavedSession,
+            pax_auth::tests::{client_without_sync, Server, TestDir, USER},
+        };
+        use matrix_sdk::{config::SyncSettings, RoomMemberships};
+
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let sdk = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "TEST".into(),
+                access_token: "test".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        let room_id = matrix_sdk::ruma::room_id!("!test:example.org");
+        for (step, membership, name, expected) in [
+            (1, "invite", "Alice", true),
+            (2, "join", "Alice", true),
+            (3, "join", "Bob", false),
+            (4, "join", "Аlice", true), // Cyrillic capital A.
+            (5, "leave", "Аlice", false),
+        ] {
+            let mut events = vec![json!({
+                "type":"m.room.member", "event_id":format!("$bob{step}"),
+                "state_key":"@bob:example.org", "sender":if membership == "invite" { USER } else { "@bob:example.org" },
+                "origin_server_ts":step, "content":{"membership":membership,"displayname":name}
+            })];
+            if step == 1 {
+                events.insert(0, json!({
+                    "type":"m.room.member", "event_id":"$alice", "state_key":USER,
+                    "sender":USER,"origin_server_ts":0, "content":{"membership":"join","displayname":"Alice"}
+                }));
+            }
+            server.state.lock().unwrap().route_overrides.insert(
+                ("GET".into(), "/_matrix/client/v3/sync".into()),
+                (
+                    200,
+                    json!({
+                        "next_batch": format!("step{step}"),
+                        "rooms":{"join":{"!test:example.org":{"timeline":{"events":events}}}}
+                    }),
+                ),
+            );
+            sdk.sync_once(SyncSettings::default()).await.unwrap();
+            let members = sdk
+                .get_room(room_id)
+                .unwrap()
+                .members_no_sync(RoomMemberships::JOIN | RoomMemberships::INVITE)
+                .await
+                .unwrap();
+            assert_eq!(members.len(), if membership == "leave" { 1 } else { 2 });
+            for member in members {
+                assert_eq!(
+                    member.name_ambiguous(),
+                    expected,
+                    "step {step}: {}",
+                    member.user_id()
+                );
+            }
+        }
+    }
 
     fn event(previous: Value, content: Value) -> OriginalSyncRoomMemberEvent {
         serde_json::from_value(json!({

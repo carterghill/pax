@@ -37,6 +37,7 @@ import {
   rememberImageDimensions,
 } from "../utils/directImageUrl";
 import { MATRIX_BODY_MXID_RE_GLOBAL, mentionDisplayName, mentionPillLabel } from "../utils/matrixBodyMxid";
+import MemberName from "./MemberName";
 import { appendRoomLinkPreviews, roomLinkTarget } from "../utils/roomLinks";
 import {
   isMatrixMediaUri,
@@ -218,7 +219,7 @@ function MentionPillSpan({
       }}
       style={style}
     >
-      {label}
+      {userId ? <MemberName userId={userId} label={label} /> : label}
     </span>
   );
 }

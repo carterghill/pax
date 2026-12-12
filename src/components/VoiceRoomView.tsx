@@ -7,8 +7,9 @@ import { ScreenShareWindowOption, VoiceCall } from "../hooks/useVoiceCall";
 import {
   compareByDisplayThenKey,
   isVoiceParticipantOnDevice,
-  localpartFromUserId,
 } from "../utils/matrix";
+import { memberLabel } from "../utils/memberLabel";
+import MemberName from "./MemberName";
 import UserAvatar from "./UserAvatar";
 import RoomHeaderTitle, { RoomHeaderIcon } from "./RoomHeaderTitle";
 import { useUserVolume } from "../hooks/useUserVolume";
@@ -348,7 +349,7 @@ export function VoiceCallPanel({
         userId: id,
         ...state,
         identity: state.identity ?? id,
-        displayName: profile?.displayName || localpartFromUserId(id),
+        displayName: memberLabel(id, profile?.displayName, profile?.nameAmbiguous),
         avatarUrl: profile?.avatarUrl ?? null,
         isLocal: id === userId,
       };
@@ -375,7 +376,11 @@ export function VoiceCallPanel({
       }}>
         {hasVideo && (
           <ScreenShareGrid
-            streams={tiles}
+            streams={tiles.map(stream => ({
+              ...stream,
+              displayName: participants.find(p => p.identity === stream.identity || p.userId === stream.identity)?.displayName
+                ?? stream.identity,
+            }))}
             getVolume={getStreamVolume}
             onVolumeChange={matrixMedia ? undefined : handleStreamVolumeChange}
             onStreamContextMenu={(e, identity, displayName) => {
@@ -476,7 +481,7 @@ export function VoiceCallPanel({
               justifyContent: "center",
               gap: spacing.unit,
             }}>
-              {p.displayName}{p.isLocal ? " (you)" : ""}
+              <MemberName userId={p.userId} label={p.displayName} stacked />{p.isLocal ? " (you)" : ""}
               <span style={{ marginLeft: spacing.unit, display: "inline-flex", alignItems: "center", gap: spacing.unit }}>
                 <VoiceLinkStatus status={p.status} />
                 {p.isMuted && <MicOff size={12} color={palette.textSecondary} />}
@@ -586,7 +591,7 @@ export function VoiceCallPanel({
               justifyContent: "center",
               gap: spacing.unit,
             }}>
-              {p.displayName}{p.isLocal ? " (you)" : ""}
+              <MemberName userId={p.userId} label={p.displayName} stacked />{p.isLocal ? " (you)" : ""}
               <span style={{ marginLeft: spacing.unit, display: "inline-flex", alignItems: "center", gap: spacing.unit }}>
                 {(p.status === "connected" || p.status === "interrupted") && tiles.some((tile) => tile.identity === p.identity && tile.source === "screen") && (
                   <Monitor size={12} color="#23a55a" />

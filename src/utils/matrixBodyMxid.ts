@@ -12,6 +12,9 @@ export function mentionDisplayName(
   memberName?: string | null,
   linkedName?: string | null,
 ): string {
+  // A resolved MXID is authoritative even without a display name. A message
+  // author can put arbitrary display text on a matrix.to link.
+  if (memberName === userId) return userId;
   for (const candidate of [memberName, linkedName]) {
     const name = candidate?.trim();
     if (name && name !== userId && `@${name}` !== userId) return name;
@@ -20,6 +23,6 @@ export function mentionDisplayName(
 }
 
 export function mentionPillLabel(userId: string, displayName: string): string {
-  if (displayName === userId) return userId.split(":")[0];
+  if (displayName === userId) return userId;
   return displayName.startsWith("@") ? displayName : `@${displayName}`;
 }

@@ -10,6 +10,8 @@ import type { ResolvedColorScheme } from "../../../theme/types";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { MediaViewerOpenPayload } from "../../../components/MediaViewerModal";
 import UserAvatar from "../../../components/UserAvatar";
+import MemberName from "../../../components/MemberName";
+import type { MemberLabelResolver } from "../../../data/RoomMemberStore";
 import MessageContent from "./MessageContent";
 import { RssArticleCard, useRssArticlePreview } from "./RssArticleCard";
 import type { RssArticleCandidate } from "./rssArticle";
@@ -80,14 +82,14 @@ export interface MessageRowProps {
   resolvedColorScheme: ResolvedColorScheme;
   replyThread: {
     targetEventId: string;
+    senderId?: string;
     senderLabel: string;
     text: string;
   } | null;
   onReplyThreadClick: (eventId: string, sourceRoomId?: string) => void;
   onOpenSenderProfile?: (senderUserId: string) => void;
   onSenderContextMenu?: (event: React.MouseEvent, message: Message) => void;
-  /** Resolve a user MXID to a display name (for mention pills). */
-  resolveMemberLabel?: (userId: string) => string;
+  resolveMemberLabel: MemberLabelResolver;
 }
 
 const MessageRow = memo(function MessageRow({
@@ -125,6 +127,7 @@ const MessageRow = memo(function MessageRow({
   onSenderContextMenu,
   resolveMemberLabel,
 }: MessageRowProps) {
+  const senderLabel = resolveMemberLabel(msg.sender, msg.senderName);
   const openDirectImage = useCallback(
     (url: string, title: string) => onOpenDirectImage(url, title, msg.sender),
     [onOpenDirectImage, msg.sender],
@@ -191,7 +194,7 @@ const MessageRow = memo(function MessageRow({
               >
                 <UserAvatar
                   userId={msg.sender}
-                  displayName={msg.senderName ?? msg.sender}
+                  displayName={senderLabel}
                   avatarUrlHint={msg.avatarUrl}
                   size={40}
                 />
@@ -199,7 +202,7 @@ const MessageRow = memo(function MessageRow({
             ) : (
               <UserAvatar
                 userId={msg.sender}
-                displayName={msg.senderName ?? msg.sender}
+                displayName={senderLabel}
                 avatarUrlHint={msg.avatarUrl}
                 size={40}
               />
@@ -236,7 +239,7 @@ const MessageRow = memo(function MessageRow({
                   textAlign: "left",
                 }}
               >
-                {msg.senderName ?? msg.sender}
+                <MemberName userId={msg.sender} label={senderLabel} />
               </button>
             ) : (
               <span
@@ -247,7 +250,7 @@ const MessageRow = memo(function MessageRow({
                   fontSize: typography.fontSizeBase,
                 }}
               >
-                {msg.senderName ?? msg.sender}
+                <MemberName userId={msg.sender} label={senderLabel} />
               </span>
             )}
             <span
@@ -289,7 +292,9 @@ const MessageRow = memo(function MessageRow({
                 marginBottom: 2,
               }}
             >
-              {replyThread.senderLabel}
+              {replyThread.senderId
+                ? <MemberName userId={replyThread.senderId} label={replyThread.senderLabel} />
+                : replyThread.senderLabel}
             </div>
             <div
               style={{

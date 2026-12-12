@@ -584,6 +584,7 @@ export default function MessageInput({
       >
         <ComposerContextBar
           replyDraft={replyDraft}
+          resolveMemberLabel={resolveMemberLabel}
           showReply={!!replyDraft && !!onCancelReply && !editingMessage}
           onCancelEdit={thread && editingMessage && onCancelEdit ? cancelEdit : undefined}
           pendingFile={pendingFile}
