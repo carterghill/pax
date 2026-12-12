@@ -223,7 +223,10 @@ export function serializeComposerEditor(
       const alt = el.getAttribute("alt") ?? "";
       return isMatrixMediaUri(url) ? `![${alt.replace(/[\\\[\]]/g, "\\$&")}](${url})` : url;
     }
-    if (tag === "BR") return "\n";
+    if (tag === "BR") {
+      // The final <br> in an empty editable line holds the caret.
+      return !el.nextSibling && el.closest("pre") ? "" : "\n";
+    }
     if (tag === "SPAN" && el.hasAttribute(PAX_COMPOSER_MENTION_USER_ID_ATTR)) {
       const userId = el.getAttribute(PAX_COMPOSER_MENTION_USER_ID_ATTR)!;
       if (!allowMentions) return userId;
@@ -279,7 +282,11 @@ export function serializeComposerEditor(
           .join("\n") + "\n"
       );
     }
-    if ((tag === "DIV" || tag === "P") && el.parentNode === root) return inner + "\n";
+    if (tag === "DIV" || tag === "P") {
+      if (el.parentNode === root) return inner + "\n";
+      // Pasting before applying code formatting leaves each subsequent line in a div.
+      if (el.previousSibling && el.closest("pre")) return "\n" + inner;
+    }
 
     return inner;
   }

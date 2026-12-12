@@ -530,6 +530,8 @@ export default function MessageInput({
           font-family: 'Consolas', 'Courier New', monospace;
           font-size: 0.9em;
           white-space: pre-wrap;
+          word-break: normal;
+          overflow-wrap: anywhere;
           margin: ${spacing.unit}px 0;
         }
         [data-pax-composer] a {

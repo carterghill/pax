@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo, useCallback, useState, isValidElement, memo, type MouseEvent, type ReactNode } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useCallback, useState, isValidElement, memo, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Element, ElementContent, Root } from "hast";
 import remarkGfm from "remark-gfm";
@@ -14,6 +14,8 @@ import MessageMatrixImage from "./MessageMatrixImage";
 import RoomLinkPreview from "./RoomLinkPreview";
 import {
   Braces,
+  Check,
+  Copy,
   ExternalLink,
   Heading1,
   Heading2,
@@ -72,6 +74,7 @@ type MarkdownRenderOptions = Pick<MessageMarkdownProps, "edited" | "formattedBod
 };
 
 const MarkdownOptions = createContext<MarkdownRenderOptions | null>(null);
+const InCodeBlock = createContext(false);
 
 function DirectImagePreview({ src, width, height, ...props }: React.ComponentProps<"img"> & { src: string }) {
   const size = imageDimensions(width, height) ?? measuredImageDimensions(src);
@@ -92,7 +95,9 @@ function flattenTextNode(value: ReactNode): string {
   if (value == null || typeof value === "boolean") return "";
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) return value.map(flattenTextNode).join("");
-  if (isValidElement<{ children?: ReactNode }>(value)) return flattenTextNode(value.props.children);
+  if (isValidElement<{ children?: ReactNode }>(value)) {
+    return value.type === "br" ? "\n" : flattenTextNode(value.props.children);
+  }
   return "";
 }
 
@@ -109,6 +114,59 @@ function codeBlockLabel(children: ReactNode): string {
   const m = cn.match(/language-([\w-]+)/);
   if (!m) return "Code";
   return m[1].replace(/-/g, " ");
+}
+
+function CopyCodeButton({ code }: { code: ReactNode }) {
+  const { palette, spacing, typography } = useTheme();
+  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
+
+  useEffect(() => {
+    if (status === "idle") return;
+    const timer = window.setTimeout(() => setStatus("idle"), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  async function copy() {
+    // Markdown adds a final line ending. Keep all other whitespace, including blank lines.
+    const text = flattenTextNode(code).replace(/\r?\n$/, "");
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("error");
+    }
+  }
+
+  const Icon = status === "copied" ? Check : Copy;
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      aria-live="polite"
+      title="Copy code"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: spacing.unit,
+        marginLeft: "auto",
+        flexShrink: 0,
+        padding: `${spacing.unit}px ${spacing.unit * 1.5}px`,
+        border: "none",
+        borderRadius: spacing.unit,
+        backgroundColor: "transparent",
+        color: palette.textSecondary,
+        fontFamily: "inherit",
+        fontSize: typography.fontSizeSmall,
+        fontWeight: typography.fontWeightMedium,
+        cursor: "pointer",
+      }}
+      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = palette.bgHover; }}
+      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}
+    >
+      <Icon size={14} aria-hidden />
+      {status === "copied" ? "Copied" : status === "error" ? "Copy failed" : "Copy code"}
+    </button>
+  );
 }
 
 function isExternalHref(href: string | undefined): boolean {
@@ -232,21 +290,20 @@ export default memo(function MessageMarkdown({
   }, [palette.accent, selfUserId, mentionSet, onMentionClick]);
 
   const messagePlugins = useMemo(() => [() => (tree: Root) => {
-    if (formatted) {
-      tree.children = matrixHtmlToHast(formatted);
-      if (edited) {
-        const label: Element = {
-          type: "element",
-          tagName: "em",
-          properties: {},
-          children: [{ type: "text", value: EDITED_LABEL }],
-        };
-        const last = tree.children[tree.children.length - 1];
-        if (last?.type === "element" && last.tagName === "p") {
-          last.children.push({ type: "text", value: " " }, label);
-        } else {
-          tree.children.push({ type: "text", value: " " }, label);
-        }
+    if (formatted) tree.children = matrixHtmlToHast(formatted);
+    // Append after parsing so the label cannot invalidate a closing code fence.
+    if (edited) {
+      const label: Element = {
+        type: "element",
+        tagName: "em",
+        properties: {},
+        children: [{ type: "text", value: EDITED_LABEL }],
+      };
+      const last = tree.children[tree.children.length - 1];
+      if (last?.type === "element" && last.tagName === "p") {
+        last.children.push({ type: "text", value: " " }, label);
+      } else {
+        tree.children.push({ type: "text", value: " " }, label);
       }
     }
     function markMentions(parent: Root | Element) {
@@ -287,12 +344,6 @@ export default memo(function MessageMarkdown({
     if (mentionsRoom || legacyMentions || mentionSet.size > 0) markMentions(tree);
     appendRoomLinkPreviews(tree);
   }], [edited, formatted, legacyMentions, mentionSet, mentionsRoom]);
-
-  const markdownSource = useMemo(() => {
-    if (formatted) return "";
-    if (!edited) return children;
-    return `${children.trimEnd()} *${EDITED_LABEL}*`;
-  }, [children, edited, formatted]);
 
   const emojiOnlyBody = useMemo(() => !formatted && isOnlyEmojisAndWhitespace(children), [children, formatted]);
 
@@ -459,22 +510,9 @@ export default memo(function MessageMarkdown({
           </a>
         );
       },
-      code: ({ className, children: c }) => {
-        const isBlock = Boolean(className?.includes("language-"));
-        if (isBlock) {
-          return (
-            <code
-              className={className}
-              style={{
-                display: "block",
-                fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                fontSize: typography.fontSizeSmall,
-                lineHeight: typography.lineHeight,
-              }}
-            >
-              {c}
-            </code>
-          );
+      code: function MessageCode({ className, children: c }) {
+        if (useContext(InCodeBlock)) {
+          return <code className={className} style={{ font: "inherit" }}>{c}</code>;
         }
         return (
           <code
@@ -513,7 +551,7 @@ export default memo(function MessageMarkdown({
                 display: "flex",
                 alignItems: "center",
                 gap: spacing.unit * 1.5,
-                padding: `${spacing.unit * 1.25}px ${spacing.unit * 2}px`,
+                padding: `${spacing.unit * 0.75}px ${spacing.unit * 2}px`,
                 backgroundColor: palette.bgTertiary,
                 borderBottom: `1px solid ${palette.border}`,
               }}
@@ -531,22 +569,30 @@ export default memo(function MessageMarkdown({
                   color: palette.textSecondary,
                   textTransform: "capitalize",
                   letterSpacing: "0.02em",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
                 }}
               >
                 {label}
               </span>
+              <CopyCodeButton code={c} />
             </div>
             <pre
               style={{
                 margin: 0,
                 padding: spacing.unit * 2,
-                overflow: "auto",
-                maxWidth: "100%",
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                fontSize: typography.fontSizeSmall,
+                lineHeight: typography.lineHeight,
+                whiteSpace: "pre-wrap",
+                wordBreak: "normal",
+                overflowWrap: "anywhere",
                 backgroundColor: palette.bgSecondary,
                 border: "none",
               }}
             >
-              {c}
+              <InCodeBlock.Provider value>{c}</InCodeBlock.Provider>
             </pre>
           </div>
         );
@@ -922,7 +968,7 @@ export default memo(function MessageMarkdown({
           }}
           components={components}
         >
-          {markdownSource}
+          {formatted ? "" : children}
         </ReactMarkdown>
       </MarkdownOptions.Provider>
       {embeds.map(({ href, embed }) => (
