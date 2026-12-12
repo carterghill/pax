@@ -95,6 +95,7 @@ pub(crate) struct ServerState {
     pub route_overrides: HashMap<(String, String), (u16, Value)>,
     pub expired_request_token: Option<(String, String)>,
     pub requests: Vec<(String, String, Value)>,
+    pub media_uploads: Vec<(String, String, Vec<u8>)>,
     pub credential: Option<String>,
     required_login_identifier: Option<String>,
     pub profile: Value,
@@ -200,6 +201,19 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<ServerState>>) {
         serde_json::from_slice(&bytes[header_len..header_len + content_len]).unwrap_or(json!({}));
     let (status, response) = {
         let mut state = state.lock().unwrap();
+        if method == "POST" && path == "/_matrix/media/v3/upload" {
+            let mime = header
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case("content-type"))
+                .map(|(_, value)| value.trim())
+                .unwrap_or_default();
+            state.media_uploads.push((
+                request_target.into(),
+                mime.into(),
+                bytes[header_len..header_len + content_len].to_vec(),
+            ));
+        }
         state
             .requests
             .push((method.into(), path.clone(), body.clone()));

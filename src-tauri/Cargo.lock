@@ -5746,6 +5746,7 @@ dependencies = [
  "livekit",
  "log",
  "matrix-sdk",
+ "matrix-sdk-crypto",
  "matrix-sdk-sqlite",
  "matrix-sdk-store-encryption",
  "mime",

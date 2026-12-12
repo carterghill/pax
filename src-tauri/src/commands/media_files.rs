@@ -1,21 +1,22 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use serde::Serialize;
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::time::MissedTickBehavior;
-use tokio_util::io::ReaderStream;
+use tokio_util::io::{ReaderStream, SyncIoBridge};
 
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, RoomMessageEventContent};
-use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
+use matrix_sdk::ruma::events::room::{EncryptedFile, EncryptedFileInit, MediaSource};
 use matrix_sdk::ruma::UInt;
-use matrix_sdk::Client;
-use reqwest::header::{HeaderValue, CONTENT_LENGTH};
+use matrix_sdk::{Client, EncryptionState, Room};
+use matrix_sdk_crypto::AttachmentEncryptor;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Version;
 use tauri::{AppHandle, Emitter, State};
 
@@ -155,7 +156,9 @@ fn build_file_room_message(
         .map(|c| c.to_string())
         .unwrap_or_else(|| file_name.clone());
     let has_caption = caption.as_deref().map_or(false, |c| !c.is_empty());
-    let formatted = formatted_body.map(FormattedBody::html).filter(|_| has_caption);
+    let formatted = formatted_body
+        .map(FormattedBody::html)
+        .filter(|_| has_caption);
 
     let content = if content_type.type_() == mime::IMAGE {
         use matrix_sdk::ruma::events::room::message::ImageMessageEventContent;
@@ -421,6 +424,175 @@ pub async fn get_matrix_max_upload_bytes(
 
 type RoomFileUpload = (String, u64, Option<EncryptedFile>);
 
+#[cfg(test)]
+#[path = "media_files_tests.rs"]
+mod tests;
+
+enum AttachmentMode {
+    Plain,
+    Encrypted,
+}
+
+impl AttachmentMode {
+    async fn for_room(room: &Room) -> Result<Self, String> {
+        use matrix_sdk::ruma::{
+            api::client::{error::ErrorKind, state::get_state_event_for_key::v3::Request},
+            events::StateEventType,
+        };
+
+        // latest_encryption_state only queries the server when the SDK state is unknown.
+        // A cached plain room may have enabled encryption since our last sync.
+        if matches!(room.encryption_state(), EncryptionState::NotEncrypted) {
+            let request = Request::new(
+                room.room_id().to_owned(),
+                StateEventType::RoomEncryption,
+                String::new(),
+            );
+            match room.client().send(request).await {
+                Err(e) if matches!(e.client_api_error_kind(), Some(ErrorKind::NotFound)) => {}
+                Ok(_) => {
+                    return Err(
+                        "Room encryption changed. Wait for sync and reattach the file.".into(),
+                    )
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Could not check room encryption: {}",
+                        fmt_error_chain(&e)
+                    ))
+                }
+            }
+        }
+
+        let state = room
+            .latest_encryption_state()
+            .await
+            .map_err(|e| format!("Could not check room encryption: {}", fmt_error_chain(&e)))?;
+        match state {
+            EncryptionState::NotEncrypted => Ok(Self::Plain),
+            state if state.is_encrypted() => Ok(Self::Encrypted),
+            _ => Err("Room encryption is unknown. Try again after syncing.".into()),
+        }
+    }
+
+    fn media_source(
+        self,
+        content_uri: &str,
+        encrypted_file: Option<EncryptedFile>,
+    ) -> Result<MediaSource, String> {
+        match (self, encrypted_file) {
+            (Self::Plain, None) => Ok(MediaSource::Plain(content_uri.into())),
+            (Self::Encrypted, Some(file)) if file.url.as_str() == content_uri => {
+                Ok(MediaSource::Encrypted(Box::new(file)))
+            }
+            // Never publish a key in a plaintext event, or a plain file in an encrypted room.
+            _ => Err("Attachment encryption does not match this room. Reattach the file.".into()),
+        }
+    }
+}
+
+const UPLOAD_CHUNK: usize = 48 * 1024;
+
+fn upload_body(reader: impl AsyncRead + Send + 'static, sent: Arc<AtomicU64>) -> reqwest::Body {
+    let stream = ReaderStream::with_capacity(reader, UPLOAD_CHUNK).map_ok(move |b: Bytes| {
+        sent.fetch_add(b.len() as u64, Ordering::Relaxed);
+        b
+    });
+    reqwest::Body::wrap_stream(stream)
+}
+
+async fn upload_staged_attachment(
+    room: &Room,
+    request: reqwest::RequestBuilder,
+    file: tokio::fs::File,
+    total: u64,
+    file_name: &str,
+    mime_type: &str,
+    sent: Arc<AtomicU64>,
+) -> Result<RoomFileUpload, String> {
+    let (request, body, encryption) = match AttachmentMode::for_room(room).await? {
+        AttachmentMode::Encrypted => {
+            // The SDK's upload_encrypted_file buffers the whole file. Stream its
+            // Matrix v2 encryptor through a bounded pipe instead, including for videos.
+            let mut file = file.into_std().await;
+            let (writer, reader) = tokio::io::duplex(UPLOAD_CHUNK * 2);
+            let task = tokio::task::spawn_blocking(move || {
+                let mut encryptor = AttachmentEncryptor::new(&mut file);
+                let mut output = SyncIoBridge::new(writer);
+                let written = std::io::copy(&mut encryptor, &mut output)
+                    .map_err(|e| format!("Failed to encrypt attachment: {e}"))?;
+                if written != total {
+                    return Err("Attachment size changed during encryption.".to_string());
+                }
+                Ok(encryptor.finish())
+            });
+            (
+                request.header(CONTENT_TYPE, "application/octet-stream"),
+                upload_body(reader, sent),
+                Some(task),
+            )
+        }
+        AttachmentMode::Plain => {
+            let mime = mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+            (
+                request
+                    .query(&[("filename", file_name)])
+                    .header(CONTENT_TYPE, mime.as_ref()),
+                upload_body(file, sent),
+                None,
+            )
+        }
+    };
+
+    // Assume ≥64 KiB/s effective throughput so huge files get enough wall time; cap at 24h.
+    let timeout_secs = if total == 0 {
+        120
+    } else {
+        (total / (64 * 1024)).clamp(900, 86_400)
+    };
+    let resp = request
+        .version(Version::HTTP_11)
+        .timeout(Duration::from_secs(timeout_secs))
+        .header(CONTENT_LENGTH, total)
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to upload file: {}", fmt_error_chain(&e)))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Upload failed ({}): {}", status, body));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct UploadResponse {
+        content_uri: String,
+    }
+
+    let UploadResponse { content_uri } = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse upload response: {e}"))?;
+    let encrypted_file = if let Some(task) = encryption {
+        let info = task
+            .await
+            .map_err(|e| format!("Attachment encryption failed: {e}"))??;
+        Some(
+            EncryptedFileInit {
+                url: content_uri.clone().into(),
+                key: info.key,
+                iv: info.iv,
+                hashes: info.hashes,
+                v: info.version,
+            }
+            .into(),
+        )
+    } else {
+        None
+    };
+    Ok((content_uri, total, encrypted_file))
+}
+
 async fn upload_room_file_from_staging_path(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -431,8 +603,12 @@ async fn upload_room_file_from_staging_path(
     staging_path: &std::path::Path,
 ) -> Result<RoomFileUpload, String> {
     let ac = get_authed_client(state).await?;
-
-    let meta = tokio::fs::metadata(staging_path)
+    let room = resolve_room(&ac.client, room_id)?;
+    let file = tokio::fs::File::open(staging_path)
+        .await
+        .map_err(|e| format!("staging open for upload: {e}"))?;
+    let meta = file
+        .metadata()
         .await
         .map_err(|e| format!("staging metadata: {e}"))?;
     let total = meta.len();
@@ -450,174 +626,43 @@ async fn upload_room_file_from_staging_path(
         }
     }
 
-    let _ = app.emit(
-        "room-file-upload-progress",
-        RoomFileUploadProgressEvent {
-            upload_id: upload_id.to_string(),
-            room_id: room_id.to_string(),
-            sent: 0,
-            total,
-        },
-    );
-
-    let content_type: mime::Mime = mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
-
-    if content_type.type_() == mime::AUDIO {
-        let room = resolve_room(&ac.client, room_id)?;
-        let encryption = room
-            .latest_encryption_state()
-            .await
-            .map_err(|e| fmt_error_chain(&e))?;
-        if encryption.is_encrypted() {
-            let mut reader = std::fs::File::open(staging_path)
-                .map_err(|e| format!("Open audio for upload: {e}"))?;
-            let upload = ac.client.upload_encrypted_file(&mut reader);
-            let mut progress = upload.subscribe_to_send_progress();
-            let mut upload = std::pin::pin!(std::future::IntoFuture::into_future(upload));
-            let encrypted_file = loop {
-                tokio::select! {
-                    result = &mut upload => {
-                        break result.map_err(|e| format!("Encrypted audio upload failed: {}", fmt_error_chain(&e)))?;
-                    }
-                    Some(value) = progress.next() => {
-                        let _ = app.emit("room-file-upload-progress", RoomFileUploadProgressEvent {
-                            upload_id: upload_id.to_owned(),
-                            room_id: room_id.to_owned(),
-                            sent: value.current as u64,
-                            total,
-                        });
-                    }
-                }
-            };
-            return Ok((encrypted_file.url.to_string(), total, Some(encrypted_file)));
-        }
-    }
-
-    log::info!(
-        "[Pax Upload] file={} mime={} size={} (stream from disk)",
-        file_name,
-        content_type,
-        total
-    );
-
-    let upload_url = format!(
-        "{}/_matrix/media/v3/upload?filename={}",
-        ac.homeserver,
-        urlencoding::encode(file_name),
-    );
-
-    let sent_progress = Arc::new(AtomicU64::new(0));
-    let stop_progress_emit = Arc::new(AtomicBool::new(false));
-
-    let progress_task = if total > 0 {
-        let app = app.clone();
-        let uid = upload_id.to_string();
-        let rid = room_id.to_string();
-        let sent_progress = sent_progress.clone();
-        let stop = stop_progress_emit.clone();
-        Some(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(500));
-            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            loop {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                interval.tick().await;
-                let sent = sent_progress.load(Ordering::Relaxed);
-                let _ = app.emit(
-                    "room-file-upload-progress",
-                    RoomFileUploadProgressEvent {
-                        upload_id: uid.clone(),
-                        room_id: rid.clone(),
-                        sent,
-                        total,
-                    },
-                );
-            }
-        }))
-    } else {
-        None
-    };
-
-    let stream_body = if total == 0 {
-        reqwest::Body::from(Vec::new())
-    } else {
-        let file = tokio::fs::File::open(staging_path)
-            .await
-            .map_err(|e| format!("staging open for upload: {e}"))?;
-        let reader = BufReader::new(file);
-        let sp = sent_progress.clone();
-        let stream = ReaderStream::with_capacity(reader, 48 * 1024).map_ok(move |b: Bytes| {
-            sp.fetch_add(b.len() as u64, Ordering::Relaxed);
-            b
-        });
-        reqwest::Body::wrap_stream(stream)
-    };
-
-    // Assume ≥64 KiB/s effective throughput so huge files get enough wall time; cap at 24h.
-    let timeout_secs = if total == 0 {
-        120
-    } else {
-        total.saturating_div(64 * 1024).max(900).min(86_400)
-    };
-
-    let content_length = HeaderValue::from_str(&total.to_string())
-        .map_err(|e| format!("Invalid Content-Length: {e}"))?;
-
-    let upload_outcome: Result<RoomFileUpload, String> = async {
-        let resp = state
-            .http_client
-            .post(&upload_url)
-            .version(Version::HTTP_11)
-            .timeout(Duration::from_secs(timeout_secs))
-            .bearer_auth(&ac.access_token)
-            .header("Content-Type", content_type.to_string())
-            .header(CONTENT_LENGTH, content_length)
-            .body(stream_body)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to upload file: {}", fmt_error_chain(&e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!("Upload failed ({}): {}", status, body));
-        }
-
-        #[derive(serde::Deserialize)]
-        struct UploadResponse {
-            content_uri: String,
-        }
-
-        let upload_result: UploadResponse = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse upload response: {e}"))?;
-
-        log::info!("[Pax Upload] uploaded → {}", upload_result.content_uri);
-
-        Ok((upload_result.content_uri, total, None))
-    }
-    .await;
-
-    stop_progress_emit.store(true, Ordering::Release);
-    if let Some(t) = progress_task {
-        let _ = t.await;
-    }
-
-    if upload_outcome.is_ok() && total > 0 {
+    let emit_progress = |sent| {
         let _ = app.emit(
             "room-file-upload-progress",
             RoomFileUploadProgressEvent {
-                upload_id: upload_id.to_string(),
-                room_id: room_id.to_string(),
-                sent: total,
+                upload_id: upload_id.to_owned(),
+                room_id: room_id.to_owned(),
+                sent,
                 total,
             },
         );
+    };
+    let request = state
+        .http_client
+        .post(format!("{}/_matrix/media/v3/upload", ac.homeserver))
+        .bearer_auth(&ac.access_token);
+    let sent = Arc::new(AtomicU64::new(0));
+    let mut upload = std::pin::pin!(upload_staged_attachment(
+        &room,
+        request,
+        file,
+        total,
+        file_name,
+        mime_type,
+        sent.clone(),
+    ));
+    let mut interval = tokio::time::interval(Duration::from_millis(500));
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            result = &mut upload => {
+                let uploaded = result?;
+                emit_progress(total);
+                return Ok(uploaded);
+            }
+            _ = interval.tick() => emit_progress(sent.load(Ordering::Relaxed)),
+        }
     }
-
-    upload_outcome
 }
 
 async fn upload_room_file_staged_impl(
@@ -662,21 +707,11 @@ async fn send_file_message_impl(
     let room = resolve_room(&client, room_id)?;
 
     let content_type: mime::Mime = mime_type.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
-    let source = match encrypted_file {
-        Some(file) => MediaSource::Encrypted(Box::new(file)),
-        None => {
-            if content_type.type_() == mime::AUDIO
-                && room
-                    .latest_encryption_state()
-                    .await
-                    .map_err(|e| fmt_error_chain(&e))?
-                    .is_encrypted()
-            {
-                return Err("Audio in this room must be uploaded with encryption.".into());
-            }
-            MediaSource::Plain(content_uri.into())
-        }
-    };
+    let mentions = mentions.unwrap_or_default().into_matrix(&room).await;
+    // Upload can finish while the attachment is still a draft. Recheck before sending.
+    let source = AttachmentMode::for_room(&room)
+        .await?
+        .media_source(content_uri, encrypted_file)?;
 
     let file_size = file_size_bytes.and_then(|n| UInt::try_from(n).ok());
 
@@ -693,7 +728,7 @@ async fn send_file_message_impl(
         audio_duration_ms,
         thread,
     )
-    .add_mentions(mentions.unwrap_or_default().into_matrix(&room).await);
+    .add_mentions(mentions);
 
     let response = room
         .send(content)
