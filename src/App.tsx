@@ -11,7 +11,7 @@ import { RoomMemberStoreProvider } from "./context/RoomMemberStore";
 import { RoomDownloadsProvider } from "./context/RoomDownloadsContext";
 import { useTheme } from "./theme/ThemeContext";
 import { useRooms } from "./hooks/useRooms";
-import { clearMessageCache } from "./hooks/useMessages";
+import { clearMessageCache, useMessageRedactions } from "./hooks/useMessages";
 import { clearPersistedSpaceHomeCache } from "./utils/spaceHomeCache";
 import { clearPersistedRoomsList } from "./utils/roomsCache";
 import { getAndroidPushKey, setAndroidBadgeSessionActive } from "./utils/appBadge";
@@ -49,6 +49,7 @@ interface LoginDetails {
 }
 
 function App() {
+  useMessageRedactions();
   const { palette, typography, spacing, resolvedColorScheme } = useTheme();
 
   useEffect(() => {

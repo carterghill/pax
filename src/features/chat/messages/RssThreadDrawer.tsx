@@ -36,6 +36,7 @@ interface RssThreadDrawerProps {
   onOpenSenderProfile: (userId: string) => void;
   onSenderContextMenu: (event: React.MouseEvent, message: Message) => void;
   onRoomMessagesMutated: () => void;
+  onRoomMessageRemoved: (eventId: string) => void;
   jumpEventId?: string;
   fromNotification?: boolean;
   allowNotificationReceipt: boolean;
@@ -58,6 +59,7 @@ export default function RssThreadDrawer({
   onOpenSenderProfile,
   onSenderContextMenu,
   onRoomMessagesMutated,
+  onRoomMessageRemoved,
   jumpEventId,
   fromNotification = false,
   allowNotificationReceipt,
@@ -294,7 +296,10 @@ export default function RssThreadDrawer({
           onReplyPreviewClick={() => {}}
           allowReply={false}
           onMessagesMutated={onRoomMessagesMutated}
-          onMessageRemoved={removeReply}
+          onMessageRemoved={(eventId) => {
+            onRoomMessageRemoved(eventId);
+            removeReply(eventId);
+          }}
           onLocalReactionFromChip={() => {}}
           onOpenSenderProfile={onOpenSenderProfile}
           onSenderContextMenu={onSenderContextMenu}

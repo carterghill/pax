@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useUserAvatarStoreOptional } from "../context/UserAvatarStore";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
+import { MessageCache } from "../features/chat/messages/messageCache";
 import { projectMessages } from "../features/chat/messages/ignoredUsers";
 import { isTimelineNotice } from "../features/chat/messages/messageListUtils";
 import { projectCallHistory, trimTimelineWindow } from "../features/chat/messages/callHistory";
@@ -19,7 +20,7 @@ export interface RoomMessagePayload {
 
 interface LatestTimelineFetch {
   roomId: string;
-  updates: Map<string, Message | null>;
+  updates: Map<string, Message>;
   latestEventId: string | null;
 }
 
@@ -70,63 +71,13 @@ const PAGE_SIZE = 50;
 /** Messages fetched for the initial load and jumpToRecent. */
 const INITIAL_LOAD_SIZE = 50;
 
-/** LRU cap for recent-window message snapshots (text + metadata only; no image bytes). */
-const MAX_ROOMS_MESSAGE_CACHE = 10;
-
-interface RoomMessagesCacheEntry {
-  messages: Message[];
-  olderToken: string | null;
-  isAtLatest: boolean;
-}
-
-const roomMessagesCache = new Map<string, RoomMessagesCacheEntry>();
-
-function cloneMessagesForCache(msgs: Message[]): Message[] {
-  return msgs.map((m) => ({
-    ...m,
-    reactions: m.reactions?.map((r) => ({ ...r })),
-  }));
-}
-
-function touchRoomMessagesCache(roomId: string) {
-  const entry = roomMessagesCache.get(roomId);
-  if (!entry) return;
-  roomMessagesCache.delete(roomId);
-  roomMessagesCache.set(roomId, entry);
-}
-
-function getRoomMessagesSnapshot(roomId: string): RoomMessagesCacheEntry | undefined {
-  const entry = roomMessagesCache.get(roomId);
-  if (!entry) return undefined;
-  touchRoomMessagesCache(roomId);
-  return {
-    messages: cloneMessagesForCache(entry.messages),
-    olderToken: entry.olderToken,
-    isAtLatest: entry.isAtLatest,
-  };
-}
-
-function putRoomMessagesSnapshot(roomId: string, entry: RoomMessagesCacheEntry) {
-  const stored: RoomMessagesCacheEntry = {
-    messages: cloneMessagesForCache(entry.messages),
-    olderToken: entry.olderToken,
-    isAtLatest: entry.isAtLatest,
-  };
-  if (roomMessagesCache.has(roomId)) roomMessagesCache.delete(roomId);
-  roomMessagesCache.set(roomId, stored);
-  while (roomMessagesCache.size > MAX_ROOMS_MESSAGE_CACHE) {
-    const oldest = roomMessagesCache.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    roomMessagesCache.delete(oldest);
-  }
-}
-
 /**
  * Persist only when the in-memory list matches a single tail fetch:
  * at-latest, no backward pagination in this visit, and count ≤ initial load
  * (so `olderToken` still matches this window).
  */
 function trySaveRoomMessagesCache(
+  cache: MessageCache,
   roomId: string,
   snapshot: {
     messages: Message[];
@@ -139,7 +90,7 @@ function trySaveRoomMessagesCache(
   const trimmed = snapshot.messages.filter((m) => !m.eventId.startsWith("local:"));
   if (trimmed.length === 0) return;
   if (projectCallHistory(trimmed).messages.length > INITIAL_LOAD_SIZE) return;
-  putRoomMessagesSnapshot(roomId, {
+  cache.put(roomId, {
     messages: trimmed,
     olderToken: snapshot.olderToken,
     isAtLatest: true,
@@ -409,12 +360,24 @@ export function applyMessageEdit(arr: Message[], payload: MessageEditPayload): M
 }
 
 /* ------------------------------------------------------------------ */
-/*  Backward-compat export (App.tsx calls on logout)                   */
+/*  Session-wide redactions                                           */
 /* ------------------------------------------------------------------ */
 
-/** Clears the recent-room message LRU (call on logout). */
+let sessionCache = new MessageCache();
+
+// Keep listening even when no chat is mounted.
+export function useMessageRedactions() {
+  useEffect(() => {
+    const unlisten = listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
+      sessionCache.redact(payload.roomId, payload.redactedEventId);
+    });
+    return () => { void unlisten.then((stop) => stop()); };
+  }, []);
+}
+
 export function clearMessageCache() {
-  roomMessagesCache.clear();
+  // Pending requests from the old account can only write to its old cache.
+  sessionCache = new MessageCache();
 }
 
 /* ------------------------------------------------------------------ */
@@ -422,6 +385,7 @@ export function clearMessageCache() {
 /* ------------------------------------------------------------------ */
 
 export function useMessages(roomId: string | null, currentUserId: string | null = null) {
+  const cache = sessionCache;
   const { userIds: ignoredUsers, revision: ignoreListRevision } = useIgnoredUsers();
   const previousIgnoredUsers = useRef(ignoredUsers);
   // Feed the global user-avatar store from every message batch we fetch so
@@ -476,6 +440,9 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
   const commit = useCallback(
     (next: Message[], token: string | null, atLatest: boolean) => {
+      // Recheck at commit in case a redaction arrived after the batch was prepared.
+      const target = activeRoomIdRef.current;
+      if (target) next = cache.withoutRedacted(target, next);
       messagesRef.current = next;
       olderTokenRef.current = token;
       isAtLatestRef.current = atLatest;
@@ -483,7 +450,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       setOlderToken(token);
       setIsAtLatest(atLatest);
     },
-    [],
+    [cache],
   );
 
   const fetchLatest = useCallback(async (target: string) => {
@@ -499,7 +466,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       if (latestFetchRef.current !== fetch || activeRoomIdRef.current !== target) return null;
       latestPageRequestedAt.current = requestedAt;
 
-      const recent = batch.messages.slice().reverse();
+      const recent = cache.withoutRedacted(target, batch.messages).slice().reverse();
       const byId = new Map(recent.map((message) => [message.eventId, message]));
       for (const message of messagesRef.current) {
         if (!message.decryptionFailed && byId.get(message.eventId)?.decryptionFailed) {
@@ -511,9 +478,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         ? fetch.latestEventId
         : batch.latestEventId ?? null;
       for (const [id, message] of fetch.updates) {
-        if (message === null) {
-          byId.delete(id);
-        } else if (!byId.has(id) || (byId.get(id)?.decryptionFailed && !message.decryptionFailed)) {
+        if (!byId.has(id) || (byId.get(id)?.decryptionFailed && !message.decryptionFailed)) {
           byId.set(id, message);
         }
       }
@@ -525,7 +490,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     } finally {
       if (latestFetchRef.current === fetch) latestFetchRef.current = null;
     }
-  }, []);
+  }, [cache]);
 
   /* ================================================================ */
   /*  Room switch: synchronous blank before paint                      */
@@ -534,7 +499,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   useLayoutEffect(() => {
     const switchingFrom = prevRoomIdRef.current;
     if (switchingFrom != null && switchingFrom !== roomId) {
-      trySaveRoomMessagesCache(switchingFrom, {
+      trySaveRoomMessagesCache(cache, switchingFrom, {
         messages: messagesRef.current,
         olderToken: olderTokenRef.current,
         isAtLatest: isAtLatestRef.current,
@@ -565,7 +530,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
     hasLoadedOlderRef.current = false;
 
-    const cached = getRoomMessagesSnapshot(roomId);
+    const cached = cache.get(roomId);
     if (cached) {
       commit(cached.messages, cached.olderToken, cached.isAtLatest);
       primeAvatarsFromMessagesRef.current(cached.messages);
@@ -575,7 +540,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       commit([], null, true);
       setInitialLoading(true);
     }
-  }, [roomId, commit]);
+  }, [roomId, cache, commit]);
 
   /* ================================================================ */
   /*  Room switch: async initial fetch                                 */
@@ -598,7 +563,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         setLatestCursor({ roomId: target, eventId: batch.latestEventId });
         commit(msgs, batch.prevBatch, true);
         primeAvatarsFromMessagesRef.current(msgs);
-        putRoomMessagesSnapshot(target, {
+        cache.put(target, {
           messages: msgs,
           olderToken: batch.prevBatch,
           isAtLatest: true,
@@ -620,17 +585,29 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       cancelled = true;
       initialFetchingRef.current = false;
     };
-  }, [roomId, commit, fetchLatest]);
+  }, [roomId, cache, commit, fetchLatest]);
 
   /* ================================================================ */
   /*  Sync event listeners                                             */
   /* ================================================================ */
+
+  useLayoutEffect(() => cache.subscribe((target, eventId) => {
+    if (target !== roomId) return;
+    latestFetchRef.current?.updates.delete(eventId);
+    const victim = messagesRef.current.find((m) => m.eventId === eventId);
+    if (!victim) return;
+    revokeLocalPreviewIfNeeded(victim);
+    const next = messagesRef.current.filter((m) => m.eventId !== eventId);
+    messagesRef.current = next;
+    setMessages(next);
+  }), [cache, roomId]);
 
   useEffect(() => {
     if (!roomId) return;
 
     const onTimelineEntry = ({ roomId: rid, message }: RoomMessagePayload) => {
       if (rid !== roomId || activeRoomIdRef.current !== roomId) return;
+      if (cache.isRedacted(rid, message.eventId)) return;
       const existing = messagesRef.current.find((m) => m.eventId === message.eventId);
       if (existing && !existing.decryptionFailed && message.decryptionFailed) return;
       const alreadyVisible = existing !== undefined;
@@ -695,21 +672,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       }
     });
 
-    const unRedact = listen<MessageRedactedPayload>(
-      "room-message-redacted",
-      (event) => {
-        if (event.payload.roomId !== roomId) return;
-        const eid = event.payload.redactedEventId;
-        const fetch = latestFetchRef.current;
-        if (fetch?.roomId === roomId) fetch.updates.set(eid, null);
-        const next = messagesRef.current.filter((m) => m.eventId !== eid);
-        if (next.length !== messagesRef.current.length) {
-          messagesRef.current = next;
-          setMessages(next);
-        }
-      },
-    );
-
     const unReact = listen<RoomMessageReactionPayload>(
       "room-message-reaction",
       (event) => {
@@ -729,10 +691,9 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       unMsg.then((fn) => fn());
       unNotice.then((fn) => fn());
       unEdit.then((fn) => fn());
-      unRedact.then((fn) => fn());
       unReact.then((fn) => fn());
     };
-  }, [roomId, currentUserId]);
+  }, [roomId, currentUserId, cache]);
 
   /* ================================================================ */
   /*  loadOlder                                                        */
@@ -771,7 +732,8 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       }
 
       const existingIds = new Set(messagesRef.current.map((m) => m.eventId));
-      const genuinelyNew = older.filter((m) => !existingIds.has(m.eventId));
+      // A deleted row must not push a visible row out of the timeline window.
+      const genuinelyNew = older.filter((m) => !existingIds.has(m.eventId) && !cache.isRedacted(target, m.eventId));
       if (genuinelyNew.length === 0) {
         olderTokenRef.current = batch.prevBatch;
         setOlderToken(batch.prevBatch);
@@ -798,7 +760,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       }
       loadingLockRef.current = false;
     }
-  }, [roomId, commit]);
+  }, [roomId, cache, commit]);
 
   /* ================================================================ */
   /*  jumpToRecent                                                     */
@@ -818,7 +780,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       commit(msgs, batch.prevBatch, true);
       primeAvatarsFromMessagesRef.current(msgs);
       hasLoadedOlderRef.current = false;
-      putRoomMessagesSnapshot(target, {
+      cache.put(target, {
         messages: msgs,
         olderToken: batch.prevBatch,
         isAtLatest: true,
@@ -829,7 +791,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     } finally {
       loadingLockRef.current = false;
     }
-  }, [roomId, commit, fetchLatest]);
+  }, [roomId, cache, commit, fetchLatest]);
 
   /* ================================================================ */
   /*  loadNewer — reload latest window when scrolled back              */
@@ -858,22 +820,23 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       if (!isAtLatestRef.current) return;
 
       setLatestCursor({ roomId: target, eventId: batch.latestEventId ?? null });
-      const combined = mergeTimelineUpdates(messagesRef.current, batch.messages.slice().reverse());
+      const updates = cache.withoutRedacted(target, batch.messages);
+      const combined = mergeTimelineUpdates(messagesRef.current, updates.slice().reverse());
 
       commit(combined, batch.prevBatch, true);
       primeAvatarsFromMessagesRef.current(combined);
     } catch (e) {
       console.error("[useMessages] refresh error:", e);
     }
-  }, [roomId, commit]);
+  }, [roomId, cache, commit]);
 
   useEffect(() => {
     const previous = previousIgnoredUsers.current;
     previousIgnoredUsers.current = ignoredUsers;
     const unignored = [...previous].some((id) => !ignoredUsers.has(id));
-    if (unignored) roomMessagesCache.clear();
+    if (unignored) cache.invalidateSnapshots();
     if ((unignored || ignoredUsers.size > previous.size) && isAtLatestRef.current) void refresh();
-  }, [ignoredUsers, refresh]);
+  }, [ignoredUsers, cache, refresh]);
 
   // Restoring keys must also retry the timeline: undecryptable events may have
   // been omitted from an earlier fetch and cached as an empty room.
@@ -882,8 +845,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     let timer: ReturnType<typeof setTimeout>;
     const unlisten = listen<string[] | null>("encryption-keys-received", (event) => {
       const rooms = event.payload;
-      if (rooms) for (const id of rooms) roomMessagesCache.delete(id);
-      else roomMessagesCache.clear();
+      cache.invalidateSnapshots(rooms);
       if (!roomId || (rooms && !rooms.includes(roomId))) return;
       clearTimeout(timer);
       const retry = async () => {
@@ -900,7 +862,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
             atLatest || !anchor ? { roomId, from: null, limit: INITIAL_LOAD_SIZE } : { roomId, eventId: anchor.eventId });
           if (cancelled || activeRoomIdRef.current !== roomId || isAtLatestRef.current !== atLatest) return;
           if (atLatest) setLatestCursor({ roomId, eventId: batch.latestEventId ?? null });
-          const recovered = batch.messages.filter((message) => atLatest || snapshot.length === 0
+          const recovered = cache.withoutRedacted(roomId, batch.messages).filter((message) => atLatest || snapshot.length === 0
             || (message.timestamp >= snapshot[0].timestamp && message.timestamp <= snapshot[snapshot.length - 1].timestamp));
           const combined = mergeTimelineUpdates(messagesRef.current, recovered);
           commit(combined, snapshot.length === 0 ? batch.prevBatch : olderTokenRef.current, atLatest);
@@ -916,22 +878,12 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       clearTimeout(timer);
       void unlisten.then((stop) => stop());
     };
-  }, [roomId, commit]);
+  }, [roomId, cache, commit]);
 
-  /* ================================================================ */
-  /*  removeMessageById                                                */
-  /* ================================================================ */
-
+  // A successful local delete can precede its sync echo, even across rooms.
   const removeMessageById = useCallback((eventId: string) => {
-    const prev = messagesRef.current;
-    const victim = prev.find((m) => m.eventId === eventId);
-    if (victim) revokeLocalPreviewIfNeeded(victim);
-    const next = prev.filter((m) => m.eventId !== eventId);
-    if (next.length !== prev.length) {
-      messagesRef.current = next;
-      setMessages(next);
-    }
-  }, []);
+    if (roomId) cache.redact(roomId, eventId);
+  }, [cache, roomId]);
 
   const addOptimisticMessage = useCallback((msg: Message) => {
     setMessages((prev) => {
@@ -986,7 +938,8 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         const idx = prev.findIndex((m) => m.eventId === oldId);
         if (idx === -1) return prev;
         let next: Message[];
-        if (oldId !== newId && prev.some((message) => message.eventId === newId)) {
+        const alreadySynced = oldId !== newId && prev.some((message) => message.eventId === newId);
+        if (alreadySynced || (roomId && cache.isRedacted(roomId, newId))) {
           revokeLocalPreviewIfNeeded(prev[idx]);
           next = prev.filter((message) => message.eventId !== oldId);
         } else {
@@ -997,7 +950,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         return next;
       });
     },
-    [],
+    [cache, roomId],
   );
 
   const patchMessageByUploadId = useCallback((uploadId: string, patch: Partial<Message>) => {

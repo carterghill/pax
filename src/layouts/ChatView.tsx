@@ -948,6 +948,7 @@ export default function ChatView({
               onOpenSenderProfile={setMessageSenderProfileUserId}
               onSenderContextMenu={openSenderMenu}
               onRoomMessagesMutated={refresh}
+              onRoomMessageRemoved={removeMessageById}
               jumpEventId={selectedThread?.jumpEventId}
               fromNotification={selectedThread?.fromNotification}
               allowNotificationReceipt={roomVisible && !unavailable.blocked}
