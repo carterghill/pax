@@ -505,9 +505,8 @@ impl Room {
         .await?;
         let rtc_engine = Arc::new(rtc_engine);
 
-        if let Some(key_provider) = e2ee_manager.key_provider() {
-            key_provider.set_sif_trailer(join_response.sif_trailer);
-        }
+        // Pax does not accept unencrypted server-injected frames. In particular,
+        // never let the forwarding service choose a plaintext bypass trailer.
 
         let pi = join_response.participant.unwrap();
         let local_participant = LocalParticipant::new(
@@ -1523,6 +1522,11 @@ impl RoomSession {
         participant_identity: Option<ParticipantIdentity>,
         encryption_type: proto::encryption::Type,
     ) {
+        if self.e2ee_manager.is_dc_encryption_enabled()
+            && encryption_type != proto::encryption::Type::Gcm
+        {
+            return;
+        }
         let mut participant = participant_identity
             .as_ref()
             .map(|identity| self.get_participant_by_identity(identity))

@@ -69,11 +69,18 @@ export interface ScreenShareWindowOption {
   thumbnailDataUrl: string | null;
 }
 
+interface VoiceConnectOptions {
+  forceReconnect?: boolean;
+  replaceOtherSessions?: boolean | "required";
+  onJoined?: (membershipEventId: string) => void;
+  onError?: (message: string) => void;
+}
+
 export interface VoiceCallActions {
   setEchoCancellation: (enabled: boolean) => Promise<void>;
   connect: (
     roomId: string,
-    options?: { forceReconnect?: boolean; replaceOtherSessions?: boolean | "required"; onJoined?: (membershipEventId: string) => void },
+    options?: VoiceConnectOptions,
   ) => Promise<boolean>;
   disconnect: (expectedRoomId?: string) => Promise<void>;
   toggleMic: () => void;
@@ -187,7 +194,7 @@ export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
     return stopping;
   }, []);
 
-  const connectAttempt = useCallback(async (roomId: string, attempt: number, replacement: boolean | "required", onJoined?: (id: string) => void) => {
+  const connectAttempt = useCallback(async (roomId: string, attempt: number, replacement: boolean | "required", options?: VoiceConnectOptions) => {
     if (pendingDisconnect.current) await pendingDisconnect.current;
     if (revision.current !== attempt) return false;
     const { inputDeviceId, outputDeviceId } = getStoredAudioDevicePreferences();
@@ -202,10 +209,11 @@ export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
         requireSessionReplacement: replacement === "required",
       });
       if (revision.current !== attempt || targetRoomIdRef.current !== roomId) return false;
-      onJoined?.(membership);
+      options?.onJoined?.(membership);
       return true;
     } catch (error) {
       if (revision.current === attempt) {
+        options?.onError?.(String(error));
         connectedRoomIdRef.current = null;
         setState((prev) => ({
           ...prev, connectedRoomId: null, participants: [], isMicEnabled: false,
@@ -235,7 +243,7 @@ export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
       error: null, participants: [], remoteVideo: [], isLocalScreenSharing: false,
       disconnectingFromRoomId: null,
     }));
-    const joining = connectAttempt(roomId, attempt, options?.replaceOtherSessions ?? !wasInRoom, options?.onJoined)
+    const joining = connectAttempt(roomId, attempt, options?.replaceOtherSessions ?? !wasInRoom, options)
       .then((joined) => {
         if (!joined && revision.current === attempt) {
           setState((prev) => ({ ...prev, isConnecting: false, isReconnecting: false }));

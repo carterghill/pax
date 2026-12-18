@@ -126,9 +126,17 @@ Local regression checks: `npm run build` and, from `src-tauri`, `cargo test --li
 
 While Pax is running, incoming messages that earn a notification or highlight badge show a banner, including keyword matches and unread messages in unmuted DMs. This also applies while the room is focused. The first sync establishes the unread baseline silently. Clicking a message banner on Windows, macOS, or a Linux desktop that supports notification actions brings Pax forward and jumps to that message. When the homeserver supplies only a room-level count, clicking the banner opens the room. The macOS `tauri dev` executable displays a clickable native panel because it runs outside an application bundle.
 
-## Incoming call notifications
+## Call media and encryption
 
 Pax prefers LiveKit for direct calls when the peer has advertised support and the room's LiveKit service can issue a token. For other direct calls, Pax uses the Matrix two-party VoIP protocol with native WebRTC audio, optional camera video, and the homeserver's TURN service when available. The member menu places a two-party Matrix call in the current room and addresses the invitation to the selected member. The phone button in a group chat joins its MatrixRTC voice session and sends an `org.matrix.msc4075.rtc.notification` to the other joined members. Group chats use the same LiveKit service as voice channels.
+
+In encrypted Matrix rooms, Pax requires end-to-end encryption for LiveKit audio, camera video and screen sharing. Each participant needs a compatible Pax version and a cross-signed device. The LiveKit service must use `<Matrix user ID>:<device ID>` identities. Pax ends the local call if it detects unencrypted media or cannot establish keys within 30 seconds.
+
+In unencrypted rooms, Pax leaves end-to-end media encryption off in line with the [MatrixRTC specification](https://spec.matrix.org/latest/client-server-api/#real-time-communication-matrixrtc). The LiveKit service can access the media in those rooms.
+
+Each device generates its own random sender key. Pax uses Olm to confirm the participating devices and deliver keys directly to them. Keys rotate every ten minutes and when participation changes. The existing MSC3401 membership records remain visible to the homeserver. This exchange uses Pax-specific confirmation and membership fields, so clients that only support MatrixRTC v1.20 slots and sticky memberships cannot join an encrypted Pax call.
+
+## Incoming call notifications
 
 Windows and Linux show call alerts while Pax runs in the background. An installed Windows build uses the Windows notification center. Linux exposes Answer and Decline on desktop notification services that support actions. A bundled macOS `.app` can show the system banner even while Pax has focus. An unbundled macOS development build shows an actionable floating alert.
 

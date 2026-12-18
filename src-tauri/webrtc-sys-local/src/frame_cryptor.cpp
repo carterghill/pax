@@ -54,6 +54,9 @@ KeyProvider::KeyProvider(KeyProviderOptions options) {
 
   impl_ =
       new rtc::RefCountedObject<webrtc::DefaultKeyProviderImpl>(rtc_options);
+  // The bundled WebRTC copy constructor omits this flag. Set it on the
+  // final provider so missing keys never enable plaintext passthrough.
+  impl_->options().discard_frame_when_cryptor_not_ready = true;
 }
 
 FrameCryptor::FrameCryptor(

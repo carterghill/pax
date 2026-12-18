@@ -615,6 +615,99 @@ mod tests {
         .expect("the peer should receive red camera frames");
     }
 
+    fn test_tone() -> AudioFrame<'static> {
+        AudioFrame {
+            sample_rate: SAMPLE_RATE,
+            num_channels: NUM_CHANNELS,
+            samples_per_channel: SAMPLES_PER_10MS,
+            data: (0..SAMPLES_PER_10MS)
+                .map(|sample| {
+                    (f32::sin(sample as f32 * std::f32::consts::TAU * 440.0 / SAMPLE_RATE as f32)
+                        * 400.0) as i16
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }
+    }
+
+    // Use the local peer fixture to exercise LiveKit's native RTP transformer
+    // without requiring a camera, microphone, or a running forwarding service.
+    #[tokio::test]
+    async fn native_media_encryption_blocks_keyless_video_and_carries_audio_after_rotation() {
+        use libwebrtc::native::frame_cryptor::{
+            EncryptionAlgorithm, EncryptionState, FrameCryptor, KeyProvider, KeyProviderOptions,
+        };
+        let mut caller = new_peer("caller");
+        let mut callee = new_peer("callee");
+        let mut caller_ice = watch_candidates(&caller);
+        let mut callee_ice = watch_candidates(&callee);
+        let offer = caller.setup(None, true).await.unwrap();
+        let answer = callee.setup(Some(offer), true).await.unwrap();
+        caller.remote_description(&answer).await.unwrap();
+        caller.start_camera(camera("secure")).await.unwrap();
+
+        let options = KeyProviderOptions {
+            shared_key: false,
+            ratchet_window_size: 0,
+            ratchet_salt: b"LKFrameEncryptionKey".to_vec(),
+            failure_tolerance: -1,
+        };
+        let outgoing = KeyProvider::new(options.clone());
+        let incoming = KeyProvider::new(options);
+        let id = "@alice:test:MOBILE".to_owned();
+        let key = vec![42; 32];
+        assert!(outgoing.set_key(id.clone(), 3, key.clone()));
+        let encrypt = FrameCryptor::new_for_rtp_sender(
+            &caller.factory, id.clone(), EncryptionAlgorithm::AesGcm, outgoing.clone(),
+            caller.camera_sender.clone().unwrap(),
+        );
+        encrypt.set_key_index(3);
+        encrypt.set_enabled(true);
+        let video = callee.pc.transceivers().into_iter().map(|t| t.receiver())
+            .find(|r| matches!(r.track(), Some(MediaStreamTrack::Video(_)))).unwrap();
+        let decrypt = FrameCryptor::new_for_rtp_receiver(
+            &callee.factory, id.clone(), EncryptionAlgorithm::AesGcm, incoming.clone(), video,
+        );
+        let (tx, mut states) = mpsc::unbounded_channel();
+        decrypt.on_state_change(Some(Box::new(move |_, state| { let _ = tx.send(state); })));
+        decrypt.set_enabled(true);
+        let mic = caller.pc.senders().into_iter()
+            .find(|s| matches!(s.track(), Some(MediaStreamTrack::Audio(_)))).unwrap();
+        let speaker = callee.pc.receivers().into_iter()
+            .find(|r| matches!(r.track(), Some(MediaStreamTrack::Audio(_)))).unwrap();
+        let audio_encrypt = FrameCryptor::new_for_rtp_sender(
+            &caller.factory, id.clone(), EncryptionAlgorithm::AesGcm, outgoing.clone(), mic,
+        );
+        audio_encrypt.set_key_index(3);
+        audio_encrypt.set_enabled(true);
+        let audio_decrypt = FrameCryptor::new_for_rtp_receiver(
+            &callee.factory, id.clone(), EncryptionAlgorithm::AesGcm, incoming.clone(), speaker,
+        );
+        audio_decrypt.set_enabled(true);
+        connect_ice(&caller, &callee, &mut caller_ice, &mut callee_ice).await;
+        tokio::select! {
+            _ = expect_red_camera(&caller, &callee, "secure") => panic!("decoded video without a key"),
+            Some(state) = states.recv() => assert_eq!(state, EncryptionState::MissingKey),
+        }
+        assert!(incoming.set_key(id.clone(), 3, key));
+        expect_red_camera(&caller, &callee, "secure").await;
+
+        assert!(incoming.set_key(id.clone(), 4, vec![43; 32]));
+        assert!(outgoing.set_key(id, 4, vec![43; 32]));
+        audio_encrypt.set_key_index(4);
+        encrypt.set_key_index(4);
+        let frame = test_tone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                caller.source.capture_frame(&frame).await.unwrap();
+                if callee.audio.lock().playback_buffers.values().flatten().any(|s| s.abs() > 0.01) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("microphone audio decrypted with the new sender key");
+    }
+
     #[tokio::test]
     async fn video_invite_negotiates_both_cameras_before_capture_starts() {
         let mut caller = new_peer("caller");
@@ -705,18 +798,7 @@ mod tests {
 
         connect_ice(&caller, &callee, &mut caller_ice, &mut callee_ice).await;
 
-        let frame = AudioFrame {
-            sample_rate: SAMPLE_RATE,
-            num_channels: NUM_CHANNELS,
-            samples_per_channel: SAMPLES_PER_10MS,
-            data: (0..SAMPLES_PER_10MS)
-                .map(|sample| {
-                    (f32::sin(sample as f32 * std::f32::consts::TAU * 440.0 / SAMPLE_RATE as f32)
-                        * 400.0) as i16
-                })
-                .collect::<Vec<_>>()
-                .into(),
-        };
+        let frame = test_tone();
         let audio = tokio::time::timeout(Duration::from_secs(4), async {
             let mut verified_mute = false;
             loop {

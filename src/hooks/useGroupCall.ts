@@ -75,9 +75,14 @@ export function useGroupCall(
       if (session.current !== group) return;
       if (!permissions.group) throw new Error("Your role cannot ring a group call in this room.");
       let membershipEventId: string | undefined;
-      const connected = await connect(roomId, { replaceOtherSessions: false, onJoined: (id) => { membershipEventId = id; } });
+      let failure = "Could not join the group voice session.";
+      const connected = await connect(roomId, {
+        replaceOtherSessions: false,
+        onJoined: (id) => { membershipEventId = id; },
+        onError: (message) => { failure = message; },
+      });
       if (session.current !== group) return;
-      if (!connected || !membershipEventId) throw new Error("Could not join the group voice session.");
+      if (!connected || !membershipEventId) throw new Error(failure);
       group.ring = invoke("ring_group_call", { roomId, membershipEventId, video });
       const ring = await group.ring;
       if (session.current !== group) return;
@@ -95,9 +100,13 @@ export function useGroupCall(
     publish(group, { phase: "answering", expiresAt: Date.now() + 60_000 });
     onStarted?.(roomId);
     void (async () => {
-      const joined = await connect(roomId, { replaceOtherSessions: false });
+      let failure = "Could not join the group voice session.";
+      const joined = await connect(roomId, {
+        replaceOtherSessions: false,
+        onError: (message) => { failure = message; },
+      });
       if (session.current !== group) return;
-      if (!joined) throw new Error("Could not join the group voice session.");
+      if (!joined) throw new Error(failure);
       publish(group, { phase: "active", established: true, connectedAt: Date.now(), expiresAt });
       // The membership carries audio. This response dismisses the ring on our other devices.
       void respond(roomId, ringEventId!, "answer").catch(console.warn);
@@ -163,6 +172,7 @@ export function useGroupCall(
     if (!group || !call || group.call !== call) return;
     if (call.phase !== "incoming" && voice.endedRoomId === call.roomId && !voice.targetRoomId) {
       void finish(true);
+      if (voice.error) setError(voice.error);
       return;
     }
     if (call.phase === "dialing" && hasPeer && voice.connectedRoomId === call.roomId) {
@@ -179,7 +189,7 @@ export function useGroupCall(
       else if (call.phase === "connecting" || call.phase === "answering") setError("The group call connection timed out.");
     }, delay);
     return () => clearTimeout(timer);
-  }, [call, finish, hasPeer, publish, setError, voice.connectedRoomId, voice.endedRoomId, voice.isReconnecting, voice.targetRoomId]);
+  }, [call, finish, hasPeer, publish, setError, voice.connectedRoomId, voice.endedRoomId, voice.error, voice.isReconnecting, voice.targetRoomId]);
 
   const silence = useCallback((silent: boolean) => {
     const group = session.current;

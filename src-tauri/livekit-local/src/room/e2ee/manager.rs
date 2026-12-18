@@ -102,10 +102,8 @@ impl E2eeManager {
             return;
         }
 
-        if publication.encryption_type() == EncryptionType::None {
-            return;
-        }
-
+        // The room policy controls decryption, even if the SFU changes the
+        // publication's encryption flag before the application handles it.
         let identity = participant.identity();
         let receiver = track.transceiver().unwrap().receiver();
         let frame_cryptor = self.setup_rtp_receiver(&identity, receiver);
@@ -126,17 +124,29 @@ impl E2eeManager {
             return;
         }
 
-        if publication.encryption_type() == EncryptionType::None {
-            return;
-        }
-
         let identity = participant.identity();
         let sender = track.transceiver().unwrap().sender();
         let frame_cryptor = self.setup_rtp_sender(&identity, sender);
         self.setup_cryptor(&frame_cryptor);
 
         let mut inner = self.inner.lock();
+        frame_cryptor.set_key_index(inner.options.as_ref().unwrap().key_provider.get_latest_key_index());
         inner.frame_cryptors.insert((identity, publication.sid()), frame_cryptor.clone());
+    }
+
+    /// Serialize rotations with publication, including republished tracks on reconnect.
+    pub fn set_sender_key(&self, identity: &ParticipantIdentity, index: i32, key: Vec<u8>) -> bool {
+        let inner = self.inner.lock();
+        let Some(options) = &inner.options else { return false };
+        if !options.key_provider.set_key(identity, index, key) {
+            return false;
+        }
+        for ((owner, _), cryptor) in &inner.frame_cryptors {
+            if owner == identity {
+                cryptor.set_key_index(index);
+            }
+        }
+        true
     }
 
     fn setup_cryptor(&self, frame_cryptor: &FrameCryptor) {
@@ -172,7 +182,8 @@ impl E2eeManager {
     }
 
     pub fn enabled(&self) -> bool {
-        self.inner.lock().enabled && self.initialized()
+        let inner = self.inner.lock();
+        inner.enabled && inner.options.is_some()
     }
 
     pub fn is_dc_encryption_enabled(&self) -> bool {

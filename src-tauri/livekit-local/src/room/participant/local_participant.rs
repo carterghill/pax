@@ -308,17 +308,24 @@ impl LocalParticipant {
         }
         let track_info = self.inner.rtc_engine.add_track(req).await?;
         let publication = LocalTrackPublication::new(track_info.clone(), track.clone());
+        if self.local.encryption_type != EncryptionType::None
+            && publication.encryption_type() != self.local.encryption_type
+        {
+            return Err(RoomError::Internal("LiveKit rejected media encryption".into()));
+        }
         track.update_info(track_info); // Update sid + source
 
         // set track for publication to listen mute/unmute events
         publication.set_track(Some(track.clone().into()));
 
+        // Another simultaneous publication may already be negotiating.
+        if self.local.encryption_type != EncryptionType::None {
+            track.disable();
+        }
         let transceiver =
             self.inner.rtc_engine.create_sender(track.clone(), options.clone(), encodings).await?;
 
         track.set_transceiver(Some(transceiver));
-
-        self.inner.rtc_engine.publisher_negotiation_needed();
 
         publication.update_publish_options(options);
         self.add_publication(TrackPublication::Local(publication.clone()));
@@ -327,6 +334,8 @@ impl LocalParticipant {
         {
             local_track_published(self.clone(), publication.clone());
         }
+        // The publication callback attaches the frame cryptor before negotiation.
+        self.inner.rtc_engine.publisher_negotiation_needed();
         track.enable();
 
         Ok(publication)

@@ -86,7 +86,15 @@ impl KeyProvider {
     }
 
     pub fn set_key(&self, identity: &ParticipantIdentity, key_index: i32, key: Vec<u8>) -> bool {
+        if !self.set_remote_key(identity, key_index, key) {
+            return false;
+        }
         self.latest_key_index.store(key_index, Ordering::Relaxed);
+        true
+    }
+
+    /// Receiving a peer's new key must not select its index for local transmissions.
+    pub fn set_remote_key(&self, identity: &ParticipantIdentity, key_index: i32, key: Vec<u8>) -> bool {
         self.handle.set_key(identity.to_string(), key_index, key)
     }
 

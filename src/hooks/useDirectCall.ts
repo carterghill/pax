@@ -196,12 +196,16 @@ export function useDirectCall(
   const connectMedia = useCallback(async (pending: DirectCall, answeringDevice?: string) => {
     const connecting = { ...pending, phase: "connecting" } as const;
     update(connecting);
-    const joined = await connect(pending.roomId, { replaceOtherSessions: false });
+    let failure = "Could not connect the voice call.";
+    const joined = await connect(pending.roomId, {
+      replaceOtherSessions: false,
+      onError: (message) => { failure = message; },
+    });
     if (current.current !== connecting) return;
 
     if (!joined) {
       void finish(true, { endReason: "failed" });
-      setError("Could not connect the voice call.");
+      setError(failure);
       return;
     }
 
@@ -440,9 +444,9 @@ export function useDirectCall(
   useEffect(() => {
     if (call && !call.transport && voice.endedRoomId === call.roomId) {
       void finish(true);
-      setError("The voice session ended on this device.");
+      setError(voice.error ?? "The voice session ended on this device.");
     }
-  }, [call, finish, voice.endedRoomId]);
+  }, [call, finish, voice.endedRoomId, voice.error]);
 
   const start = useCallback((roomId: string, peerUserId: string, { memberCall = false, video = false } = {}) => {
     dismissQuiet.current();

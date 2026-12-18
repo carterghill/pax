@@ -31,6 +31,7 @@ use tokio::time::{interval_at, Instant as TokioInstant, MissedTickBehavior};
 
 pub(crate) mod camera;
 pub(crate) mod echo;
+pub(crate) mod encryption;
 pub(crate) mod peer;
 mod playback;
 pub(crate) mod recording;
@@ -344,6 +345,7 @@ impl VoiceManager {
         attempt_id: String,
         livekit_url: String,
         jwt: String,
+        security: encryption::CallSecurity,
         local_identity: String,
         app_handle: AppHandle,
         input_device_id: Option<String>,
@@ -389,11 +391,15 @@ impl VoiceManager {
         );
         // 2. Connect to LiveKit room (do this BEFORE creating cpal streams,
         //    because cpal::Stream is !Send and can't exist across await points)
-        let room_options = RoomOptions::default();
+        let room_options = security.options();
         let (room, events) = livekit::Room::connect(&livekit_url, &jwt, room_options)
             .await
             .map_err(|e| format!("LiveKit connection failed: {}", e))?;
         let room = Arc::new(room);
+        if let Err(error) = security.validate(&room) {
+            let _ = room.close().await;
+            return Err(error.into());
+        }
         // 3. Publish mic track
         let mic_track = LocalAudioTrack::create_audio_track(
             "microphone",
@@ -412,6 +418,12 @@ impl VoiceManager {
         {
             let _ = room.close().await;
             return Err(format!("Failed to publish mic track: {error}"));
+        }
+        // Publication awaits the SFU. Matrix may have changed the room policy
+        // in the meantime, before the first microphone sample is captured.
+        if let Err(error) = security.validate(&room) {
+            let _ = room.close().await;
+            return Err(error.into());
         }
         let (input_stream, output_stream, noise_proc) = match start_call_audio(
             &audio_state, audio_source, input_device_id.as_deref(), output_device_id.as_deref(),
@@ -440,6 +452,7 @@ impl VoiceManager {
                 app_handle,
                 shutdown_rx,
                 evt_reconnect,
+                security,
             )
             .await;
         });
@@ -1040,7 +1053,12 @@ async fn run_event_loop(
     app_handle: Arc<AppHandle>,
     mut shutdown_rx: mpsc::Receiver<()>,
     reconnect_notify: Arc<tokio::sync::Notify>,
+    security: encryption::CallSecurity,
 ) {
+    let encrypted = security.member().is_some();
+    let changed = tokio::sync::Notify::new();
+    let monitor = security.monitor(&room, &changed);
+    tokio::pin!(monitor);
     // Emit initial connected state
     emit_state(
         app_handle.as_ref(),
@@ -1060,12 +1078,11 @@ async fn run_event_loop(
         let attempt = audio_state.lock().attempt_id.clone();
         let _ = app_handle.emit("voice-camera-refresh", attempt);
     };
-    loop {
+    let failure = loop {
         tokio::select! {
             biased;
-            _ = shutdown_rx.recv() => {
-                break;
-            }
+            _ = shutdown_rx.recv() => return,
+            error = &mut monitor => break error,
             _ = speaking_tick.tick() => {
                 emit_state(app_handle.as_ref(), &room_id, &local_identity, &audio_state, false, true, None);
             }
@@ -1083,7 +1100,16 @@ async fn run_event_loop(
                             refresh_camera();
                         }
                     }
+                    Some(RoomEvent::E2eeStateChanged { participant: Participant::Local(_), state })
+                        if encrypted && matches!(state, libwebrtc::native::frame_cryptor::EncryptionState::EncryptionFailed
+                            | libwebrtc::native::frame_cryptor::EncryptionState::InternalError
+                            | libwebrtc::native::frame_cryptor::EncryptionState::MissingKey) => {
+                        break "Media encryption failed. Rejoin the call.";
+                    }
                     Some(RoomEvent::TrackSubscribed { track, publication, participant }) => {
+                        if encrypted && publication.encryption_type() != livekit::e2ee::EncryptionType::Gcm {
+                            break "A participant sent unencrypted media. Update Pax on all devices before calling.";
+                        }
                         let identity = participant.identity().to_string();
                         let source = publication.source();
                         if let RemoteTrack::Audio(audio_track) = track {
@@ -1206,6 +1232,7 @@ async fn run_event_loop(
                         }
                     }
                     Some(RoomEvent::ParticipantConnected(participant)) => {
+                        changed.notify_one();
                         refresh_camera();
                         let identity = participant.identity().to_string();
                         log::info!("Participant connected: {}", identity);
@@ -1237,6 +1264,7 @@ async fn run_event_loop(
                         }
                     }
                     Some(RoomEvent::ParticipantDisconnected(participant)) => {
+                        changed.notify_one();
                         let identity = participant.identity().to_string();
                         log::info!("Participant disconnected: {}", identity);
                         {
@@ -1303,7 +1331,7 @@ async fn run_event_loop(
                             message
                         };
                         emit_state(app_handle.as_ref(), &room_id, &local_identity, &audio_state, false, false, Some(message.into()));
-                        break;
+                        return;
                     }
                     Some(RoomEvent::Reconnecting) => {
                         log::warn!("LiveKit connection lost — reconnecting...");
@@ -1315,6 +1343,7 @@ async fn run_event_loop(
                         emit_state(app_handle.as_ref(), &room_id, &local_identity, &audio_state, true, false, None);
                     }
                     Some(RoomEvent::Reconnected) => {
+                        changed.notify_one();
                         log::info!("LiveKit reconnected — signaling immediate call.member refresh");
                         audio_state.lock().transport_reconnecting = false;
                         // Wake up the refresh loop so it re-PUTs call.member immediately
@@ -1324,13 +1353,19 @@ async fn run_event_loop(
                     }
                     None => {
                         log::info!("LiveKit event channel closed");
-                        break;
+                        return;
                     }
                     _ => {}
                 }
             }
         }
-    }
+    };
+    let attempt_id = audio_state.lock().attempt_id.clone();
+    let _ = room.close().await;
+    let _ = app_handle.emit("voice-session-ended", crate::types::VoiceSessionEndedPayload {
+        room_id: room_id.clone(), attempt_id, message: failure.into(),
+    });
+    emit_state(app_handle.as_ref(), &room_id, &local_identity, &audio_state, false, false, Some(failure.into()));
 }
 
 // ─── Adaptive bitrate monitor ───────────────────────────────────────────────

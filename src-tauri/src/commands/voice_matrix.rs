@@ -13,6 +13,7 @@ use crate::voice_presence::{
     self, LivekitVoiceSnapshot, VoiceMembershipSnapshot,
 };
 use crate::{screen, voice, AppState};
+use crate::voice::encryption::{CallSecurity, Member, MEMBER_FIELD};
 
 use super::fmt_error_chain;
 
@@ -518,6 +519,7 @@ async fn matrix_voice_put_call_member(
     room_id: &str,
     livekit_service_url: &str,
     expires_ms: u64,
+    media_member: Option<&Member>,
 ) -> Result<matrix_sdk::ruma::OwnedEventId, String> {
     let room_id_parsed =
         matrix_sdk::ruma::RoomId::parse(room_id).map_err(|e| format!("Invalid room ID: {e}"))?;
@@ -532,7 +534,7 @@ async fn matrix_voice_put_call_member(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let content = serde_json::json!({
+    let mut content = serde_json::json!({
         "application": "m.call",
         "call_id": "",
         "created_ts": now_ms,
@@ -551,6 +553,9 @@ async fn matrix_voice_put_call_member(
         "scope": "m.room"
     });
 
+    if let Some(member) = media_member {
+        content[MEMBER_FIELD] = serde_json::json!(member);
+    }
     let request = send_state_event::v3::Request::new_raw(
         room_id_parsed,
         CALL_MEMBER_EVENT.into(),
@@ -574,6 +579,7 @@ async fn matrix_voice_join(
     http: &reqwest::Client,
     room_id: &str,
     expires_ms: u64,
+    media_member: Option<&Member>,
 ) -> Result<(VoiceJoinResult, String, matrix_sdk::ruma::OwnedEventId), String> {
     let room_id_parsed =
         matrix_sdk::ruma::RoomId::parse(room_id).map_err(|e| format!("Invalid room ID: {e}"))?;
@@ -628,7 +634,7 @@ async fn matrix_voice_join(
 
     let join = join?;
     let service_url = discovered.url;
-    let membership = matrix_voice_put_call_member(client, room_id, &service_url, expires_ms).await?;
+    let membership = matrix_voice_put_call_member(client, room_id, &service_url, expires_ms, media_member).await?;
 
     Ok((join, service_url, membership))
 }
@@ -713,6 +719,7 @@ fn start_heartbeat_loop(
     initial_delay_id: Option<String>,
     room_id: String,
     media: voice::VoiceMembershipHeartbeat,
+    media_member: Option<Member>,
 ) {
     state.stop_heartbeat_loop();
     state.heartbeat_stop.store(false, Ordering::SeqCst);
@@ -792,7 +799,7 @@ fn start_heartbeat_loop(
                         log::warn!(
                             "Delayed leave was fired while we were away — recovering session"
                         );
-                        match recover_session(c, &st.http_client, &room_id, &st).await {
+                        match recover_session(c, &st.http_client, &room_id, &st, media_member.as_ref()).await {
                             Ok(Some(new_delay_id)) => {
                                 log::info!("Session recovered: new delay_id={}", new_delay_id);
                                 current_delay_id = Some(new_delay_id.clone());
@@ -851,6 +858,7 @@ fn start_heartbeat_loop(
                             &room_id,
                             &url,
                             expires_ms,
+                            media_member.as_ref(),
                         )
                         .await
                         {
@@ -884,6 +892,7 @@ async fn recover_session(
     http: &reqwest::Client,
     room_id: &str,
     app: &AppState,
+    media_member: Option<&Member>,
 ) -> Result<Option<String>, String> {
     match send_delayed_leave_event(client, http, room_id).await {
         Ok(new_delay_id) => {
@@ -893,6 +902,7 @@ async fn recover_session(
                 room_id,
                 &jwt_url,
                 VOICE_CALL_MEMBER_EXPIRES_MS,
+                media_member,
             )
             .await?;
             Ok(Some(new_delay_id))
@@ -906,6 +916,7 @@ async fn recover_session(
                 room_id,
                 &jwt_url,
                 FALLBACK_MEMBERSHIP_EXPIRES_MS,
+                media_member,
             )
             .await?;
             Ok(None)
@@ -1043,6 +1054,8 @@ pub async fn voice_connect(
     if !levels.user_can_send_state(room.own_user_id(), super::call_policy::RTC_MEMBER.into()) {
         return Err("Your role cannot join the voice session in this room.".into());
     }
+    let security = CallSecurity::prepare(room).await?;
+    let media_member = security.member().cloned();
     state_arc.stop_heartbeat_loop();
     if let Ok(mut g) = state_arc.voice_livekit_jwt_service_url.lock() {
         *g = None;
@@ -1106,7 +1119,7 @@ pub async fn voice_connect(
         FALLBACK_MEMBERSHIP_EXPIRES_MS
     };
     let (result, jwt_service_url, membership) =
-        match matrix_voice_join(&client, &http_client, &room_id, expires_ms).await {
+        match matrix_voice_join(&client, &http_client, &room_id, expires_ms, media_member.as_ref()).await {
             Ok(result) => result,
             Err(error) => {
                 let _ = send_or_fallback_leave(
@@ -1153,6 +1166,7 @@ pub async fn voice_connect(
             attempt_id,
             result.livekit_url,
             result.jwt,
+            security,
             identity,
             app_handle,
             input_device_id,
@@ -1186,6 +1200,7 @@ pub async fn voice_connect(
         delay_id_opt,
         room_id.clone(),
         membership_heartbeat,
+        media_member,
     );
 
     // The shared store refreshes this room; sync supplies the authoritative
@@ -1426,7 +1441,7 @@ mod voice_membership_cleanup_tests {
             },
         ).await;
         let event = super::matrix_voice_put_call_member(
-            &sdk, room, "https://rtc.example.org", super::FALLBACK_MEMBERSHIP_EXPIRES_MS,
+            &sdk, room, "https://rtc.example.org", super::FALLBACK_MEMBERSHIP_EXPIRES_MS, None,
         ).await.unwrap();
         assert_eq!(event.as_str(), "$membership");
         let mock = server.state.lock().unwrap();
