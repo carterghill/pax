@@ -27,20 +27,19 @@ import {
 } from "../hooks/useNotificationSettings";
 import { useDesktopNotifications } from "../hooks/useDesktopNotifications";
 import { PresenceContext } from "../hooks/PresenceContext";
-import { useState, useRef, useCallback, useMemo, useEffect, startTransition } from "react";
+import { useState, useRef, useCallback, useMemo, useEffect, useLayoutEffect, startTransition } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../theme/ThemeContext";
 import SettingsDialog from "../components/SettingsDialog";
 import {
   VOICE_ROOM_TYPE,
   compareByDisplayThenKey,
-  normalizeUserId,
   pendingDmRoomId,
 } from "../utils/matrix";
 import { compareHomeRoomOrder } from "../utils/homeRoomOrdering";
 import { spaceDescendants } from "../utils/spaceTree";
 import { setAppNotificationCount } from "../utils/appBadge";
-import { clearRoomNotification } from "../features/chat/api";
+import { clearRoomNotification, findDirectMessageRoom } from "../features/chat/api";
 import { listenForAndroidNotificationOpen, type NotificationTarget } from "../utils/androidMessageNotifications";
 import { sortBySpaceChildOrder } from "../utils/spaceChildOrdering";
 import { useLivekitVoiceSnapshots } from "../hooks/useLivekitVoiceSnapshots";
@@ -50,7 +49,7 @@ import { useUserAvatar } from "../hooks/useUserAvatar";
 import { useResizeHandle } from "../hooks/useResizeHandle";
 import { useSpaceOrder, applyStoredSpaceOrder } from "../hooks/useSpaceOrder";
 import { useIsMobile } from "../hooks/useIsMobile";
-import { effectiveDmTitle, isOneToOneChatUi } from "../utils/dmDisplay";
+import { canOpenDirectRoom, effectiveDmTitle, isOneToOneChatUi } from "../utils/dmDisplay";
 import SideDrawer from "../components/SideDrawer";
 import NavBackButton from "../components/NavBackButton";
 
@@ -276,6 +275,8 @@ export default function MainLayout({
   } | null>(null);
   /** DM composer before the Matrix room exists (first send creates the room). */
   const [pendingDm, setPendingDm] = useState<{ peerUserId: string; displayNameHint: string } | null>(null);
+  // Keep the selected recipient even if a sync turns this DM into a group mid-draft.
+  const [directIntent, setDirectIntent] = useState<{ roomId: string; peerUserId: string } | null>(null);
   const [composerFocusRoomId, setComposerFocusRoomId] = useState<string | null>(null);
   const pendingDmPeerProfile = useMatrixUserProfile(pendingDm?.peerUserId ?? null);
   /** Carries DM metadata across the gap between room creation and sync populating isDirect. */
@@ -289,6 +290,19 @@ export default function MainLayout({
   const spaceKey = activeSpaceId ?? "";
   const selectedRoomId = activeRoomBySpace[spaceKey] ?? null;
   const activeRoomId = selectedRoomId ? getRoom(selectedRoomId)?.id ?? selectedRoomId : null;
+
+  const [openingDm, setOpeningDm] = useState<string | null>(null);
+  const dmLookup = useRef(0);
+  const latestGetRoom = useRef(getRoom);
+  useLayoutEffect(() => { latestGetRoom.current = getRoom; }, [getRoom]);
+  useLayoutEffect(() => {
+    setOpeningDm(null);
+    // Discard a pending profile lookup if navigation moved on or the layout closed.
+    return () => { dmLookup.current++; };
+  }, [activeSpaceId, selectedRoomId, discoverOpen, settingsOpen]);
+  useEffect(() => {
+    if (directIntent && directIntent.roomId !== selectedRoomId) setDirectIntent(null);
+  }, [directIntent, selectedRoomId]);
 
   const clearComposerFocusRequest = useCallback(() => setComposerFocusRoomId(null), []);
   const onComposerAutoFocus = composerFocusRoomId !== null && composerFocusRoomId === activeRoomId
@@ -909,6 +923,8 @@ export default function MainLayout({
 
   // A deliberate room selection acknowledges its badge, including a re-selection.
   const handleSelectRoom = useCallback((roomId: string) => {
+    dmLookup.current++;
+    setOpeningDm(null);
     const room = getRoom(roomId);
     if (room) clearSelectedBadge(room);
     setDiscoverOpen(false);
@@ -938,28 +954,16 @@ export default function MainLayout({
   ]);
 
   const handleStartDirectMessage = useCallback(
-    (peerUserId: string, displayNameHint: string) => {
-      const peerNorm = normalizeUserId(peerUserId);
-      const collected: Room[] = [];
-      const seen = new Set<string>();
-      const addRooms = (arr: Room[]) => {
-        for (const r of arr) {
-          if (seen.has(r.id)) continue;
-          seen.add(r.id);
-          collected.push(r);
-        }
-      };
-      addRooms(roomsBySpace(null));
-      for (const s of spaces) {
-        if (s.membership === "joined") addRooms(roomsBySpace(s.id));
-      }
-      const matchingChats = collected.filter((room) => {
-        const target = room.directTargetUserId ?? room.dmPeerUserId;
-        return room.isDirect && room.membership === "joined" && target != null
-          && normalizeUserId(target) === peerNorm;
-      });
-      const existingDm = matchingChats.find(isOneToOneChatUi) ?? matchingChats[0];
-      const room = existingDm ? getRoom(existingDm.id) ?? existingDm : null;
+    async (peerUserId: string, displayNameHint: string) => {
+      const lookup = ++dmLookup.current;
+      setOpeningDm(peerUserId);
+      const id = await findDirectMessageRoom(peerUserId).catch(() => null);
+      if (lookup !== dmLookup.current) return;
+      setOpeningDm(null);
+      // Never follow an upgrade redirect into a room we haven't verified.
+      const candidate = id ? latestGetRoom.current(id, true) : null;
+      const room = canOpenDirectRoom(candidate, peerUserId) ? candidate : null;
+      setDirectIntent(room ? { roomId: room.id, peerUserId } : null);
       const targetId = room?.id ?? pendingDmRoomId(peerUserId);
       const parentSpaceId = room?.parentSpaceIds.find((pid) => joinedSpaceIdSet.has(pid)) ?? null;
       setPendingDm(room ? null : { peerUserId, displayNameHint });
@@ -968,7 +972,7 @@ export default function MainLayout({
       setComposerFocusRoomId(targetId);
       if (isMobile) setMobileNavDrawerOpen(false);
     },
-    [spaces, roomsBySpace, getRoom, joinedSpaceIdSet, isMobile, setMobileNavDrawerOpen],
+    [joinedSpaceIdSet, isMobile, setMobileNavDrawerOpen],
   );
 
   const handleDraftDmResolved = useCallback(
@@ -989,6 +993,7 @@ export default function MainLayout({
       await fetchRooms();
       startTransition(() => {
         setPendingDm(null);
+        setDirectIntent(hint);
         setActiveRoomId(dmRoomId);
       });
       if (isMobile) setMobileNavDrawerOpen(false);
@@ -1591,7 +1596,12 @@ export default function MainLayout({
               <button type="button" onClick={() => clearSelectedBadge(activeRoom)}>Retry clearing badge</button>
             </div>
           )}
-          <div style={{
+          {openingDm && (
+            <div role="status" style={{ padding: spacing.unit * 2, overflowWrap: "anywhere" }}>
+              Checking conversation with {openingDm}…
+            </div>
+          )}
+          <div inert={openingDm !== null} style={{
             flex: 1,
             minHeight: 0,
             minWidth: 0,
@@ -1641,6 +1651,7 @@ export default function MainLayout({
             ) : activeRoom ? (
               <ChatView
                 room={activeRoom}
+                expectedDmPeerUserId={directIntent?.roomId === selectedRoomId ? directIntent.peerUserId : undefined}
                 onComposerAutoFocus={onComposerAutoFocus}
                 userId={userId}
                 userMenuWidth={userMenuWidth}

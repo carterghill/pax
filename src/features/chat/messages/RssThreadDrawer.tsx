@@ -24,6 +24,7 @@ interface RssThreadDrawerProps {
   thread: RssThread;
   roomId: string;
   roomName: string;
+  expectedDmPeerUserId?: string;
   userId: string;
   userName: string | null;
   userAvatar: string | null;
@@ -47,6 +48,7 @@ export default function RssThreadDrawer({
   thread,
   roomId,
   roomName,
+  expectedDmPeerUserId,
   userId,
   userName,
   userAvatar,
@@ -322,6 +324,7 @@ export default function RssThreadDrawer({
           <MessageInput
             roomId={roomId}
             roomName={roomName}
+            expectedDmPeerUserId={expectedDmPeerUserId}
             thread={threadTarget}
             allowWindowFileDrop
             onMessageSent={handleMessageSent}

@@ -631,6 +631,7 @@ pub fn run() {
             commands::voice_matrix::voice_set_participant_volume,
             commands::voice_matrix::voice_list_audio_devices,
             commands::messages::send_message,
+            commands::direct_messages::find_direct_message_room,
             commands::messages::send_first_direct_message,
             commands::messages::edit_message,
             commands::messages::redact_message,

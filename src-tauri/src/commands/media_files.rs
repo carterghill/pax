@@ -13,7 +13,7 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, RoomMessageEventContent};
 use matrix_sdk::ruma::events::room::{EncryptedFile, EncryptedFileInit, MediaSource};
-use matrix_sdk::ruma::UInt;
+use matrix_sdk::ruma::{OwnedUserId, UInt, UserId};
 use matrix_sdk::{Client, EncryptionState, Room};
 use matrix_sdk_crypto::AttachmentEncryptor;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -689,6 +689,7 @@ async fn upload_room_file_staged_impl(
 async fn send_file_message_impl(
     state: &Arc<AppState>,
     room_id: &str,
+    expected_dm_peer_user_id: Option<&UserId>,
     content_uri: &str,
     encrypted_file: Option<EncryptedFile>,
     file_name: &str,
@@ -730,6 +731,7 @@ async fn send_file_message_impl(
     )
     .add_mentions(mentions);
 
+    super::direct_messages::ensure_recipient(&room, expected_dm_peer_user_id).await?;
     let response = room
         .send(content)
         .await
@@ -757,6 +759,7 @@ pub async fn upload_room_file(
 pub async fn send_file_message(
     state: State<'_, Arc<AppState>>,
     room_id: String,
+    expected_dm_peer_user_id: Option<OwnedUserId>,
     content_uri: String,
     encrypted_file: Option<EncryptedFile>,
     file_name: String,
@@ -774,6 +777,7 @@ pub async fn send_file_message(
     send_file_message_impl(
         &state,
         &room_id,
+        expected_dm_peer_user_id.as_deref(),
         &content_uri,
         encrypted_file,
         &file_name,
@@ -829,6 +833,7 @@ pub async fn upload_and_send_file(
     let _ = send_file_message_impl(
         &state,
         &room_id,
+        None,
         &content_uri,
         encrypted_file,
         &file_name,

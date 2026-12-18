@@ -64,6 +64,7 @@ interface MessageInputProps {
   onLocalTypingActive?: (active: boolean) => void;
   /** When set, first text send creates the DM room then delivers the message (no room until send). */
   draftDmPeerUserId?: string | null;
+  expectedDmPeerUserId?: string;
   onDraftDmFirstMessage?: (roomId: string) => void | Promise<void>;
   /** Read-only channel / power levels: disables the composer until allowed. */
   composerPermission?: ComposerPermission;
@@ -96,6 +97,7 @@ export default function MessageInput({
   onCancelEdit,
   onLocalTypingActive,
   draftDmPeerUserId = null,
+  expectedDmPeerUserId,
   onDraftDmFirstMessage,
   composerPermission = "allowed",
   selfUserId = "",
@@ -121,6 +123,7 @@ export default function MessageInput({
   const [plainText, setPlainText] = useState("");
   /** True when the editor contains an embedded image (GIF, pasted image). Plain text alone is tracked in `plainText`. */
   const [hasComposerMedia, setHasComposerMedia] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const editorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -366,6 +369,7 @@ export default function MessageInput({
     selfDisplayName,
     selfAvatarUrl,
     draftDmPeerUserId,
+    expectedDmPeerUserId,
     onDraftDmFirstMessage,
     replyDraft,
     onCancelReply,
@@ -373,7 +377,7 @@ export default function MessageInput({
     onCancelEdit,
     thread,
     onMessageSent,
-    onSendError,
+    onSendError: onSendError ?? setSendError,
     setPlainText,
     setHasComposerMedia,
     setPickerOpen,
@@ -483,6 +487,16 @@ export default function MessageInput({
 
   return (
     <>
+      {sendError && (
+        <div role="alert" style={{
+          padding: `0 ${spacing.unit * 3}px ${spacing.unit * 2}px`,
+          color: palette.textPrimary,
+          fontSize: typography.fontSizeSmall,
+          overflowWrap: "anywhere",
+        }}>
+          {sendError}
+        </div>
+      )}
       {allowWindowFileDrop && roomId && (
         <ComposerFileDrop onFile={uploadDisabled || cameraActive ? undefined : attachFile} />
       )}

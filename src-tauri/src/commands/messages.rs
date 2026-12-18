@@ -41,6 +41,7 @@ use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::EventId;
 use matrix_sdk::ruma::OwnedEventId;
+use matrix_sdk::ruma::OwnedUserId;
 use matrix_sdk::ruma::UInt;
 use matrix_sdk::ruma::UserId;
 use matrix_sdk::Room;
@@ -889,6 +890,7 @@ fn edit_uses_effective_mentions_for_display_and_added_mentions_for_push() {
 pub async fn send_message(
     state: State<'_, Arc<AppState>>,
     room_id: String,
+    expected_dm_peer_user_id: Option<OwnedUserId>,
     body: String,
     formatted_body: Option<String>,
     mentions: Option<ComposerMentions>,
@@ -921,6 +923,7 @@ pub async fn send_message(
         RoomMessageEventContent::from(without)
     };
 
+    super::direct_messages::ensure_recipient(&room, expected_dm_peer_user_id.as_deref()).await?;
     room.send(content)
         .await
         .map_err(|e| format!("Failed to send message: {}", fmt_error_chain(&e)))?;
@@ -939,20 +942,9 @@ pub async fn send_first_direct_message(
     mentions: Option<ComposerMentions>,
 ) -> Result<String, String> {
     let client = get_client(&state).await?;
-    let me = client.user_id().ok_or("Not logged in")?;
-    let peer = matrix_sdk::ruma::UserId::parse(peer_user_id.trim())
+    let peer = UserId::parse(peer_user_id.as_str())
         .map_err(|e| format!("Invalid user ID: {e}"))?;
-    if peer == me {
-        return Err("You cannot message yourself.".to_string());
-    }
-    let room = if let Some(r) = client.get_dm_room(&peer) {
-        r
-    } else {
-        client
-            .create_dm(&peer)
-            .await
-            .map_err(|e| format!("Failed to create direct message: {}", fmt_error_chain(&e)))?
-    };
+    let room = super::direct_messages::first_message_room(&client, &peer).await?;
     let room_id = room.room_id().to_string();
     let mentions = mentions.unwrap_or_default().into_matrix(&room).await;
     let content = RoomMessageEventContent::from(composer_text(body, formatted_body, mentions));
@@ -1508,6 +1500,7 @@ pub async fn get_rss_thread_replies(
 pub async fn send_rss_thread_reply(
     state: State<'_, Arc<AppState>>,
     room_id: String,
+    expected_dm_peer_user_id: Option<OwnedUserId>,
     thread: MessageThreadTarget,
     body: String,
     formatted_body: Option<String>,
@@ -1521,6 +1514,7 @@ pub async fn send_rss_thread_reply(
     let room = resolve_room(&client, &room_id)?;
     let mentions = mentions.unwrap_or_default().into_matrix(&room).await;
     let content = thread.apply(composer_text(body.to_owned(), formatted_body, mentions).into());
+    super::direct_messages::ensure_recipient(&room, expected_dm_peer_user_id.as_deref()).await?;
     let response = room
         .send(content)
         .await
@@ -1555,6 +1549,7 @@ fn rss_thread_reply_keeps_the_root_separate_from_the_fallback_reply() {
 pub async fn edit_message(
     state: State<'_, Arc<AppState>>,
     room_id: String,
+    expected_dm_peer_user_id: Option<OwnedUserId>,
     event_id: String,
     body: String,
     formatted_body: Option<String>,
@@ -1587,6 +1582,8 @@ pub async fn edit_message(
                 added.room &= !previous.room;
                 content.mentions = Some(added);
             }
+            super::direct_messages::ensure_recipient(&room, expected_dm_peer_user_id.as_deref())
+                .await?;
             room.send(content)
                 .await
                 .map_err(|e| format!("Failed to send edit: {}", fmt_error_chain(&e)))?;

@@ -36,6 +36,7 @@ export interface GetMessagesRequest {
 }
 
 export interface SendMessageRequest extends MessageFormatting {
+  expectedDmPeerUserId?: string;
   roomId: string;
   body: string;
   replyToEventId?: string | null;
@@ -57,6 +58,7 @@ export interface MessageEventRequest {
 }
 
 export interface EditMessageRequest extends MessageEventRequest, MessageFormatting {
+  expectedDmPeerUserId?: string;
   body: string;
   previousMentions?: ComposerMessageContent["mentions"];
 }
@@ -86,6 +88,7 @@ export interface UploadRoomFileRequest {
 }
 
 export interface SendFileMessageRequest extends MessageFormatting {
+  expectedDmPeerUserId?: string;
   roomId: string;
   contentUri: string;
   encryptedFile?: MatrixEncryptedFile | null;
@@ -137,6 +140,7 @@ export function getRssThreadReplies(request: MessageEventRequest & { from?: stri
 }
 
 export function sendRssThreadReply(request: {
+  expectedDmPeerUserId?: string;
   roomId: string;
   thread: MessageThreadTarget;
   body: string;
@@ -149,6 +153,10 @@ export function sendMessage(request: SendMessageRequest): Promise<void> {
     ...request,
     replyToEventId: request.replyToEventId ?? null,
   });
+}
+
+export function findDirectMessageRoom(peerUserId: string): Promise<string | null> {
+  return invoke("find_direct_message_room", { peerUserId });
 }
 
 export function sendFirstDirectMessage(
@@ -251,6 +259,7 @@ export function uploadRoomFile(
 export function sendFileMessage(request: SendFileMessageRequest): Promise<string> {
   return invoke<string>("send_file_message", {
     roomId: request.roomId,
+    expectedDmPeerUserId: request.expectedDmPeerUserId,
     contentUri: request.contentUri,
     encryptedFile: request.encryptedFile ?? null,
     fileName: request.fileName,
@@ -281,6 +290,7 @@ export const chatApi = {
   getMessages,
   getMessagesAroundEvent,
   sendMessage,
+  findDirectMessageRoom,
   sendFirstDirectMessage,
   editMessage,
   redactMessage,

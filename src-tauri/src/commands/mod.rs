@@ -4,6 +4,7 @@ pub mod call_policy;
 pub mod codec;
 pub mod config;
 pub mod direct_calls;
+pub mod direct_messages;
 pub mod group_calls;
 pub mod downloads;
 pub mod embed;

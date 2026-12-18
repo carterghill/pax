@@ -73,6 +73,7 @@ interface ChatViewProps {
   moderationSpaceRootId?: string | null;
   moderationSpaceName?: string | null;
   room?: Room;
+  expectedDmPeerUserId?: string;
   draftDm?: { peerUserId: string; displayNameHint: string } | null;
   onDraftDmResolved?: (roomId: string) => void | Promise<void>;
   onCancelDraftDm?: () => void;
@@ -175,6 +176,7 @@ function TypingIndicator({
 export default function ChatView({
   room,
   draftDm,
+  expectedDmPeerUserId,
   userId,
   userMenuWidth,
   onUserMenuWidthChange,
@@ -642,7 +644,7 @@ export default function ChatView({
             padding: spacing.unit * 4,
             textAlign: "center",
           }}>
-            No messages yet. Your first message will create this conversation.
+            Your first message will start a conversation with {draftDm.peerUserId}.
           </div>
 
           <div style={{ position: "relative", flexShrink: 0, zIndex: 1 }}>
@@ -904,6 +906,7 @@ export default function ChatView({
               onAutoFocus={onComposerAutoFocus}
               roomId={activeRoom.id}
               roomName={activeRoom.name}
+              expectedDmPeerUserId={expectedDmPeerUserId}
               allowWindowFileDrop={!activeThread}
               composerPermission={
                 activeRoom.upgradePending
@@ -932,6 +935,7 @@ export default function ChatView({
               thread={activeThread}
               roomId={activeRoom.id}
               roomName={activeRoom.name}
+              expectedDmPeerUserId={expectedDmPeerUserId}
               userId={userId}
               userName={selfProfile.displayName}
               userAvatar={selfProfile.avatarUrl}

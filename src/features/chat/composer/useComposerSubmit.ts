@@ -54,6 +54,7 @@ type UseComposerSubmitArgs = {
   selfDisplayName: string | null;
   selfAvatarUrl: string | null;
   draftDmPeerUserId: string | null;
+  expectedDmPeerUserId?: string;
   onDraftDmFirstMessage?: (roomId: string) => void | Promise<void>;
   replyDraft?: Message | null;
   onCancelReply?: () => void;
@@ -131,6 +132,7 @@ export function useComposerSubmit({
   selfDisplayName,
   selfAvatarUrl,
   draftDmPeerUserId,
+  expectedDmPeerUserId,
   onDraftDmFirstMessage,
   replyDraft,
   onCancelReply,
@@ -195,6 +197,7 @@ export function useComposerSubmit({
 
         const serverEventId = await sendFileMessage({
           roomId,
+          expectedDmPeerUserId,
           contentUri,
           encryptedFile,
           fileName: snapshot.name,
@@ -223,7 +226,7 @@ export function useComposerSubmit({
         });
       }
     },
-    [roomId, thread],
+    [roomId, thread, expectedDmPeerUserId],
   );
 
   const handleSend = useCallback(async () => {
@@ -320,6 +323,7 @@ export function useComposerSubmit({
         if (editingMessage) {
           await editMessage({
             roomId,
+            expectedDmPeerUserId,
             eventId: editingMessage.eventId,
             ...content,
             previousMentions: editingMessage.edited ? {
@@ -329,7 +333,7 @@ export function useComposerSubmit({
           });
           onCancelEdit?.();
         } else if (thread) {
-          const eventId = await sendRssThreadReply({ roomId, thread, ...content });
+          const eventId = await sendRssThreadReply({ roomId, expectedDmPeerUserId, thread, ...content });
           sentReply = {
             eventId,
             body: content.body,
@@ -339,6 +343,7 @@ export function useComposerSubmit({
         } else {
           await sendMessage({
             roomId,
+            expectedDmPeerUserId,
             ...content,
             replyToEventId: replyDraft?.eventId ?? null,
           });
@@ -357,6 +362,7 @@ export function useComposerSubmit({
   }, [
     clearTypingTimeout,
     draftDmPeerUserId,
+    expectedDmPeerUserId,
     editingMessage,
     editorRef,
     fileSendBridge,
