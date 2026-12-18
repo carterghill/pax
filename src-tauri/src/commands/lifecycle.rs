@@ -108,6 +108,10 @@ pub(crate) async fn close_voice_before_exit(app: &AppHandle) {
         state.group_calls.lock().await.clear();
         state.matrix_voip.reset().await;
         voice.close_media_for_exit().await;
+        let rtc = state.rtc_session.lock().unwrap().take();
+        if let Some(session) = rtc {
+            let _ = session.leave().await;
+        }
     })
     .await;
     if result.is_err() {

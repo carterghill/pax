@@ -60,7 +60,8 @@ pub(crate) struct Permissions {
 fn permissions(levels: &RoomPowerLevels, user: &UserId, encrypted: bool) -> Permissions {
     let send = |ty: &str| levels.user_can_send_message(user, ty.into());
     let can_send = !encrypted || send("m.room.encrypted");
-    let join = levels.user_can_send_state(user, RTC_MEMBER.into());
+    let join = levels.user_can_send_state(user, RTC_MEMBER.into())
+        || (can_send && send(crate::matrix_rtc::MEMBER));
     let stable_ring = "m.rtc.notification";
     let group =
         send(RING) && (!levels.events.contains_key(&stable_ring.into()) || send(stable_ring));
@@ -96,9 +97,9 @@ impl CallKind {
     pub(super) fn can_answer(self, levels: &RoomPowerLevels, room: &Room, user: &UserId) -> bool {
         (match self {
             Self::Member => levels.user_can_send_message(user, "m.call.answer".into()),
-            Self::Group => levels.user_can_send_state(user, RTC_MEMBER.into()),
+            Self::Group => permissions(levels, user, room.encryption_state().is_encrypted()).join,
             Self::LiveKit => {
-                levels.user_can_send_state(user, RTC_MEMBER.into())
+                permissions(levels, user, room.encryption_state().is_encrypted()).join
                     && levels.user_can_send_message(user, super::direct_calls::CALL_EVENT.into())
             }
         }) && (!room.encryption_state().is_encrypted()
@@ -145,6 +146,11 @@ pub(crate) async fn get_room_call_permissions(
         room.own_user_id(),
         room.encryption_state().is_encrypted(),
     );
+    if allowed.join && !levels.user_can_send_state(room.own_user_id(), RTC_MEMBER.into())
+        && !crate::matrix_rtc::available(&room).await {
+        allowed.join = false;
+        allowed.group = false;
+    }
     if let Some(peer) = peer_user_id {
         allowed.member = allowed.member
             && super::matrix_voip::joined_peer(&room, &peer).await

@@ -99,6 +99,7 @@ async fn recover_unlinks(client: &Client) -> matrix_sdk::Result<StateChanges> {
 
 #[derive(Default)]
 pub(crate) struct SpaceChildSync {
+    pub rtc: crate::matrix_rtc::Updates,
     checkpoint: Option<String>,
     retry_after: Option<Instant>,
 }
@@ -130,7 +131,11 @@ impl SpaceChildSync {
             Ok(false)
         };
         let previous_token = self.checkpoint.take();
-        let response = client.sync_once(settings).await?;
+        let (response, sticky) = v3::with_sticky(client.sync_once(settings)).await;
+        let response = response?;
+        self.rtc
+            .apply(client, &response, sticky, crate::voice_presence::now_ms())
+            .await;
         let mut changes = StateChanges::default();
         for (space, update) in &response.rooms.joined {
             if !client.get_room(space).is_some_and(|room| room.is_space()) {

@@ -143,3 +143,5 @@ jni = "0.21"
 livekit = { path = "livekit-local" }
 libwebrtc = { path = "libwebrtc-local" }
 webrtc-sys = { path = "webrtc-sys-local" }
+# Preserve v1.20 sticky fields without replacing the SDK's Megolm or sync pipeline.
+ruma = { path = "ruma-local" }

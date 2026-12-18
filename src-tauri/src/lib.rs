@@ -18,6 +18,7 @@ mod types;
 pub mod video_recv;
 mod voice;
 mod voice_presence;
+mod matrix_rtc;
 mod voice_service;
 
 use std::collections::HashMap;
@@ -77,6 +78,7 @@ pub struct AppState {
     pub sync_join: Mutex<Option<JoinHandle<()>>>,
     pub room_upgrade_operation: Mutex<()>,
     pub voice_room: Mutex<Option<String>>,
+    pub(crate) rtc_session: StdMutex<Option<matrix_rtc::Session>>,
     pub display_server: DisplayServer,
     pub giphy_api_key: Option<String>,
     pub auth_config: AuthConfig,
@@ -356,6 +358,7 @@ pub fn run() {
         sync_join: Mutex::new(None),
         room_upgrade_operation: Mutex::new(()),
         voice_room: Mutex::new(None),
+        rtc_session: StdMutex::new(None),
         display_server,
         giphy_api_key,
         auth_config,

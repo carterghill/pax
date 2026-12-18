@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -38,6 +38,7 @@ use crate::{
 const KEEP_SIGNALS_MS: u64 = 150_000;
 const MAX_SIGNALS: usize = 256;
 const LIVEKIT_SUPPORT: &str = "com.carter.pax.direct_call";
+const RTC_SUPPORT: &str = "com.carter.pax.matrix_rtc";
 const DECLINED_CALL: &str = "com.carter.pax.declined";
 const CALL_DURATION: &str = "com.carter.pax.duration_ms";
 const VOIP_EVENTS: &[&str] = &[
@@ -56,7 +57,7 @@ pub(crate) struct MatrixVoip {
     media: Mutex<Option<PeerMedia>>,
     inbox: Mutex<VecDeque<Signal>>,
     participants: Mutex<VecDeque<(String, OwnedUserId)>>,
-    livekit_peers: Mutex<HashSet<(String, String)>>,
+    livekit_peers: Mutex<HashMap<(String, String), bool>>,
 }
 
 impl MatrixVoip {
@@ -85,11 +86,11 @@ impl MatrixVoip {
         calls.push_back((id.to_owned(), peer.to_owned()));
     }
 
-    pub async fn remember_livekit_peer(&self, room_id: &RoomId, peer: &UserId) {
+    pub async fn remember_livekit_peer(&self, room_id: &RoomId, peer: &UserId, modern: bool) {
         self.livekit_peers
             .lock()
             .await
-            .insert((room_id.to_string(), peer.to_string()));
+            .insert((room_id.to_string(), peer.to_string()), modern);
     }
 }
 
@@ -559,7 +560,7 @@ pub(super) async fn receive_signals(
             if signal.from_peer && signal.content[LIVEKIT_SUPPORT].as_bool() == Some(true) {
                 state
                     .matrix_voip
-                    .remember_livekit_peer(room_id, &peer)
+                    .remember_livekit_peer(room_id, &peer, signal.content[RTC_SUPPORT] == true)
                     .await;
             }
             let handled_here = signal.handled_here();
@@ -687,15 +688,16 @@ pub(crate) async fn prefer_livekit_call(
     room_id: String,
     peer_user_id: String,
 ) -> Result<bool, String> {
-    if !state
+    let Some(modern) = state
         .matrix_voip
         .livekit_peers
         .lock()
         .await
-        .contains(&(room_id.clone(), peer_user_id.clone()))
-    {
+        .get(&(room_id.clone(), peer_user_id.clone()))
+        .copied()
+    else {
         return Ok(false);
-    }
+    };
     let client = super::get_client(&state).await?;
     let room = super::resolve_room(&client, &room_id)?;
     if super::direct_calls::direct_call_peer(&room)
@@ -710,13 +712,14 @@ pub(crate) async fn prefer_livekit_call(
     let peer = UserId::parse(&peer_user_id).map_err(|e| e.to_string())?;
     if [room.own_user_id(), &peer].into_iter().any(|id| {
         !levels.user_can_send_message(id, LIVEKIT_SUPPORT.into())
-            || !levels.user_can_send_state(id, call_policy::RTC_MEMBER.into())
+            || (!levels.user_can_send_state(id, call_policy::RTC_MEMBER.into())
+                && !(modern && levels.user_can_send_message(id, crate::matrix_rtc::MEMBER.into())))
     }) {
         return Ok(false);
     }
     Ok(tokio::time::timeout(
         Duration::from_secs(4),
-        super::voice_matrix::probe_livekit_call(&room, &state.http_client),
+        super::voice_matrix::probe_livekit_call(&room, &state.http_client, modern),
     )
     .await
     .unwrap_or(false))
@@ -758,6 +761,7 @@ pub(crate) async fn send_matrix_voip_signal(
     }
     if matches!(kind.as_str(), "m.call.invite" | "m.call.answer") {
         data.insert(LIVEKIT_SUPPORT.into(), json!(true));
+        data.insert(RTC_SUPPORT.into(), json!(true));
     }
     if version > 0
         && !data.contains_key("sdp_stream_metadata")

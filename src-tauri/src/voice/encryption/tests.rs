@@ -346,3 +346,38 @@ async fn enabling_encryption_invalidates_a_plain_call_and_blocks_unsigned_device
     let result = CallSecurity::prepare(sdk.get_room(room_id).unwrap()).await;
     assert!(matches!(result, Err(message) if message.contains("Verify this device")));
 }
+
+#[test]
+fn standard_olm_keys_use_the_authenticated_sender_and_support_wraparound() {
+    let mut content = json!({"room_id":ROOM, "member_id":SENDER_ID,
+        "media_key":{"index":255, "key":STANDARD_NO_PAD.encode([42; 32])}});
+    let raw = message(&content);
+    assert!(incoming_for(&raw, None, ROOM, None).is_none());
+    assert!(incoming_for(&raw, Some(info()), ROOM, Some("legacy")).is_none());
+    let first = incoming_for(&raw, Some(info()), ROOM, None).unwrap();
+    assert_eq!(
+        first.identity.as_str(),
+        matrix_rtc::identity(USER, SENDER_ID)
+    );
+    let mut peer = Peer::new(first.member);
+    peer.ring = 256;
+    let provider = KeyProvider::new(KeyProviderOptions {
+        hkdf: true,
+        ratchet_window_size: 0,
+        ..Default::default()
+    });
+    peer.install(&provider, &first.identity, first.media.unwrap())
+        .unwrap();
+    content["media_key"]["index"] = json!(256);
+    assert!(incoming_for(&message(&content), Some(info()), ROOM, None).is_none());
+    content["media_key"]["index"] = json!(0);
+    let next = incoming_for(&message(&content), Some(info()), ROOM, None).unwrap();
+    peer.install(&provider, &first.identity, next.media.unwrap())
+        .unwrap();
+    assert_eq!(peer.received, Some(256));
+    let replay = incoming_for(&raw, Some(info()), ROOM, None).unwrap();
+    peer.install(&provider, &first.identity, replay.media.unwrap())
+        .unwrap();
+    assert_eq!(peer.received, Some(256));
+    peer.retire(&provider, &first.identity, true).unwrap();
+}

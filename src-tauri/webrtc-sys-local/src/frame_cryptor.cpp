@@ -16,6 +16,8 @@
 
 #include "livekit/frame_cryptor.h"
 
+#include <array>
+#include <map>
 #include <memory>
 
 #include "absl/types/optional.h"
@@ -40,6 +42,66 @@ webrtc::FrameCryptorTransformer::Algorithm AlgorithmToFrameCryptorAlgorithm(
   }
 }
 
+// WebRTC's default password handler derives keys with PBKDF2 and clamps
+// the ring to 255 entries. MatrixRTC supplies prederived AES-128 keys and
+// requires every unsigned byte (including 255) to be a valid key index.
+class FrameKeys : public webrtc::ParticipantKeyHandler {
+ public:
+  explicit FrameKeys(webrtc::KeyProvider* provider)
+      : ParticipantKeyHandler(provider) {}
+
+  void SetKey(std::vector<uint8_t> key, int index) override {
+    {
+      webrtc::MutexLock lock(&mutex_);
+      if (index < 0 || index >= 256 || key.size() != 16) return;
+      ring_[index] = webrtc::make_ref_counted<KeySet>(std::vector<uint8_t>{}, key);
+      current_ = index;
+    }
+    SetHasValidKey();
+  }
+
+  webrtc::scoped_refptr<KeySet> GetKeySet(int index) override {
+    webrtc::MutexLock lock(&mutex_);
+    if (index == -1) index = current_;
+    if (index < 0 || index >= 256) return nullptr;
+    return ring_[index];
+  }
+
+  std::vector<uint8_t> RatchetKey(int) override { return {}; }
+
+ private:
+  webrtc::Mutex mutex_;
+  int current_ = 0;
+  std::array<webrtc::scoped_refptr<KeySet>, 256> ring_;
+};
+
+class PerMemberProvider : public webrtc::DefaultKeyProviderImpl {
+ public:
+  explicit PerMemberProvider(webrtc::KeyProviderOptions options)
+      : DefaultKeyProviderImpl(options) {}
+
+  bool SetKey(const std::string id, int index, std::vector<uint8_t> key) override {
+    if (key.size() != 16 || index < 0 || index >= 256) return false;
+    webrtc::MutexLock lock(&mutex_);
+    auto& handler = handlers_[id];
+    if (!handler) handler = webrtc::make_ref_counted<FrameKeys>(this);
+    handler->SetKey(std::move(key), index);
+    return true;
+  }
+
+  const webrtc::scoped_refptr<webrtc::ParticipantKeyHandler> GetKey(
+      const std::string id) const override {
+    webrtc::MutexLock lock(&mutex_);
+    auto it = handlers_.find(id);
+    if (it == handlers_.end()) return nullptr;
+    return it->second;
+  }
+
+ private:
+  mutable webrtc::Mutex mutex_;
+  std::map<std::string, webrtc::scoped_refptr<webrtc::ParticipantKeyHandler>> handlers_;
+};
+
 KeyProvider::KeyProvider(KeyProviderOptions options) {
   webrtc::KeyProviderOptions rtc_options;
   rtc_options.shared_key = options.shared_key;
@@ -52,8 +114,13 @@ KeyProvider::KeyProvider(KeyProviderOptions options) {
   rtc_options.ratchet_window_size = options.ratchet_window_size;
   rtc_options.failure_tolerance = options.failure_tolerance;
 
-  impl_ =
-      new rtc::RefCountedObject<webrtc::DefaultKeyProviderImpl>(rtc_options);
+  if (options.prederived) {
+    rtc_options.ratchet_window_size = 0;
+    impl_ = new rtc::RefCountedObject<PerMemberProvider>(rtc_options);
+    impl_->options().key_ring_size = 256;
+  } else {
+    impl_ = new rtc::RefCountedObject<webrtc::DefaultKeyProviderImpl>(rtc_options);
+  }
   // The bundled WebRTC copy constructor omits this flag. Set it on the
   // final provider so missing keys never enable plaintext passthrough.
   impl_->options().discard_frame_when_cryptor_not_ready = true;

@@ -128,13 +128,21 @@ While Pax is running, incoming messages that earn a notification or highlight ba
 
 ## Call media and encryption
 
-Pax prefers LiveKit for direct calls when the peer has advertised support and the room's LiveKit service can issue a token. For other direct calls, Pax uses the Matrix two-party VoIP protocol with native WebRTC audio, optional camera video, and the homeserver's TURN service when available. The member menu places a two-party Matrix call in the current room and addresses the invitation to the selected member. The phone button in a group chat joins its MatrixRTC voice session and sends an `org.matrix.msc4075.rtc.notification` to the other joined members. Group chats use the same LiveKit service as voice channels.
+Pax uses LiveKit for voice channels and group calls. For direct calls, the peer must first advertise LiveKit support. Two-party Matrix VoIP remains available with native WebRTC audio, optional camera video and the homeserver's TURN service. The member menu uses two-party Matrix VoIP to call a specific member.
 
-In encrypted Matrix rooms, Pax requires end-to-end encryption for LiveKit audio, camera video and screen sharing. Each participant needs a compatible Pax version and a cross-signed device. The LiveKit service must use `<Matrix user ID>:<device ID>` identities. Pax ends the local call if it detects unencrypted media or cannot establish keys within 30 seconds.
+### MatrixRTC on Android and desktop
 
-In unencrypted rooms, Pax leaves end-to-end media encryption off in line with the [MatrixRTC specification](https://spec.matrix.org/latest/client-server-api/#real-time-communication-matrixrtc). The LiveKit service can access the media in those rooms.
+For new calls Pax checks the homeserver's Matrix version and authenticated `GET /_matrix/client/v1/rtc/transports` response. The [Matrix v1.20 framework](https://spec.matrix.org/v1.20/client-server-api/#real-time-communication-matrixrtc) defines slots, sticky memberships and encryption. Pax uses the room-wide `m.call#room` application and the [MSC4195 LiveKit transport](https://github.com/matrix-org/matrix-spec-proposals/pull/4195). This transport requires an `m.livekit` entry with a secure WebSocket URL and support for `POST /_matrix/client/v1/rtc/livekit/get_token`. Pax connects to one SFU per call.
 
-Each device generates its own random sender key. Pax uses Olm to confirm the participating devices and deliver keys directly to them. Keys rotate every ten minutes and when participation changes. The existing MSC3401 membership records remain visible to the homeserver. This exchange uses Pax-specific confirmation and membership fields, so clients that only support MatrixRTC v1.20 slots and sticky memberships cannot join an encrypted Pax call.
+A client with permission can open a missing `m.rtc.slot`. Other members can then join by sending sticky `m.rtc.member` messages. Each join gets a fresh member ID. Pax renews the five-minute membership and schedules a delayed leave when the homeserver advertises sufficient capacity. Closing the slot ends the call. A group caller sends one notification referencing the membership event.
+
+Pax follows an active session's protocol and keeps it during reconnection. Existing MSC3401 sessions, older direct-call peers and deployments without the new transport can still use the older state memberships, MSC4143 focus discovery, `/sfu/get` and MSC4140 delayed leave. The legacy voice service uses `<Matrix user ID>:<device ID>` identities for its snapshots and confirmed cross-device handoffs. MatrixRTC uses pseudonymous participant IDs and does not offer that handoff API.
+
+### Encryption
+
+In encrypted rooms Pax requires end-to-end encryption for LiveKit audio, camera video and screen sharing. Participating devices must be cross-signed. In MatrixRTC, the slot requires `m.per_member` and Megolm protects the membership. Pax sends each media key over Olm to the device that encrypted the corresponding membership. Legacy calls use Pax's membership confirmation exchange. Both paths rotate sender keys when participants change and every ten minutes. Pax ends the local call if it detects unencrypted media or cannot establish keys within 30 seconds.
+
+In unencrypted rooms the LiveKit service can access the media. Enabling encryption invalidates a clear call slot. It must be reopened with encryption before members rejoin.
 
 ## Incoming call notifications
 

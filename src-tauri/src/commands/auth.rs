@@ -160,6 +160,20 @@ pub async fn logout(
     let store_dir = state.session_store_dir.lock().await.clone();
     let mut remotely_signed_out = true;
     if let Some(client) = &client {
+        // Publish the leave while the access token is still valid. A failed
+        // request is covered by the session's delayed leave or lease expiry.
+        let active_call = state.voice_room.lock().await.clone();
+        if let Some(room_id) = active_call {
+            let _ = timeout(
+                Duration::from_secs(6),
+                super::voice_matrix::disconnect_from_room(
+                    &app,
+                    &state,
+                    &app.state::<crate::voice::VoiceManager>(),
+                    room_id,
+                ),
+            ).await;
+        }
         let backups = client.encryption().backups();
         if backups.are_enabled().await {
             let _ = timeout(Duration::from_secs(10), async {
@@ -245,6 +259,7 @@ async fn clear_local_session(state: &Arc<AppState>, app: &tauri::AppHandle) {
     if state.voice_room.lock().await.take().is_some() {
         app.state::<crate::voice::VoiceManager>().disconnect().await;
     }
+    state.rtc_session.lock().unwrap().take();
     *state.client.lock().await = None;
     *state.session_store_dir.lock().await = None;
     state.avatars.reset();

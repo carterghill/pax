@@ -22,6 +22,7 @@ pub mod ffi {
     #[derive(Debug)]
     pub struct KeyProviderOptions {
         pub shared_key: bool,
+        pub prederived: bool,
         pub ratchet_window_size: i32,
         pub ratchet_salt: Vec<u8>,
         pub failure_tolerance: i32,
@@ -245,6 +246,7 @@ mod tests {
     #[test]
     fn test_data_packet_cryptor_creation() {
         let options = ffi::KeyProviderOptions {
+            prederived: false,
             shared_key: true,
             ratchet_window_size: 16,
             ratchet_salt: vec![],

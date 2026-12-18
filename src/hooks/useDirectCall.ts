@@ -19,6 +19,7 @@ interface CallId {
 }
 
 interface CallSignal extends CallId {
+  matrixRtc?: boolean;
   video?: boolean;
   silent: boolean;
   eventId: string;
@@ -193,11 +194,12 @@ export function useDirectCall(
     if (current.current?.phase === "incoming") return finish(true, { declined: true });
   }, [finish]);
 
-  const connectMedia = useCallback(async (pending: DirectCall, answeringDevice?: string) => {
+  const connectMedia = useCallback(async (pending: DirectCall, peerMatrixRtc: boolean, answeringDevice?: string) => {
     const connecting = { ...pending, phase: "connecting" } as const;
     update(connecting);
     let failure = "Could not connect the voice call.";
     const joined = await connect(pending.roomId, {
+      peerMatrixRtc,
       replaceOtherSessions: false,
       onError: (message) => { failure = message; },
     });
@@ -325,11 +327,11 @@ export function useDirectCall(
       if (!signal.fromPeer && pending.phase === "incoming") {
         void finish(false);
       } else if (signal.fromPeer && pending.phase === "dialing" && pending.expiresAt > Date.now()) {
-        void connectMedia({ ...pending, peerDeviceId: signal.deviceId }, signal.deviceId);
+        void connectMedia({ ...pending, peerDeviceId: signal.deviceId }, signal.matrixRtc === true, signal.deviceId);
       }
     } else if (signal.kind === "connect" && signal.fromPeer && (pending.phase === "answering" || pending.phase === "incoming")) {
       if (signal.forThisDevice && pending.phase === "answering" && pending.expiresAt > Date.now()) {
-        void connectMedia(pending);
+        void connectMedia(pending, signal.matrixRtc === true);
       } else {
         void finish(false);
       }

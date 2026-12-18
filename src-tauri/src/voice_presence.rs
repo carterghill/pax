@@ -161,7 +161,7 @@ fn affects_memberships(event_type: &str) -> bool {
     membership_event_type(event_type)
         || matches!(
             event_type,
-            "m.room.member" | "m.room.redaction" | "m.room.create"
+            "m.room.member" | "m.room.redaction" | "m.room.create" | "m.rtc.slot" | "m.room.encryption"
         )
 }
 
@@ -213,7 +213,7 @@ pub(crate) fn changed_rooms(
 }
 
 /// Deduplicate devices and the two event type spellings before reading profiles.
-async fn active_call_users(room: &Room) -> Result<(HashSet<String>, Option<u64>), String> {
+pub(crate) async fn active_call_users(room: &Room) -> Result<(HashSet<String>, Option<u64>), String> {
     let mut users = HashSet::new();
     let mut next = None;
     let now = now_ms();
@@ -234,6 +234,10 @@ async fn active_call_users(room: &Room) -> Result<(HashSet<String>, Option<u64>)
                 next = Some(next.map_or(at, |old: u64| old.min(at)));
             }
         }
+    }
+    for entry in crate::matrix_rtc::members(room).await? {
+        users.insert(entry.sender);
+        next = Some(next.map_or(entry.expires, |old| old.min(entry.expires)));
     }
     Ok((users, next))
 }

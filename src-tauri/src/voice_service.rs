@@ -230,6 +230,9 @@ fn supported_room_backend(api: &VoiceApi, events: &[Value]) -> bool {
 }
 
 async fn room_supported(api: &VoiceApi, room: &Room) -> Result<bool, String> {
+    // Snapshot and device-replacement APIs use legacy user:device identities.
+    // An empty snapshot there cannot override a sticky MatrixRTC membership.
+    if !crate::matrix_rtc::members(room).await?.is_empty() { return Ok(false); }
     let mut values = Vec::new();
     for kind in ["m.call.member", "org.matrix.msc3401.call.member"] {
         let events = room

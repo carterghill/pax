@@ -212,6 +212,7 @@ pub struct AudioDeviceList {
 }
 // ─── Internal shared audio state ────────────────────────────────────────────
 struct AudioState {
+    rtc_names: Option<Arc<parking_lot::RwLock<HashMap<String, String>>>>,
     attempt_id: String,
     last_emitted: Option<VoiceStateEvent>,
     transport_reconnecting: bool,
@@ -266,6 +267,7 @@ impl AudioState {
 impl Default for AudioState {
     fn default() -> Self {
         Self {
+            rtc_names: None,
             attempt_id: String::new(),
             last_emitted: None,
             transport_reconnecting: false,
@@ -375,6 +377,7 @@ impl VoiceManager {
             },
         );
         let audio_state = Arc::new(Mutex::new(AudioState {
+            rtc_names: security.rtc.as_ref().map(|s| s.names.clone()),
             attempt_id,
             ..AudioState::default()
         }));
@@ -1017,11 +1020,16 @@ async fn handle_remote_audio(
         TrackSource::ScreenshareAudio => "screenshare_audio".to_owned(),
         other => format!("{other:?}").to_lowercase(),
     };
-    let vol_key = participant_volume_key(&identity, &source_tag);
+    let mut vol_key = participant_volume_key(&identity, &source_tag);
     let mut playback = TrackPlayback::new(source);
     while let Some(frame) = stream.next().await {
         let samples: &[i16] = frame.data.as_ref();
         let mut st = audio_state.lock();
+        if let Some(names) = &st.rtc_names {
+            if let Some(name) = names.read().get(&identity) {
+                vol_key = participant_volume_key(name, &source_tag);
+            } else { continue; }
+        }
         let volume = *st.user_volumes.get(&vol_key).unwrap_or(&1.0);
 
         let buf = st
@@ -1589,6 +1597,11 @@ fn emit_state(
             connection_interrupted: false,
         });
     }
+    let names = st.rtc_names.as_ref().map(|names| names.read());
+    let resolved = |id: &String| match &names {
+        Some(map) => map.get(id).cloned(),
+        None => Some(id.clone()),
+    };
     // Remote participants
     for id in &st.remote_participants {
         // LiveKit speaker activity is participant-wide; if this participant has a
@@ -1599,8 +1612,9 @@ fn emit_state(
         let smooth = *st.remote_mic_level_smooth.get(id).unwrap_or(&0.0);
         let level_speaking = merge_speaking_from_level(server, smooth, !muted);
         let connection_interrupted = st.interrupted_participants.contains(id);
+        let Some(identity) = resolved(id) else { continue; };
         participants.push(VoiceParticipantInfo {
-            identity: id.clone(),
+            identity,
             is_speaking: level_speaking && !connection_interrupted,
             is_local: false,
             is_muted: muted,
@@ -1621,7 +1635,11 @@ fn emit_state(
         is_mic_enabled: st.mic_enabled,
         is_deafened: st.deafened,
         is_noise_suppressed: st.noise_suppression_enabled,
-        remote_video: st.video_receivers.iter().filter(|r| !r.muted).map(|r| r.video.clone()).collect(),
+        remote_video: st.video_receivers.iter().filter(|r| !r.muted).filter_map(|r| {
+            let mut video = r.video.clone();
+            video.identity = resolved(&video.identity)?;
+            Some(video)
+        }).collect(),
         is_local_screen_sharing: st.is_local_screen_sharing,
         error,
         participants: if is_connected {
@@ -1630,6 +1648,7 @@ fn emit_state(
             Vec::new()
         },
     };
+    drop(names);
     if st.last_emitted.as_ref() != Some(&event)
         && app_handle.emit("voice-state-changed", &event).is_ok()
     {

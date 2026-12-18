@@ -1,4 +1,4 @@
-//! Per-sender LiveKit media keys for Pax's MSC3401 call memberships.
+//! Per-sender LiveKit media keys for MatrixRTC and legacy MSC3401 calls.
 //! Only a fresh membership identifier and a public device key go into state.
 //! The actual keys travel by Olm directly between participating Matrix devices.
 use std::{collections::HashMap, time::Duration};
@@ -34,7 +34,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::voice_presence;
+use crate::{matrix_rtc, voice_presence};
 
 // MSC3401 state is public. Require an Olm-authenticated confirmation bound to
 // both fresh memberships before handing the peer any usable media key.
@@ -49,10 +49,10 @@ const RING_SIZE: u64 = 16; // Native WebRTC DEFAULT_KEYRING_SIZE
 const KEY_ERROR: &str = "Could not establish encrypted call media. Check device verification and update Pax on both devices.";
 const ROOM_CHANGED: &str = "Room access or encryption changed. Rejoin the call.";
 
-type Key = Zeroizing<[u8; 32]>;
+type Key = Zeroizing<Vec<u8>>;
 
 fn generate_key() -> Result<Key, &'static str> {
-    let mut key = Zeroizing::new([0; 32]);
+    let mut key = Zeroizing::new(vec![0; 32]);
     OsRng.try_fill_bytes(&mut *key).map_err(|_| KEY_ERROR)?;
     Ok(key)
 }
@@ -74,11 +74,21 @@ struct MediaKey {
     key: Key,
 }
 
+#[cfg(test)]
 fn incoming(
     raw: &Raw<AnyToDeviceEvent>,
     info: Option<EncryptionInfo>,
     room: &str,
     receiver: &str,
+) -> Option<Incoming> {
+    incoming_for(raw, info, room, Some(receiver))
+}
+
+fn incoming_for(
+    raw: &Raw<AnyToDeviceEvent>,
+    info: Option<EncryptionInfo>,
+    room: &str,
+    legacy: Option<&str>,
 ) -> Option<Incoming> {
     let info = info?;
     let AlgorithmInfo::OlmV1Curve25519AesSha2 {
@@ -99,18 +109,23 @@ fn incoming(
     let content = &event["content"];
     if event["sender"] != info.sender.as_str()
         || content["room_id"] != room
-        || content["org.pax.recipient"] != receiver
-        || device.as_str().contains(':')
+        || legacy.is_some_and(|receiver| content["org.pax.recipient"] != receiver)
+        || (legacy.is_some() && device.as_str().contains(':'))
     {
         return None;
     }
     let media = match event["type"].as_str()? {
-        KEY_EVENT => Some(parse_media_key(content)?),
-        CONFIRM_EVENT => None,
+        KEY_EVENT => Some(parse_media_key(content, legacy.is_some())?),
+        CONFIRM_EVENT if legacy.is_some() => None,
         _ => return None,
     };
     Some(Incoming {
-        identity: format!("{}:{device}", info.sender).into(),
+        identity: if legacy.is_some() {
+            format!("{}:{device}", info.sender)
+        } else {
+            matrix_rtc::identity(info.sender.as_str(), content["member_id"].as_str()?)
+        }
+        .into(),
         member: Member {
             member_id: content["member_id"].as_str()?.to_owned(),
             curve25519: curve25519_public_key_base64,
@@ -119,21 +134,42 @@ fn incoming(
     })
 }
 
-fn parse_media_key(content: &Value) -> Option<MediaKey> {
-    let generation = content["org.pax.generation"].as_u64()?;
+fn parse_media_key(content: &Value, legacy: bool) -> Option<MediaKey> {
     let media = &content["media_key"];
-    if media["index"].as_u64()? != generation % RING_SIZE {
-        return None;
-    }
-    let mut key = Zeroizing::new([0; 32]);
-    if STANDARD_NO_PAD
-        .decode_slice(media["key"].as_str()?, &mut *key)
-        .ok()?
-        != key.len()
-    {
+    let index = media["index"].as_u64()?;
+    let generation = if legacy {
+        let generation = content["org.pax.generation"].as_u64()?;
+        if index != generation % RING_SIZE {
+            return None;
+        }
+        generation
+    } else {
+        if index > 255 {
+            return None;
+        }
+        index
+    };
+    let key = Zeroizing::new(STANDARD_NO_PAD.decode(media["key"].as_str()?).ok()?);
+    if key.len() < 32 || (legacy && key.len() != 32) {
         return None;
     }
     Some(MediaKey { generation, key })
+}
+
+async fn rtc_device(room: &Room, entry: &matrix_rtc::Entry) -> Option<Device> {
+    let user = UserId::parse(&entry.sender).ok()?;
+    let curve = entry.curve.as_ref()?;
+    let devices = room
+        .client()
+        .encryption()
+        .get_user_devices(&user)
+        .await
+        .ok()?;
+    let mut matches = devices
+        .devices()
+        .filter(|device| check_device(device).as_ref() == Some(curve));
+    let device = matches.next()?;
+    matches.next().is_none().then_some(device)
 }
 
 fn check_device(device: &Device) -> Option<String> {
@@ -216,6 +252,7 @@ impl Sender {
 }
 
 struct EncryptedCall {
+    modern: bool,
     local: ParticipantIdentity,
     member: Member,
     provider: KeyProvider,
@@ -225,22 +262,34 @@ struct EncryptedCall {
 }
 
 pub(crate) struct CallSecurity {
+    pub(super) rtc: Option<matrix_rtc::Session>,
     room: Room,
     encrypted: Option<EncryptedCall>,
 }
 
 impl CallSecurity {
+    #[cfg(test)]
     pub async fn prepare(room: Room) -> Result<Self, String> {
+        Self::for_session(room, None).await
+    }
+
+    pub async fn for_session(room: Room, rtc: Option<matrix_rtc::Session>) -> Result<Self, String> {
+        let modern = rtc.is_some();
         let state = room
             .latest_encryption_state()
             .await
             .map_err(|_| ROOM_CHANGED)?;
-        if state.is_unknown() {
+        if state.is_unknown()
+            || rtc
+                .as_ref()
+                .is_some_and(|r| r.encrypted != state.is_encrypted())
+        {
             return Err(ROOM_CHANGED.into());
         }
         if matches!(state, EncryptionState::NotEncrypted) {
             return Ok(Self {
                 room,
+                rtc,
                 encrypted: None,
             });
         }
@@ -258,18 +307,26 @@ impl CallSecurity {
         if !own.is_verified_with_cross_signing() {
             return Err("Verify this device before joining an encrypted call.".into());
         }
-        if own.device_id().as_str().contains(':') {
+        if !modern && own.device_id().as_str().contains(':') {
             return Err(KEY_ERROR.into());
         }
-        let local = format!("{}:{}", own.user_id(), own.device_id()).into();
+        let local = rtc
+            .as_ref()
+            .map(matrix_rtc::Session::identity)
+            .unwrap_or_else(|| format!("{}:{}", own.user_id(), own.device_id()))
+            .into();
         let member = Member {
-            member_id: uuid::Uuid::new_v4().to_string(),
+            member_id: rtc
+                .as_ref()
+                .map(|r| r.id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             curve25519: check_device(&own)
                 .ok_or("Verify this device before joining an encrypted call.")?,
         };
         let sender = Sender::new(0)?;
         let provider = KeyProvider::new(KeyProviderOptions {
             // Every rotation uses independent, randomly generated key material.
+            hkdf: modern,
             ratchet_window_size: 0,
             ..Default::default()
         });
@@ -284,13 +341,19 @@ impl CallSecurity {
         let receiver = member.member_id.clone();
         let handler = client.add_event_handler(
             move |raw: Raw<AnyToDeviceEvent>, info: Option<EncryptionInfo>| {
-                if let Some(key) = incoming(&raw, info, room_id.as_str(), &receiver) {
+                if let Some(key) = incoming_for(
+                    &raw,
+                    info,
+                    room_id.as_str(),
+                    (!modern).then_some(receiver.as_str()),
+                ) {
                     let _ = tx.try_send(key);
                 }
                 std::future::ready(())
             },
         );
         let encrypted = EncryptedCall {
+            modern,
             local,
             member,
             sender,
@@ -300,6 +363,7 @@ impl CallSecurity {
         };
         Ok(Self {
             room,
+            rtc,
             encrypted: Some(encrypted),
         })
     }
@@ -326,7 +390,11 @@ impl CallSecurity {
     }
 
     pub fn validate(&self, live: &livekit::Room) -> Result<(), &'static str> {
-        if !self.room_valid() {
+        if !self.room_valid()
+            || self.rtc.as_ref().is_some_and(|session| {
+                live.local_participant().identity().as_str() != session.identity()
+            })
+        {
             return Err(ROOM_CHANGED);
         }
         if let Some(call) = &self.encrypted {
@@ -359,7 +427,7 @@ impl CallSecurity {
                     {
                         return ROOM_CHANGED;
                     }
-                    continue;
+                    if self.rtc.is_none() { continue; }
                 }
                 _ = tick.tick() => {}
                 _ = changed.notified() => {}
@@ -367,8 +435,58 @@ impl CallSecurity {
             if let Err(reason) = self.validate(live) {
                 return reason;
             }
+            let rtc = if let Some(session) = &self.rtc {
+                if !session.valid().await {
+                    return ROOM_CHANGED;
+                }
+                let Ok(entries) = matrix_rtc::members(&self.room).await else {
+                    return ROOM_CHANGED;
+                };
+                let mut current = Vec::new();
+                let mut names = HashMap::new();
+                for entry in entries {
+                    if entry.id == session.id && entry.sender == self.room.own_user_id().as_str() {
+                        continue;
+                    }
+                    if entry
+                        .focus
+                        .as_ref()
+                        .is_some_and(|focus| focus != &session.focus)
+                    {
+                        return "This call requires more than one LiveKit server.";
+                    }
+                    let device = if session.encrypted {
+                        rtc_device(&self.room, &entry).await
+                    } else {
+                        None
+                    };
+                    let device_id = if session.encrypted {
+                        device.as_ref().map(|d| d.device_id().as_str())
+                    } else {
+                        entry.device.as_deref()
+                    };
+                    let name = device_id
+                        .map(|d| format!("{}:{d}", entry.sender))
+                        .unwrap_or_else(|| entry.sender.clone());
+                    names.insert(entry.identity(), name);
+                    if let Some(device) = device {
+                        current.push((
+                            ParticipantIdentity::from(entry.identity()),
+                            Member {
+                                member_id: entry.id,
+                                curve25519: entry.curve.unwrap_or_default(),
+                            },
+                            device,
+                        ));
+                    }
+                }
+                *session.names.write() = names;
+                Some(current)
+            } else {
+                None
+            };
             if let Some(call) = &mut self.encrypted {
-                if let Err(reason) = exchange.update(&self.room, live, call).await {
+                if let Err(reason) = exchange.update(&self.room, live, call, rtc).await {
                     return reason;
                 }
             }
@@ -377,6 +495,7 @@ impl CallSecurity {
 }
 
 struct Peer {
+    ring: u64,
     member: Member,
     confirmed: bool,
     received: Option<u64>,
@@ -390,6 +509,7 @@ impl Peer {
     fn new(member: Member) -> Self {
         Self {
             member,
+            ring: RING_SIZE,
             confirmed: false,
             received: None,
             retiring: Vec::new(),
@@ -403,12 +523,21 @@ impl Peer {
         &mut self,
         provider: &KeyProvider,
         id: &ParticipantIdentity,
-        media: MediaKey,
+        mut media: MediaKey,
     ) -> Result<(), &'static str> {
+        if self.ring == 256 {
+            if let Some(previous) = self.received {
+                let advance = (media.generation + 256 - previous % 256) % 256;
+                if advance == 0 || advance >= 128 {
+                    return Ok(());
+                }
+                media.generation = previous + advance;
+            }
+        }
         if self.received.is_some_and(|last| last >= media.generation) {
             return Ok(());
         }
-        let slot = media.generation % RING_SIZE;
+        let slot = media.generation % self.ring;
         if !provider.set_remote_key(id, slot as i32, media.key.to_vec()) {
             return Err(KEY_ERROR);
         }
@@ -419,7 +548,7 @@ impl Peer {
                 .push((previous, Instant::now() + SWITCH_DELAY * 2));
         }
         self.retiring
-            .retain(|(generation, _)| generation % RING_SIZE != slot);
+            .retain(|(generation, _)| generation % self.ring != slot);
         Ok(())
     }
 
@@ -431,7 +560,7 @@ impl Peer {
     ) -> Result<(), &'static str> {
         if left {
             if let Some(generation) = self.received.take() {
-                invalidate(provider, id, generation)?;
+                invalidate(provider, id, generation % self.ring)?;
             }
         }
         let now = Instant::now();
@@ -441,7 +570,7 @@ impl Peer {
             .is_some_and(|(_, expiry)| left || *expiry <= now)
         {
             let (generation, _) = self.retiring.remove(0);
-            invalidate(provider, id, generation)?;
+            invalidate(provider, id, generation % self.ring)?;
         }
         Ok(())
     }
@@ -452,6 +581,15 @@ impl Peer {
         }
         let member = &call.member.member_id;
         let recipient = &self.member.member_id;
+        if call.modern {
+            return Some((
+                KEY_EVENT,
+                json!({
+                    "room_id": room, "member_id": member,
+                    "media_key": { "index": call.sender.generation % 256, "key": STANDARD_NO_PAD.encode(&*call.sender.key) }
+                }),
+            ));
+        }
         if self.confirmed {
             return Some((KEY_EVENT, call.sender.content(room, member, recipient)));
         }
@@ -505,12 +643,22 @@ impl Exchange {
         self.deliveries = JoinSet::new();
         for (id, member) in members {
             let peer = self.peers.entry(id).or_insert_with(|| Peer::new(member));
+            if call.modern {
+                peer.ring = 256;
+            }
             peer.in_flight = false;
             peer.sent = false;
             peer.requested = None;
         }
+        // The initial random key has never been shared. Distribute it as
+        // soon as the first peer joins instead of silencing both microphones
+        // for the normal rotation grace period.
+        if call.modern && first && call.sender.created.elapsed() < ROTATE_AFTER {
+            self.activate_at = None;
+            return Ok(());
+        }
         call.sender = Sender::new(call.sender.generation + 1)?;
-        let delay = if first || departed {
+        let delay = if (first && !call.modern) || departed {
             Duration::ZERO
         } else {
             SWITCH_DELAY
@@ -524,21 +672,31 @@ impl Exchange {
         room: &Room,
         live: &livekit::Room,
         call: &mut EncryptedCall,
+        rtc: Option<Vec<(ParticipantIdentity, Member, Device)>>,
     ) -> Result<(), &'static str> {
         let participants = live.remote_participants();
         let mut members = HashMap::new();
         let mut devices = Vec::new();
-        for identity in participants.keys().filter(|id| **id != call.local) {
-            if let Some((member, device)) = recipient(room, identity).await {
+        if let Some(current) = rtc {
+            // Share with the device which established the Megolm session,
+            // independent of whether the SFU participant has arrived yet.
+            for (identity, member, device) in current {
                 members.insert(identity.clone(), member);
-                devices.push((identity.clone(), device));
+                devices.push((identity, device));
+            }
+        } else {
+            for identity in participants.keys().filter(|id| **id != call.local) {
+                if let Some((member, device)) = recipient(room, identity).await {
+                    members.insert(identity.clone(), member);
+                    devices.push((identity.clone(), device));
+                }
             }
         }
         self.reconcile(members, call)?;
         if self.activate_at.is_some_and(|when| when <= Instant::now()) {
             if !live.e2ee_manager().set_sender_key(
                 &call.local,
-                (call.sender.generation % RING_SIZE) as i32,
+                (call.sender.generation % if call.modern { 256 } else { RING_SIZE }) as i32,
                 call.sender.key.to_vec(),
             ) {
                 return Err(KEY_ERROR);
@@ -643,11 +801,7 @@ fn invalidate(
     generation: u64,
 ) -> Result<(), &'static str> {
     provider
-        .set_remote_key(
-            id,
-            (generation % RING_SIZE) as i32,
-            generate_key()?.to_vec(),
-        )
+        .set_remote_key(id, generation as i32, generate_key()?.to_vec())
         .then_some(())
         .ok_or(KEY_ERROR)
 }

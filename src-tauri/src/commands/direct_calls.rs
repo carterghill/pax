@@ -34,6 +34,8 @@ const MAX_PENDING_SIGNALS: usize = 128;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SignalContent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    matrix_rtc: bool,
     kind: SignalKind,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     video: bool,
@@ -299,6 +301,7 @@ pub(crate) async fn decline_pushed_call(
         return false;
     }
     let content = SignalContent {
+        matrix_rtc: false,
         kind: SignalKind::End,
         video: false,
         call_id,
@@ -336,6 +339,13 @@ pub(crate) async fn send_direct_call_signal(
     let client = super::get_client(&state).await?;
     let room = super::resolve_room(&client, &room_id)?;
     let content = SignalContent {
+        matrix_rtc: match kind {
+            SignalKind::Ring => true,
+            SignalKind::Answer => crate::matrix_rtc::can_receive(&room).await,
+            SignalKind::Connect => state.rtc_session.lock().unwrap().as_ref()
+                .is_some_and(|rtc| rtc.room.room_id() == room.room_id()),
+            _ => false,
+        },
         kind,
         video: kind == SignalKind::Ring && video.unwrap_or(false),
         call_id,
@@ -501,7 +511,9 @@ pub(super) async fn receive_signals(
             }
             let from_peer = call.sender == peer;
             if from_peer {
-                state.matrix_voip.remember_livekit_peer(room_id, &peer).await;
+                if matches!(call.content.kind, SignalKind::Ring | SignalKind::Answer | SignalKind::Connect) {
+                    state.matrix_voip.remember_livekit_peer(room_id, &peer, call.content.matrix_rtc).await;
+                }
             }
             let mut silent = false;
             if from_peer && call.content.kind == SignalKind::Ring && expires_at.is_some() {

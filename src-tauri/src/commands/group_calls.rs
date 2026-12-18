@@ -75,11 +75,13 @@ pub(crate) async fn ring_group_call(
     if invitees.is_empty() {
         return Err("No other members have joined this group chat.".into());
     }
+    let modern = state.rtc_session.lock().unwrap().as_ref()
+        .is_some_and(|session| session.room.room_id() == room.room_id());
     let sent = room
         .send_raw(
-            RING,
+            if modern { "m.rtc.notification" } else { RING },
             json!({
-                "slot_id": SLOT, "notification_type": "ring", "m.call.intent": if video.unwrap_or(false) { "video" } else { "audio" },
+                "slot_id": if modern { crate::matrix_rtc::SLOT } else { SLOT }, "notification_type": "ring", "m.call.intent": if video.unwrap_or(false) { "video" } else { "audio" },
                 "sender_ts": now_ms(), "lifetime": LIFETIME, "m.mentions": { "user_ids": invitees },
                 "m.relates_to": { "rel_type": "m.reference", "event_id": membership_event_id }
             }),
@@ -153,7 +155,7 @@ fn notification_id(room: &str, ring: &str) -> String {
 
 fn ring_lifetime(content: &Value, me: &UserId, timestamp: u64, now: u64) -> Option<u64> {
     if content["notification_type"].as_str() != Some("ring")
-        || content.get("slot_id").is_some_and(|v| v != SLOT)
+        || content.get("slot_id").is_some_and(|v| v != SLOT && v != crate::matrix_rtc::SLOT)
         || !content["m.mentions"]["user_ids"]
             .as_array()?
             .iter()
@@ -175,6 +177,15 @@ fn matching_membership(event: &Value, sender: &UserId, id: &str) -> bool {
         && event["content"]["application"] == "m.call"
         && event["content"]["call_id"] == ""
         && active_membership(event, now_ms()).is_some()
+}
+
+async fn current_sticky_membership(room: &Room, sender: &UserId, id: &str, _push: bool) -> bool {
+    #[cfg(any(target_os = "android", test))]
+    if _push {
+        return crate::matrix_rtc::pushed_membership(room, sender, id).await;
+    }
+    crate::matrix_rtc::members(room).await.is_ok_and(|members|
+        members.iter().any(|m| m.sender == sender.as_str() && m.event_id == id))
 }
 
 async fn current_membership(
@@ -257,7 +268,12 @@ async fn parse(
                 return None;
             }
             expires_at = ring_lifetime(&content, room.own_user_id(), timestamp, now)?;
-            if !current_membership(room, &sender, reference, state).await {
+            let active = if content["slot_id"] == crate::matrix_rtc::SLOT {
+                current_sticky_membership(room, &sender, reference, state.is_some()).await
+            } else {
+                current_membership(room, &sender, reference, state).await
+            };
+            if !active {
                 return None;
             }
             event.event_id()?
@@ -313,7 +329,12 @@ pub(super) async fn receive_signals(
     }
     let mut inbox = state.group_calls.lock().await;
     inbox.retain(|event| event.expires_at > now_ms());
-    inbox.extend(incoming);
+    for signal in incoming {
+        if !inbox.iter().any(|seen| seen.ring_event_id == signal.ring_event_id &&
+            seen.sender == signal.sender && seen.kind == signal.kind) {
+            inbox.push_back(signal);
+        }
+    }
     let excess = inbox.len().saturating_sub(256);
     inbox.drain(..excess);
     drop(inbox);

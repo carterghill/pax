@@ -70,6 +70,7 @@ export interface ScreenShareWindowOption {
 }
 
 interface VoiceConnectOptions {
+  peerMatrixRtc?: boolean;
   forceReconnect?: boolean;
   replaceOtherSessions?: boolean | "required";
   onJoined?: (membershipEventId: string) => void;
@@ -205,6 +206,7 @@ export function useVoiceCall(isVoiceChannel: (roomId: string) => boolean) {
       if (revision.current !== attempt) return false;
       const membership = await invoke<string>("voice_connect", {
         roomId, attemptId, inputDeviceId, outputDeviceId,
+        peerMatrixRtc: options?.peerMatrixRtc,
         replaceOtherSessions: replacement !== false,
         requireSessionReplacement: replacement === "required",
       });

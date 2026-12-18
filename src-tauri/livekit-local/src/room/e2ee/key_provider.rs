@@ -26,6 +26,8 @@ const DEFAULT_FAILURE_TOLERANCE: i32 = -1; // no tolerance by default
 
 #[derive(Clone)]
 pub struct KeyProviderOptions {
+    /// Use the LiveKit raw-key HKDF profile with one-byte key indices.
+    pub hkdf: bool,
     pub ratchet_window_size: i32,
     pub ratchet_salt: Vec<u8>,
     pub failure_tolerance: i32,
@@ -34,6 +36,7 @@ pub struct KeyProviderOptions {
 impl Default for KeyProviderOptions {
     fn default() -> Self {
         Self {
+            hkdf: false,
             ratchet_window_size: DEFAULT_RATCHET_WINDOW_SIZE,
             ratchet_salt: DEFAULT_RATCHET_SALT.to_owned().into_bytes(),
             failure_tolerance: DEFAULT_FAILURE_TOLERANCE,
@@ -43,6 +46,7 @@ impl Default for KeyProviderOptions {
 
 #[derive(Clone)]
 pub struct KeyProvider {
+    hkdf_salt: Option<Arc<Vec<u8>>>,
     pub(crate) handle: fc::KeyProvider,
     latest_key_index: Arc<AtomicI32>,
 }
@@ -51,8 +55,10 @@ impl KeyProvider {
     /// By default, the key provider is not shared
     pub fn new(options: KeyProviderOptions) -> Self {
         Self {
+            hkdf_salt: options.hkdf.then(|| Arc::new(options.ratchet_salt.clone())),
             handle: fc::KeyProvider::new(fc::KeyProviderOptions {
                 shared_key: false,
+                prederived: options.hkdf,
                 ratchet_window_size: options.ratchet_window_size,
                 ratchet_salt: options.ratchet_salt,
                 failure_tolerance: options.failure_tolerance,
@@ -64,12 +70,13 @@ impl KeyProvider {
     pub fn with_shared_key(options: KeyProviderOptions, shared_key: Vec<u8>) -> Self {
         let handle = fc::KeyProvider::new(fc::KeyProviderOptions {
             shared_key: true,
+            prederived: false,
             ratchet_window_size: options.ratchet_window_size,
             ratchet_salt: options.ratchet_salt,
             failure_tolerance: options.failure_tolerance,
         });
         handle.set_shared_key(0, shared_key);
-        Self { handle, latest_key_index: Arc::new(AtomicI32::new(0)) }
+        Self { hkdf_salt: None, handle, latest_key_index: Arc::new(AtomicI32::new(0)) }
     }
 
     pub fn set_shared_key(&self, shared_key: Vec<u8>, key_index: i32) {
@@ -95,6 +102,17 @@ impl KeyProvider {
 
     /// Receiving a peer's new key must not select its index for local transmissions.
     pub fn set_remote_key(&self, identity: &ParticipantIdentity, key_index: i32, key: Vec<u8>) -> bool {
+        let key = if let Some(salt) = &self.hkdf_salt {
+            // LiveKit's WebCrypto HKDF uses a zero-filled 128-byte info buffer.
+            let mut derived = vec![0; 16];
+            if key.len() < 32 || hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), &key)
+                .expand(&[0; 128], &mut derived).is_err() {
+                return false;
+            }
+            derived
+        } else {
+            key
+        };
         self.handle.set_key(identity.to_string(), key_index, key)
     }
 

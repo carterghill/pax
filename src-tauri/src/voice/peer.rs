@@ -634,6 +634,15 @@ mod tests {
     // without requiring a camera, microphone, or a running forwarding service.
     #[tokio::test]
     async fn native_media_encryption_blocks_keyless_video_and_carries_audio_after_rotation() {
+        encrypted_media_roundtrip(false, 3, 4).await;
+    }
+
+    #[tokio::test]
+    async fn matrix_rtc_native_media_supports_index_255_and_wraps_to_zero() {
+        encrypted_media_roundtrip(true, 255, 0).await;
+    }
+
+    async fn encrypted_media_roundtrip(prederived: bool, first: i32, next: i32) {
         use libwebrtc::native::frame_cryptor::{
             EncryptionAlgorithm, EncryptionState, FrameCryptor, KeyProvider, KeyProviderOptions,
         };
@@ -648,6 +657,7 @@ mod tests {
 
         let options = KeyProviderOptions {
             shared_key: false,
+            prederived,
             ratchet_window_size: 0,
             ratchet_salt: b"LKFrameEncryptionKey".to_vec(),
             failure_tolerance: -1,
@@ -655,13 +665,14 @@ mod tests {
         let outgoing = KeyProvider::new(options.clone());
         let incoming = KeyProvider::new(options);
         let id = "@alice:test:MOBILE".to_owned();
-        let key = vec![42; 32];
-        assert!(outgoing.set_key(id.clone(), 3, key.clone()));
+        let size = if prederived { 16 } else { 32 };
+        let key = vec![42; size];
+        assert!(outgoing.set_key(id.clone(), first, key.clone()));
         let encrypt = FrameCryptor::new_for_rtp_sender(
             &caller.factory, id.clone(), EncryptionAlgorithm::AesGcm, outgoing.clone(),
             caller.camera_sender.clone().unwrap(),
         );
-        encrypt.set_key_index(3);
+        encrypt.set_key_index(first);
         encrypt.set_enabled(true);
         let video = callee.pc.transceivers().into_iter().map(|t| t.receiver())
             .find(|r| matches!(r.track(), Some(MediaStreamTrack::Video(_)))).unwrap();
@@ -678,7 +689,7 @@ mod tests {
         let audio_encrypt = FrameCryptor::new_for_rtp_sender(
             &caller.factory, id.clone(), EncryptionAlgorithm::AesGcm, outgoing.clone(), mic,
         );
-        audio_encrypt.set_key_index(3);
+        audio_encrypt.set_key_index(first);
         audio_encrypt.set_enabled(true);
         let audio_decrypt = FrameCryptor::new_for_rtp_receiver(
             &callee.factory, id.clone(), EncryptionAlgorithm::AesGcm, incoming.clone(), speaker,
@@ -689,13 +700,13 @@ mod tests {
             _ = expect_red_camera(&caller, &callee, "secure") => panic!("decoded video without a key"),
             Some(state) = states.recv() => assert_eq!(state, EncryptionState::MissingKey),
         }
-        assert!(incoming.set_key(id.clone(), 3, key));
+        assert!(incoming.set_key(id.clone(), first, key));
         expect_red_camera(&caller, &callee, "secure").await;
 
-        assert!(incoming.set_key(id.clone(), 4, vec![43; 32]));
-        assert!(outgoing.set_key(id, 4, vec![43; 32]));
-        audio_encrypt.set_key_index(4);
-        encrypt.set_key_index(4);
+        assert!(incoming.set_key(id.clone(), next, vec![43; size]));
+        assert!(outgoing.set_key(id, next, vec![43; size]));
+        audio_encrypt.set_key_index(next);
+        encrypt.set_key_index(next);
         let frame = test_tone();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

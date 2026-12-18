@@ -28,6 +28,7 @@ pub type OnStateChange = Box<dyn FnMut(String, EncryptionState) + Send + Sync>;
 #[derive(Debug, Clone)]
 pub struct KeyProviderOptions {
     pub shared_key: bool,
+    pub prederived: bool,
     pub ratchet_window_size: i32,
     pub ratchet_salt: Vec<u8>,
     pub failure_tolerance: i32,
@@ -269,6 +270,7 @@ impl From<KeyProviderOptions> for sys_fc::ffi::KeyProviderOptions {
     fn from(value: KeyProviderOptions) -> Self {
         Self {
             shared_key: value.shared_key,
+            prederived: value.prederived,
             ratchet_window_size: value.ratchet_window_size,
             ratchet_salt: value.ratchet_salt,
             failure_tolerance: value.failure_tolerance,

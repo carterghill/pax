@@ -12,7 +12,7 @@ use crate::types::{LivekitVoiceParticipantInfo, VoiceJoinResult, VoiceParticipan
 use crate::voice_presence::{
     self, LivekitVoiceSnapshot, VoiceMembershipSnapshot,
 };
-use crate::{screen, voice, AppState};
+use crate::{matrix_rtc, screen, voice, AppState};
 use crate::voice::encryption::{CallSecurity, Member, MEMBER_FIELD};
 
 use super::fmt_error_chain;
@@ -243,7 +243,8 @@ async fn fetch_livekit_jwt(
 }
 
 /// Check that the configured focus can admit this device without joining the room.
-pub(super) async fn probe_livekit_call(room: &Room, http: &reqwest::Client) -> bool {
+pub(super) async fn probe_livekit_call(room: &Room, http: &reqwest::Client, modern: bool) -> bool {
+    if modern && matrix_rtc::available(room).await { return true; }
     let client = room.client();
     let (Some(user), Some(device)) = (client.user_id(), client.device_id()) else { return false };
     let Ok(focus) = discover_livekit_service_url(room, http, client.homeserver().as_str(), false).await
@@ -961,6 +962,68 @@ fn decode_jwt_expiry(jwt: &str) -> Option<String> {
     ))
 }
 
+fn start_sticky_heartbeat(
+    state: &AppState,
+    session: matrix_rtc::Session,
+    media: voice::VoiceMembershipHeartbeat,
+) {
+    state.heartbeat_stop.store(false, Ordering::SeqCst);
+    let task = tauri::async_runtime::spawn(async move {
+        let mut refreshed = tokio::time::Instant::now();
+        let mut unconfirmed = Some(refreshed);
+        let delay = session.schedule_leave().await;
+        let mut restarted = tokio::time::Instant::now();
+        loop {
+            let reconnected = tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => false,
+                _ = media.reconnected.notified() => true,
+            };
+            if media.room.connection_state() == livekit::ConnectionState::Disconnected
+                || !session.valid().await {
+                let _ = session.leave().await;
+                let _ = media.room.close().await;
+                break;
+            }
+            // A successful HTTP response alone does not guarantee stickiness.
+            // Allow the initial echo to arrive, then recover any lost membership
+            // as a new session with a fresh member ID.
+            if session.joined().await {
+                unconfirmed = None;
+            } else if unconfirmed.get_or_insert_with(tokio::time::Instant::now).elapsed()
+                >= Duration::from_secs(MEMBERSHIP_REPAIR_SECS) {
+                media.reconnect_after_membership_loss().await;
+                break;
+            }
+            if refreshed.elapsed() >= Duration::from_millis(matrix_rtc::LEASE_MS - 10_000) {
+                media.reconnect_after_membership_loss().await;
+                break;
+            }
+            if let Some(timeout) = delay {
+                if restarted.elapsed() >= timeout {
+                    // An expired timer may already have published our leave.
+                    // Re-join under a fresh member ID, never revive this one.
+                    media.reconnect_after_membership_loss().await;
+                    break;
+                }
+                if reconnected || restarted.elapsed() >= timeout / 3 {
+                    if session.manage_delay("restart").await {
+                        restarted = tokio::time::Instant::now();
+                    } else {
+                        continue;
+                    }
+                }
+            }
+            if reconnected || refreshed.elapsed() >= Duration::from_secs(120) {
+                match session.send(None).await {
+                    Ok(_) => refreshed = tokio::time::Instant::now(),
+                    Err(e) => log::warn!("MatrixRTC membership renewal failed: {e}"),
+                }
+            }
+        }
+    });
+    *state.heartbeat_task.lock().unwrap() = Some(task);
+}
+
 #[tauri::command]
 pub async fn voice_device_id(
     state: State<'_, Arc<AppState>>,
@@ -996,6 +1059,11 @@ pub async fn voice_find_previous_room(
         .map(|room| {
             let key = &key;
             async move {
+                for entry in matrix_rtc::members(&room).await.unwrap_or_default() {
+                    if entry.own_device(&room.client()).await {
+                        return Some((entry.timestamp, room.room_id().to_string()));
+                    }
+                }
                 let Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) =
                     room.get_state_event(CALL_MEMBER_EVENT.into(), key).await
                 else {
@@ -1039,6 +1107,7 @@ pub async fn voice_connect(
     output_device_id: Option<String>,
     replace_other_sessions: Option<bool>,
     require_session_replacement: Option<bool>,
+    peer_matrix_rtc: Option<bool>,
 ) -> Result<matrix_sdk::ruma::OwnedEventId, String> {
     log::debug!("voice_connect called for room {}", room_id);
     let state_arc: Arc<AppState> = (*state).clone();
@@ -1051,10 +1120,23 @@ pub async fn voice_connect(
         .filter(|room| room.state() == RoomState::Joined && !room.is_tombstoned())
         .ok_or("You no longer have access to this voice call")?;
     let levels = room.power_levels().await.map_err(|e| e.to_string())?;
-    if !levels.user_can_send_state(room.own_user_id(), super::call_policy::RTC_MEMBER.into()) {
+    let pinned = (voice_room.as_deref() == Some(&room_id))
+        .then(|| state_arc.rtc_session.lock().unwrap().is_some());
+    // Only the legacy snapshot API offers a confirmed handoff. Keep that
+    // operation on its originating transport even before its next state echo.
+    let peer = if require_session_replacement == Some(true) { Some(false) } else { peer_matrix_rtc };
+    let rtc = matrix_rtc::Session::select(&room, pinned, peer).await?;
+    if rtc.is_none() && !levels.user_can_send_state(room.own_user_id(), super::call_policy::RTC_MEMBER.into()) {
         return Err("Your role cannot join the voice session in this room.".into());
     }
-    let security = CallSecurity::prepare(room).await?;
+    if rtc.is_some() && require_session_replacement == Some(true) {
+        return Err("The MatrixRTC service cannot confirm a cross-device handoff.".into());
+    }
+    let security = CallSecurity::for_session(room, rtc.clone()).await?;
+    let authorization = match &rtc {
+        Some(session) => Some(session.token().await?),
+        None => None,
+    };
     let media_member = security.member().cloned();
     state_arc.stop_heartbeat_loop();
     if let Ok(mut g) = state_arc.voice_livekit_jwt_service_url.lock() {
@@ -1070,7 +1152,10 @@ pub async fn voice_connect(
     let mut reused_delay = None;
     if let Some(previous_room) = voice_room.take() {
         voice_mgr.disconnect().await;
-        if previous_room == room_id {
+        let old_rtc = state_arc.rtc_session.lock().unwrap().take();
+        if let Some(session) = old_rtc {
+            let _ = session.leave().await;
+        } else if previous_room == room_id {
             if let (Some(id), Some(token)) = (previous_delay, client.access_token()) {
                 if restart_delayed_event(&http_client, client.homeserver().as_str(), &token, &id)
                     .await
@@ -1090,72 +1175,84 @@ pub async fn voice_connect(
         }
     }
 
-    // ── Join: delayed leave (MSC4140) when supported, else expires + refresh only ──
-    let delay_id_opt = match reused_delay {
-        Some(id) => Ok(id),
-        None => send_delayed_leave_event(&client, &http_client, &room_id).await,
-    };
-    let delay_id_opt = match delay_id_opt {
-        Ok(id) => {
-            log::info!("Delayed leave registered: delay_id={}", id);
-            Some(id)
-        }
-        Err(DelayedLeaveError::Unsupported) => {
-            log::warn!(
-                "Homeserver does not support MSC4140 delayed leave — using m.call.member \
-                 expires + periodic refresh (ghost cleanup may take up to the expiry window \
-                 if the client crashes)"
-            );
-            state_arc.msc4140_supported.store(false, Ordering::SeqCst);
-            None
-        }
-        Err(DelayedLeaveError::Other(e)) => return Err(e),
-    };
-
-    // Discover + validate `/sfu/get`, PUT `m.call.member` with the working JWT service URL
-    let expires_ms = if delay_id_opt.is_some() {
-        VOICE_CALL_MEMBER_EXPIRES_MS
+    let (result, jwt_service_url, membership, delay_id_opt) = if let (Some(session), Some(result)) = (&rtc, authorization) {
+        let membership = match session.send(None).await {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = session.leave().await;
+                return Err(e);
+            }
+        };
+        (result, None, membership, None)
     } else {
-        FALLBACK_MEMBERSHIP_EXPIRES_MS
-    };
-    let (result, jwt_service_url, membership) =
-        match matrix_voice_join(&client, &http_client, &room_id, expires_ms, media_member.as_ref()).await {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = send_or_fallback_leave(
-                    &client,
-                    &http_client,
-                    &room_id,
-                    delay_id_opt.as_deref(),
-                )
-                .await;
-                return Err(error);
-            }
+        // ── Join: delayed leave (MSC4140) when supported, else expires + refresh only ──
+        let delay_id_opt = match reused_delay {
+            Some(id) => Ok(id),
+            None => send_delayed_leave_event(&client, &http_client, &room_id).await,
         };
-    // A normal join can proceed without replacement. An explicit handoff needs
-    // the service to acknowledge replacement before we connect this device.
-    let handoff = require_session_replacement.unwrap_or(false);
-    if handoff || replace_other_sessions.unwrap_or(true) {
-        let replacement = tokio::time::timeout(
-            Duration::from_secs(6),
-            presence_session.run(
-                presence_session.voice_api.replace_own_sessions(&client, &jwt_service_url),
-            ),
-        ).await;
-        let error = match replacement {
-            Ok(Ok(false)) if handoff => Some("This voice service does not support moving the call".into()),
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(error),
-            Err(_) => Some("The voice service timed out".into()),
-        };
-        if let Some(error) = error {
-            if handoff {
-                let _ = send_or_fallback_leave(&client, &http_client, &room_id, delay_id_opt.as_deref()).await;
-                return Err(format!("Could not confirm the move to this device. {error}"));
+        let delay_id_opt = match delay_id_opt {
+            Ok(id) => {
+                log::info!("Delayed leave registered: delay_id={}", id);
+                Some(id)
             }
-            log::warn!("Optional voice session replacement: {error}");
+            Err(DelayedLeaveError::Unsupported) => {
+                log::warn!(
+                    "Homeserver does not support MSC4140 delayed leave — using m.call.member \
+                     expires + periodic refresh (ghost cleanup may take up to the expiry window \
+                     if the client crashes)"
+                );
+                state_arc.msc4140_supported.store(false, Ordering::SeqCst);
+                None
+            }
+            Err(DelayedLeaveError::Other(e)) => return Err(e),
+        };
+
+        // Discover + validate `/sfu/get`, PUT `m.call.member` with the working JWT service URL
+        let expires_ms = if delay_id_opt.is_some() {
+            VOICE_CALL_MEMBER_EXPIRES_MS
+        } else {
+            FALLBACK_MEMBERSHIP_EXPIRES_MS
+        };
+        let (result, jwt_service_url, membership) =
+            match matrix_voice_join(&client, &http_client, &room_id, expires_ms, media_member.as_ref()).await {
+                Ok(result) => result,
+                Err(error) => {
+                    let _ = send_or_fallback_leave(
+                        &client,
+                        &http_client,
+                        &room_id,
+                        delay_id_opt.as_deref(),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+        // A normal join can proceed without replacement. An explicit handoff needs
+        // the service to acknowledge replacement before we connect this device.
+        let handoff = require_session_replacement.unwrap_or(false);
+        if handoff || replace_other_sessions.unwrap_or(true) {
+            let replacement = tokio::time::timeout(
+                Duration::from_secs(6),
+                presence_session.run(
+                    presence_session.voice_api.replace_own_sessions(&client, &jwt_service_url),
+                ),
+            ).await;
+            let error = match replacement {
+                Ok(Ok(false)) if handoff => Some("This voice service does not support moving the call".into()),
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("The voice service timed out".into()),
+            };
+            if let Some(error) = error {
+                if handoff {
+                    let _ = send_or_fallback_leave(&client, &http_client, &room_id, delay_id_opt.as_deref()).await;
+                    return Err(format!("Could not confirm the move to this device. {error}"));
+                }
+                log::warn!("Optional voice session replacement: {error}");
+            }
         }
-    }
+        (result, Some(jwt_service_url), membership, delay_id_opt)
+    };
     let identity = client.user_id().ok_or("No user ID")?.to_string();
 
     // Connect to LiveKit after the homeserver accepts this device's membership.
@@ -1174,8 +1271,11 @@ pub async fn voice_connect(
         )
         .await;
     if let Err(error) = connect_result {
-        let _ =
-            send_or_fallback_leave(&client, &http_client, &room_id, delay_id_opt.as_deref()).await;
+        if let Some(session) = &rtc {
+            let _ = session.leave().await;
+        } else {
+            let _ = send_or_fallback_leave(&client, &http_client, &room_id, delay_id_opt.as_deref()).await;
+        }
         return Err(error);
     }
 
@@ -1184,7 +1284,7 @@ pub async fn voice_connect(
         *g = delay_id_opt.clone();
     }
     if let Ok(mut g) = state_arc.voice_livekit_jwt_service_url.lock() {
-        *g = Some(jwt_service_url);
+        *g = jwt_service_url;
     }
 
     // 5. Start heartbeat (restarts the delayed leave every 15s, refreshes membership before expiry).
@@ -1195,13 +1295,18 @@ pub async fn voice_connect(
     let membership_heartbeat = voice_mgr
         .membership_heartbeat()
         .expect("voice session missing right after connect");
-    start_heartbeat_loop(
-        state_arc.clone(),
-        delay_id_opt,
-        room_id.clone(),
-        membership_heartbeat,
-        media_member,
-    );
+    if let Some(session) = rtc {
+        *state_arc.rtc_session.lock().unwrap() = Some(session.clone());
+        start_sticky_heartbeat(&state_arc, session, membership_heartbeat);
+    } else {
+        start_heartbeat_loop(
+            state_arc.clone(),
+            delay_id_opt,
+            room_id.clone(),
+            membership_heartbeat,
+            media_member,
+        );
+    }
 
     // The shared store refreshes this room; sync supplies the authoritative
     // membership echo. No delayed task can publish a stale full-room scan.
@@ -1235,8 +1340,10 @@ pub(crate) async fn disconnect_from_room(
 ) -> Result<(), String> {
     let mut voice_room = state.voice_room.lock().await;
     let mut delay_id = None;
+    let mut rtc = None;
     if voice_room.as_deref() == Some(room_id.as_str()) {
         state.stop_heartbeat_loop();
+        rtc = state.rtc_session.lock().unwrap().take();
         if let Ok(mut g) = state.voice_livekit_jwt_service_url.lock() {
             *g = None;
         }
@@ -1249,7 +1356,9 @@ pub(crate) async fn disconnect_from_room(
         *voice_room = None;
     }
     let presence_session = state.voice_presence.session();
-    let result = if let Ok(client) = super::get_client(state).await {
+    let result = if let Some(session) = rtc {
+        session.leave().await
+    } else if let Ok(client) = super::get_client(state).await {
         send_or_fallback_leave(&client, &state.http_client, &room_id, delay_id.as_deref()).await
     } else {
         Ok(())

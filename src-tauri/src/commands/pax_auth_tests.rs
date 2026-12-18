@@ -95,6 +95,7 @@ pub(crate) struct ServerState {
     pub route_overrides: HashMap<(String, String), (u16, Value)>,
     pub expired_request_token: Option<(String, String)>,
     pub requests: Vec<(String, String, Value)>,
+    pub sticky_sends: Vec<(String, Value)>,
     pub media_uploads: Vec<(String, String, Vec<u8>)>,
     pub credential: Option<String>,
     required_login_identifier: Option<String>,
@@ -227,6 +228,11 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<ServerState>>) {
                 401,
                 json!({"errcode":"M_UNKNOWN_TOKEN", "error":"Expired access token", "soft_logout":true}),
             )
+        } else if method == "PUT" && path.contains("/delayed_event/") {
+            (200, json!({"delay_id":"test-delay"}))
+        } else if method == "PUT" && path.contains("/send/") && request_target.contains("sticky_duration_ms=") {
+            state.sticky_sends.push((request_target.into(), body.clone()));
+            (200, json!({"event_id":format!("$sticky{}", state.sticky_sends.len())}))
         } else if let Some(response) = state.route_overrides.get(&(method.into(), request_target.into())) {
             response.clone()
         } else {

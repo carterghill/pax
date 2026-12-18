@@ -2527,14 +2527,16 @@ pub async fn start_sync(
             sync_ignore_revision.store(ignored_users.revision(), Ordering::Relaxed);
             // Keep one sync request in flight while missing room history loads.
             // Dropping the sync task also drops the stream and its requests.
-            let poll = space_children.sync_once(&client, settings);
-            futures_util::pin_mut!(poll);
-            let result = loop {
-                tokio::select! {
-                    result = &mut poll => break result,
-                    Some(batch) = history.next() => {
-                        let changed = recency.record_history(batch).await;
-                        recency.publish(&app, changed);
+            let result = {
+                let poll = space_children.sync_once(&client, settings);
+                futures_util::pin_mut!(poll);
+                loop {
+                    tokio::select! {
+                        result = &mut poll => break result,
+                        Some(batch) = history.next() => {
+                            let changed = recency.record_history(batch).await;
+                            recency.publish(&app, changed);
+                        }
                     }
                 }
             };
@@ -2671,7 +2673,10 @@ pub async fn start_sync(
             #[cfg(mobile)]
             let _ = badge_increases;
 
-            let voice_rooms = crate::voice_presence::changed_rooms(&client, &response);
+            let mut voice_rooms = crate::voice_presence::changed_rooms(&client, &response);
+            voice_rooms.extend(space_children.rtc.changed.iter().cloned());
+            voice_rooms.sort();
+            voice_rooms.dedup();
             if !voice_rooms.is_empty() {
                 let _ = app.emit(
                     "voice-participants-invalidated",
