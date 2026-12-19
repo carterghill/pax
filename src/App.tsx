@@ -640,7 +640,7 @@ function App() {
           <>
             <p style={authStyles.usernameHint}>
               One word, lowercased as you type. Space is disabled; only letters, numbers, and{" "}
-              <span style={authStyles.usernamePreview}>. _ = - /</span> are kept.
+              <span style={authStyles.usernamePreview}>. _ = - / +</span> are kept.
             </p>
             {username ? (
               <p style={authStyles.usernamePreview}>

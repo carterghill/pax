@@ -180,17 +180,17 @@ function reactionKeyForToken(k: string): string {
   return k.replace(/[\uFE0E\uFE0F]/g, "");
 }
 
-function userIdLower(s: string): string {
-  return s.trim().toLowerCase();
-}
-
 function addToReactedBy(existing: string[] | undefined, sender: string): string[] {
   const m = new Map<string, string>();
   for (const id of existing ?? []) {
-    m.set(userIdLower(id), id);
+    const trimmed = id.trim();
+    m.set(trimmed, trimmed);
   }
-  m.set(userIdLower(sender), sender);
-  return [...m.values()].sort((a, b) => userIdLower(a).localeCompare(userIdLower(b)));
+  const trimmedSender = sender.trim();
+  m.set(trimmedSender, trimmedSender);
+  return [...m.values()].sort(
+    (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b),
+  );
 }
 
 function removeFromReactedBy(
@@ -198,8 +198,8 @@ function removeFromReactedBy(
   sender: string,
 ): string[] | undefined {
   if (!existing?.length) return existing;
-  const sl = userIdLower(sender);
-  const next = existing.filter((id) => userIdLower(id) !== sl);
+  const target = sender.trim();
+  const next = existing.filter((id) => id.trim() !== target);
   return next.length === 0 ? undefined : next;
 }
 
@@ -209,9 +209,8 @@ export function applyReactionDelta(
   currentUserId: string | null,
   optimisticEchoTokens: { current: Set<string> } | null,
 ): Message[] {
-  const me = currentUserId?.trim().toLowerCase() ?? null;
-  const fromMe =
-    me != null && payload.sender.trim().toLowerCase() === me;
+  const me = currentUserId?.trim() ?? null;
+  const fromMe = me != null && payload.sender.trim() === me;
   return arr.map((m) => {
     if (m.eventId !== payload.targetEventId || isTimelineNotice(m)) return m;
     const list = m.reactions ? [...m.reactions] : [];

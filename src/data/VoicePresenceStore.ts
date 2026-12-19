@@ -217,7 +217,7 @@ export class VoicePresenceStore {
           continue;
         }
         this.matrixFailures.delete(id);
-        matrix[id] = stableRows(matrix[id], rows, (p) => p.userId.toLowerCase(), sameMatrix,
+        matrix[id] = stableRows(matrix[id], rows, (p) => p.userId, sameMatrix,
           (a, b) => compareByDisplayThenKey(a.displayName ?? a.userId, a.userId, b.displayName ?? b.userId, b.userId));
         const expiry = result.expiresAtByRoom[id];
         if (expiry !== undefined) this.matrixDue.set(id, Math.max(Date.now() + 25, expiry));

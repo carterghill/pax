@@ -80,7 +80,7 @@ interface UserProfileDialogProps {
 }
 
 function sameMatrixUser(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
+  return a.trim() === b.trim();
 }
 
 export default function UserProfileDialog({

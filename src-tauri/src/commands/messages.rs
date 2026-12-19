@@ -266,11 +266,18 @@ mod membership_notice_tests {
         } });
         assert!(timeline_membership_notice(&serde_json::from_value(redacted).unwrap()).is_none());
     }
+
+    #[test]
+    fn user_id_comparison_preserves_server_case() {
+        assert!(super::user_id_strings_equal("@ann:Dev.EXAMPLE", "@ann:Dev.EXAMPLE"));
+        assert!(!super::user_id_strings_equal("@ann:Dev.EXAMPLE", "@ann:dev.example"));
+        assert!(!super::user_id_strings_equal("@ann:dev.example:8448", "@ann:dev.example"));
+    }
 }
 
-/// Matrix user IDs are compared case-insensitively; event `sender` and `client.user_id()` can differ in casing.
+/// Matrix user IDs are case-sensitive (server names and historical localparts preserve case).
 fn user_id_strings_equal(a: &str, b: &str) -> bool {
-    a == b || a.to_lowercase() == b.to_lowercase()
+    a == b
 }
 
 /// Emoji keys from the client vs the server can differ by Unicode variation selector (U+FE0E/U+FE0F).

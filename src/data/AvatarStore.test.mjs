@@ -126,6 +126,14 @@ test("room identities preserve case and notify only their own subscribers", (t) 
   assert.equal(store.lookup("!room:server"), "/lower.png");
 });
 
+test("user IDs differing only in server case remain distinct", (t) => {
+  const store = storeFor(t, async () => ({}));
+  store.prime("@ann:Dev.EXAMPLE", "/upper-user.png");
+  store.prime("@ann:dev.example", "/lower-user.png");
+  assert.equal(store.lookup("@ann:Dev.EXAMPLE"), "/upper-user.png");
+  assert.equal(store.lookup("@ann:dev.example"), "/lower-user.png");
+});
+
 test("storage is scoped and runtime absence is not restored as permanent absence", (t) => {
   const storage = new Map([
     ["alice", JSON.stringify({ "@peer:server": "/alice-peer.png", "@absent:server": null })],

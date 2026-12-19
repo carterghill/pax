@@ -10,10 +10,9 @@ type Options = {
   retryMs?: number;
 };
 
-// User and room IDs have distinct prefixes. Preserve case for opaque room IDs.
+// User and room IDs are both case-sensitive in Matrix.
 function keyFor(id: string): string {
-  const key = id.trim();
-  return key.startsWith("!") ? key : key.toLowerCase();
+  return id.trim();
 }
 
 /** Avatar identities and subscriptions only; bytes live in the Rust file cache. */

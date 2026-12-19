@@ -818,14 +818,19 @@ pub async fn invite_user(
     room_id: String,
     user_id: String,
 ) -> Result<(), String> {
+    let parsed = matrix_sdk::ruma::UserId::parse(user_id.trim())
+        .map_err(|_| "Enter a valid Matrix ID, for example @username:example.org.".to_string())?;
     let ac = get_authed_client(&state).await?;
+    if ac.client.user_id() == Some(parsed.as_ref()) {
+        return Err("You cannot invite yourself.".to_string());
+    }
     room_membership_action(
         &state.http_client,
         &ac.homeserver,
         &ac.access_token,
         &room_id,
         "invite",
-        &user_id,
+        parsed.as_str(),
         None,
     )
     .await

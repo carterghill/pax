@@ -109,8 +109,8 @@ export default function InviteDialog({
     async (mxid: string, options?: { fromList?: boolean }) => {
       setError(null);
       const normalized = mxid.trim();
-      const self = currentUserId.trim().toLowerCase();
-      if (normalized.toLowerCase() === self) {
+      const self = currentUserId.trim();
+      if (normalized === self) {
         setError("You cannot invite yourself.");
         return;
       }
