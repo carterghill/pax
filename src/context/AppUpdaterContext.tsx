@@ -1,0 +1,262 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { getVersion } from "@tauri-apps/api/app";
+import type { Update } from "@tauri-apps/plugin-updater";
+
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "ready"
+  | "error";
+
+export interface AppUpdaterState {
+  supported: boolean;
+  currentVersion: string | null;
+  status: UpdateStatus;
+  availableVersion: string | null;
+  releaseNotes: string | null;
+  progress: number | null;
+  error: string | null;
+  dismissed: boolean;
+  checkForUpdates: (options?: { silent?: boolean }) => Promise<void>;
+  downloadAndInstall: () => Promise<void>;
+  relaunchApp: () => Promise<void>;
+  dismissBanner: () => void;
+}
+
+const AppUpdaterContext = createContext<AppUpdaterState | null>(null);
+
+function isMobileUserAgent(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "string" && err.trim()) return err;
+  return "Unable to check for updates right now.";
+}
+
+export function AppUpdaterProvider({ children }: { children: ReactNode }) {
+  const [supported, setSupported] = useState(false);
+  const [currentVersion, setCurrentVersion] = useState<string | null>(null);
+  const [status, setStatus] = useState<UpdateStatus>("idle");
+  const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+  const [releaseNotes, setReleaseNotes] = useState<string | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+
+  const pendingUpdateRef = useRef<Update | null>(null);
+  const busyRef = useRef(false);
+
+  const releasePendingUpdate = useCallback(async () => {
+    const existing = pendingUpdateRef.current;
+    pendingUpdateRef.current = null;
+    if (existing) {
+      try {
+        await existing.close();
+      } catch {
+        // Ignore cleanup errors on already-closed resources.
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      void releasePendingUpdate();
+    };
+  }, [releasePendingUpdate]);
+
+  const checkForUpdates = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false;
+      if (busyRef.current) return;
+      busyRef.current = true;
+      if (!silent) {
+        setStatus("checking");
+        setError(null);
+      }
+
+      try {
+        const { check } = await import("@tauri-apps/plugin-updater");
+        const update = await check();
+        await releasePendingUpdate();
+
+        if (update) {
+          pendingUpdateRef.current = update;
+          setAvailableVersion(update.version);
+          setReleaseNotes(update.body?.trim() ? update.body.trim() : null);
+          setProgress(null);
+          setError(null);
+          setDismissed(false);
+          setStatus("available");
+        } else {
+          setAvailableVersion(null);
+          setReleaseNotes(null);
+          setProgress(null);
+          setError(null);
+          setStatus(silent ? "idle" : "up-to-date");
+        }
+      } catch (err) {
+        if (silent) {
+          console.warn("[updater] Background update check failed:", err);
+        } else {
+          setError(formatError(err));
+          setStatus("error");
+        }
+      } finally {
+        busyRef.current = false;
+      }
+    },
+    [releasePendingUpdate],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    let startupTimer: number | undefined;
+
+    (async () => {
+      try {
+        const version = await getVersion();
+        if (cancelled) return;
+        setCurrentVersion(version);
+        if (isMobileUserAgent()) {
+          setSupported(false);
+          return;
+        }
+        setSupported(true);
+
+        if (!import.meta.env.DEV) {
+          startupTimer = window.setTimeout(() => {
+            if (!cancelled) {
+              void checkForUpdates({ silent: true });
+            }
+          }, 4000);
+        }
+      } catch {
+        if (!cancelled) {
+          setSupported(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (startupTimer !== undefined) {
+        window.clearTimeout(startupTimer);
+      }
+    };
+  }, [checkForUpdates]);
+
+  const relaunchApp = useCallback(async () => {
+    try {
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch (err) {
+      setError(formatError(err));
+      setStatus("error");
+    }
+  }, []);
+
+  const downloadAndInstall = useCallback(async () => {
+    const update = pendingUpdateRef.current;
+    if (!update || busyRef.current) return;
+
+    busyRef.current = true;
+    setError(null);
+    setProgress(0);
+    setStatus("downloading");
+
+    let contentLength = 0;
+    let downloaded = 0;
+
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          contentLength = event.data.contentLength ?? 0;
+          downloaded = 0;
+          setProgress(contentLength > 0 ? 0 : null);
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (contentLength > 0) {
+            setProgress(Math.min(100, Math.round((downloaded / contentLength) * 100)));
+          }
+        } else if (event.event === "Finished") {
+          setProgress(100);
+          setStatus("installing");
+        }
+      });
+
+      pendingUpdateRef.current = null;
+      setStatus("ready");
+      await relaunchApp();
+    } catch (err) {
+      setError(formatError(err));
+      setStatus("error");
+    } finally {
+      busyRef.current = false;
+    }
+  }, [relaunchApp]);
+
+  const dismissBanner = useCallback(() => {
+    setDismissed(true);
+  }, []);
+
+  const value = useMemo<AppUpdaterState>(
+    () => ({
+      supported,
+      currentVersion,
+      status,
+      availableVersion,
+      releaseNotes,
+      progress,
+      error,
+      dismissed,
+      checkForUpdates,
+      downloadAndInstall,
+      relaunchApp,
+      dismissBanner,
+    }),
+    [
+      supported,
+      currentVersion,
+      status,
+      availableVersion,
+      releaseNotes,
+      progress,
+      error,
+      dismissed,
+      checkForUpdates,
+      downloadAndInstall,
+      relaunchApp,
+      dismissBanner,
+    ],
+  );
+
+  return (
+    <AppUpdaterContext.Provider value={value}>
+      {children}
+    </AppUpdaterContext.Provider>
+  );
+}
+
+export function useAppUpdater(): AppUpdaterState {
+  const ctx = useContext(AppUpdaterContext);
+  if (!ctx) {
+    throw new Error("useAppUpdater must be used inside AppUpdaterProvider");
+  }
+  return ctx;
+}

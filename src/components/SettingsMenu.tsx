@@ -17,6 +17,8 @@ import {
   LogOut,
   Monitor,
   ShieldCheck,
+  Download,
+  RefreshCw,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { VoiceCall } from "../hooks/useVoiceCall";
@@ -30,6 +32,7 @@ import NotificationSettingsPanel from "./NotificationSettingsPanel";
 import EncryptionSettingsPanel from "./EncryptionSettingsPanel";
 import AccountSignInPanel from "./AccountSignInPanel";
 import IgnoredUsersSettings from "./IgnoredUsersSettings";
+import { useAppUpdater } from "../context/AppUpdaterContext";
 
 interface SettingsMenuProps {
   onSignOut: () => void;
@@ -65,6 +68,7 @@ export default function SettingsMenu({
   voiceCall,
 }: SettingsMenuProps) {
   const { palette, typography, spacing } = useTheme();
+  const updater = useAppUpdater();
   const [activeSection, setActiveSection] = useState<SettingsSection>("user");
   const [tokenCopyStatus, setTokenCopyStatus] = useState<
     "idle" | "copying" | "copied" | "error"
@@ -1028,6 +1032,144 @@ export default function SettingsMenu({
                       </div>
                     </div>
                   </label>
+                )}
+
+                {updater.supported && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: spacing.unit * 2,
+                      padding: spacing.unit * 3,
+                      borderRadius: 12,
+                      backgroundColor: palette.bgTertiary,
+                      border: `1px solid ${palette.border}`,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        flexWrap: "wrap",
+                        gap: spacing.unit * 2,
+                      }}
+                    >
+                      <div>
+                        <div
+                          style={{
+                            fontSize: typography.fontSizeBase,
+                            fontWeight: typography.fontWeightMedium,
+                            color: palette.textPrimary,
+                          }}
+                        >
+                          Updates
+                        </div>
+                        <div
+                          style={{
+                            marginTop: spacing.unit / 2,
+                            fontSize: typography.fontSizeSmall,
+                            color: palette.textSecondary,
+                          }}
+                        >
+                          {updater.currentVersion
+                            ? `Current version: v${updater.currentVersion}`
+                            : "Check for new Pax releases."}
+                        </div>
+                      </div>
+
+                      {updater.status === "available" ? (
+                        <button
+                          type="button"
+                          onClick={() => void updater.downloadAndInstall()}
+                          style={{
+                            ...smallBtn,
+                            backgroundColor: palette.accent,
+                            borderColor: palette.accent,
+                            color: "#ffffff",
+                          }}
+                        >
+                          <Download size={14} />
+                          Update to v{updater.availableVersion}
+                        </button>
+                      ) : updater.status === "ready" ? (
+                        <button
+                          type="button"
+                          onClick={() => void updater.relaunchApp()}
+                          style={{
+                            ...smallBtn,
+                            backgroundColor: palette.accent,
+                            borderColor: palette.accent,
+                            color: "#ffffff",
+                          }}
+                        >
+                          <RefreshCw size={14} />
+                          Restart to update
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void updater.checkForUpdates()}
+                          disabled={
+                            updater.status === "checking" ||
+                            updater.status === "downloading" ||
+                            updater.status === "installing"
+                          }
+                          style={{
+                            ...smallBtn,
+                            cursor:
+                              updater.status === "checking" ||
+                              updater.status === "downloading" ||
+                              updater.status === "installing"
+                                ? "wait"
+                                : "pointer",
+                            opacity:
+                              updater.status === "checking" ||
+                              updater.status === "downloading" ||
+                              updater.status === "installing"
+                                ? 0.65
+                                : 1,
+                          }}
+                        >
+                          <RefreshCw size={14} />
+                          {updater.status === "checking"
+                            ? "Checking…"
+                            : updater.status === "downloading"
+                              ? updater.progress !== null
+                                ? `Downloading (${updater.progress}%)…`
+                                : "Downloading…"
+                              : updater.status === "installing"
+                                ? "Installing…"
+                                : "Check for updates"}
+                        </button>
+                      )}
+                    </div>
+
+                    {updater.status === "up-to-date" && (
+                      <div style={{ fontSize: typography.fontSizeSmall, color: "#23a55a" }}>
+                        You&rsquo;re up to date.
+                      </div>
+                    )}
+
+                    {updater.status === "available" && updater.releaseNotes && (
+                      <div
+                        style={{
+                          fontSize: typography.fontSizeSmall,
+                          color: palette.textSecondary,
+                          whiteSpace: "pre-wrap",
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {updater.releaseNotes}
+                      </div>
+                    )}
+
+                    {updater.status === "error" && updater.error && (
+                      <div role="alert" style={{ fontSize: typography.fontSizeSmall, color: "#f23f43" }}>
+                        {updater.error}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </section>

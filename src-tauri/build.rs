@@ -127,6 +127,7 @@ fn main() {
         "PAX_PUSH_GATEWAY_URL",
         "PAX_IOS_VOIP_PUSH_GATEWAY_URL",
         "PAX_IOS_BADGE_PUSH_GATEWAY_URL",
+        "PAX_UPDATE_TARGET",
     ];
 
     for var in vars {

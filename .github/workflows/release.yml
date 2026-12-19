@@ -1,0 +1,442 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - release
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }}
+  PAX_HOMESERVER: ${{ secrets.PAX_HOMESERVER }}
+  PAX_SERVER_NAME: ${{ secrets.PAX_SERVER_NAME }}
+  PAX_REGISTRATION_TOKEN: ${{ secrets.PAX_REGISTRATION_TOKEN }}
+  PAX_HIDE_SERVER_CONFIG: ${{ secrets.PAX_HIDE_SERVER_CONFIG }}
+  PAX_PUSH_GATEWAY_URL: ${{ secrets.PAX_PUSH_GATEWAY_URL }}
+  PAX_IOS_VOIP_PUSH_GATEWAY_URL: ${{ secrets.PAX_IOS_VOIP_PUSH_GATEWAY_URL }}
+  PAX_IOS_BADGE_PUSH_GATEWAY_URL: ${{ secrets.PAX_IOS_BADGE_PUSH_GATEWAY_URL }}
+  VITE_TENOR_API_KEY: ${{ secrets.VITE_TENOR_API_KEY }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify updater signing key secret
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret TAURI_SIGNING_PRIVATE_KEY. Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Read version and release notes
+        id: meta
+        run: |
+          VERSION=$(node -p 'JSON.parse(require("fs").readFileSync("src-tauri/tauri.conf.json", "utf8")).version')
+          TAG="v${VERSION}"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          # Extract the commit body from the "release v<version>" commit (works for both ff and merge commits).
+          NOTES=$(git log -n 1 --fixed-strings --grep="release ${TAG}" --format=%b | sed -e 's/[[:space:]]*$//')
+          if [ -z "$NOTES" ]; then
+            NOTES="Pax ${TAG}"
+          fi
+          mkdir -p release-meta
+          printf '%s\n' "$NOTES" > release-meta/release-notes.txt
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Preparing release ${TAG} (prerelease=${PRERELEASE})"
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-meta
+          path: release-meta/release-notes.txt
+          if-no-files-found: error
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build macOS app, DMG, and updater bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PAX_UPDATE_TARGET: darwin-aarch64
+        run: |
+          npx tauri build \
+            --target aarch64-apple-darwin \
+            --bundles app,dmg \
+            --config src-tauri/tauri.release.conf.json \
+            -- --locked
+
+      - name: Stage macOS release artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          BUNDLE_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle"
+
+          TAR_SRC=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1)
+          SIG_SRC="${TAR_SRC}.sig"
+          DMG_SRC=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+
+          TAR_DST="pax_${VERSION}_aarch64.app.tar.gz"
+          SIG_DST="${TAR_DST}.sig"
+          DMG_DST="pax_${VERSION}_aarch64.dmg"
+
+          cp "$TAR_SRC" "release-artifacts/${TAR_DST}"
+          cp "$SIG_SRC" "release-artifacts/${SIG_DST}"
+          cp "$DMG_SRC" "release-artifacts/${DMG_DST}"
+
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("release-artifacts/updater-darwin-aarch64.json", JSON.stringify({
+              target: "darwin-aarch64",
+              file: process.argv[1],
+              sigFile: process.argv[2],
+            }, null, 2) + "\n");
+          ' "$TAR_DST" "$SIG_DST"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-macos-aarch64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: x86_64
+            label: x64
+            rust_target: x86_64-pc-windows-msvc
+          - cpu: aarch64
+            label: arm64
+            rust_target: aarch64-pc-windows-msvc
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Ensure Visual Studio ARM64 C++ build tools
+        if: matrix.cpu == 'aarch64'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $arm64Cl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "cl.exe" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\arm64\\cl\.exe$' } |
+            Select-Object -First 1
+          if (-not $arm64Cl) {
+            Write-Host "Installing MSVC ARM64 build tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              "modify",
+              "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+              "--quiet",
+              "--norestart"
+            ) -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer failed with exit code $($proc.ExitCode)"
+            }
+          } else {
+            Write-Host "MSVC ARM64 build tools already present at $($arm64Cl.FullName)"
+          }
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: windows-${{ matrix.cpu }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Download NVIDIA CUDA header for NVENC variant
+        run: npm run setup:cuda-header
+
+      - name: Build Windows standard and NVENC NSIS installers
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CPU: ${{ matrix.cpu }}
+          LABEL: ${{ matrix.label }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+
+          $variants = @(
+            @{ profile = "release"; suffix = ""; include = "off"; target = "windows-$env:CPU" },
+            @{ profile = "release-nvenc"; suffix = "-nvenc"; include = (Get-Location).Path; target = "windows-$env:CPU-nvenc" }
+          )
+
+          foreach ($v in $variants) {
+            Write-Host "Building Windows $env:LABEL ($($v.target))..."
+            $env:PAX_WINDOWS_NVENC_INCLUDE = $v.include
+            $env:PAX_UPDATE_TARGET = $v.target
+
+            npx tauri build `
+              --target $env:RUST_TARGET `
+              --bundles nsis `
+              --config src-tauri/tauri.release.conf.json `
+              -- --profile $v.profile --locked
+            if ($LASTEXITCODE -ne 0) {
+              throw "tauri build failed for $($v.target)"
+            }
+
+            $bundleDir = "src-tauri/target/$env:RUST_TARGET/$($v.profile)/bundle/nsis"
+            $srcExe = Get-ChildItem -Path $bundleDir -Filter "*-setup.exe" | Select-Object -First 1
+            if (-not $srcExe) {
+              throw "Missing NSIS setup.exe in $bundleDir"
+            }
+            $srcSig = "$($srcExe.FullName).sig"
+            if (-not (Test-Path $srcSig)) {
+              throw "Missing updater signature $srcSig"
+            }
+
+            $dstExe = "pax_$($env:VERSION)_$($env:LABEL)$($v.suffix)-setup.exe"
+            $dstSig = "$dstExe.sig"
+
+            Copy-Item -Path $srcExe.FullName -Destination "release-artifacts/$dstExe" -Force
+            Copy-Item -Path $srcSig -Destination "release-artifacts/$dstSig" -Force
+
+            $meta = @{
+              target  = $v.target
+              file    = $dstExe
+              sigFile = $dstSig
+            } | ConvertTo-Json
+            Set-Content -Path "release-artifacts/updater-$($v.target).json" -Value $meta -Encoding UTF8
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-windows-${{ matrix.cpu }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+            file_arch: amd64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+            file_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build and GStreamer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake file libasound2-dev libayatana-appindicator3-dev \
+            libclang-dev libdbus-1-dev libfuse2 libgbm-dev \
+            libgstreamer-plugins-base1.0-dev libssl-dev libva-dev \
+            libwebkit2gtk-4.1-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libxcb1-dev libxdo-dev libxss-dev patchelf protobuf-compiler \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-libav
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: linux-${{ matrix.arch }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Linux AppImage and updater signature
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          PAX_UPDATE_TARGET: linux-${{ matrix.arch }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          npx tauri build \
+            --bundles appimage \
+            --config src-tauri/tauri.release.conf.json \
+            -- --locked
+
+      - name: Stage Linux AppImage artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          FILE_ARCH: ${{ matrix.file_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          BUNDLE_DIR="src-tauri/target/release/bundle/appimage"
+
+          APPIMAGE_SRC=$(find "$BUNDLE_DIR" -maxdepth 1 -name '*.AppImage' | head -n 1)
+          SIG_SRC="${APPIMAGE_SRC}.sig"
+
+          APPIMAGE_DST="pax_${VERSION}_${FILE_ARCH}.AppImage"
+          SIG_DST="${APPIMAGE_DST}.sig"
+
+          cp "$APPIMAGE_SRC" "release-artifacts/${APPIMAGE_DST}"
+          cp "$SIG_SRC" "release-artifacts/${SIG_DST}"
+
+          node -e '
+            const fs = require("fs");
+            const target = "linux-" + process.argv[1];
+            fs.writeFileSync(`release-artifacts/updater-${target}.json`, JSON.stringify({
+              target,
+              file: process.argv[2],
+              sigFile: process.argv[3],
+            }, null, 2) + "\n");
+          ' "$ARCH" "$APPIMAGE_DST" "$SIG_DST"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-linux-${{ matrix.arch }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: release-meta
+          path: release-meta
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate latest.json updater manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          node scripts/generate-latest-json.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "${{ github.repository }}" \
+            --notes-file release-meta/release-notes.txt \
+            --artifacts-dir release-assets \
+            --out release-assets/latest.json
+          rm -f release-assets/updater-*.json
+          cat release-assets/latest.json
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Pax ${TAG}" \
+              --notes-file release-meta/release-notes.txt
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            EXTRA_ARGS=()
+            if [ "$PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            else
+              EXTRA_ARGS+=(--latest)
+            fi
+            gh release create "$TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "Pax ${TAG}" \
+              --notes-file release-meta/release-notes.txt \
+              "${EXTRA_ARGS[@]}"
+          fi

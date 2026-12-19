@@ -461,8 +461,26 @@ pub fn run() {
     let app_builder = {
         #[cfg(desktop)]
         {
+            let mut updater_builder = tauri_plugin_updater::Builder::new();
+            if let Some(target) = option_env!("PAX_UPDATE_TARGET").filter(|v| !v.is_empty()) {
+                updater_builder = updater_builder.target(target);
+            } else {
+                #[cfg(all(target_os = "windows", has_nvenc))]
+                {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        updater_builder = updater_builder.target("windows-x86_64-nvenc");
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    {
+                        updater_builder = updater_builder.target("windows-aarch64-nvenc");
+                    }
+                }
+            }
             app_builder
                 .plugin(tauri_plugin_autostart::Builder::new().build())
+                .plugin(tauri_plugin_process::init())
+                .plugin(updater_builder.build())
                 .manage(message_open::PendingMessageOpen::default())
         }
         #[cfg(not(desktop))]

@@ -34,6 +34,12 @@
       "mobile": [
         { "scheme": ["pax"], "appLink": false }
       ]
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgxNUVBNTFBMjI3MUNEMkEKUldRcXpYRWlHcVZlZ1RWTmRyNXJWK0FyT3c0R2Qwb2ZFNndkdjFyWjBZUzJDbHc5QmRmM28wYzcK",
+      "endpoints": [
+        "https://github.com/carterghill/pax/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {
