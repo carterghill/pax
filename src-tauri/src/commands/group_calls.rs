@@ -89,7 +89,7 @@ pub(crate) async fn ring_group_call(
         .await
         .map_err(|e| e.to_string())?;
     Ok(Ring {
-        event_id: sent.event_id,
+        event_id: sent.response.event_id,
         invitees,
     })
 }
@@ -276,7 +276,7 @@ async fn parse(
             if !active {
                 return None;
             }
-            event.event_id()?
+            event.event_id()?.to_owned()
         } else {
             reference.try_into().ok()?
         }

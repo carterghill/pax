@@ -15,6 +15,7 @@ fn info() -> EncryptionInfo {
     EncryptionInfo {
         sender: UserId::parse(USER).unwrap(),
         sender_device: Some("A".into()),
+        forwarder: None,
         algorithm_info: AlgorithmInfo::OlmV1Curve25519AesSha2 {
             curve25519_public_key_base64: "alice-key".into(),
         },

@@ -212,6 +212,7 @@ async fn empty_upload_in_an_encrypted_room_still_has_an_encrypted_descriptor() {
     let (server, dir, room) = fixture(true).await;
     let (_, size, file) = upload(&server, &dir, &room, "", &[]).await.unwrap();
     assert_eq!(size, 0);
-    assert!(file.unwrap().hashes.contains_key("sha256"));
+    let sha256 = matrix_sdk::ruma::events::room::EncryptedFileHashAlgorithm::Sha256;
+    assert!(file.unwrap().hashes.contains_key(&sha256));
     assert_eq!(server.state.lock().unwrap().media_uploads[0].0, UPLOAD);
 }

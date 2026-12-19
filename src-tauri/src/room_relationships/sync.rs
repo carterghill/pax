@@ -17,7 +17,7 @@ use matrix_sdk::{
     },
     store::StateStoreDataKey,
     sync::{State, SyncResponse},
-    Client, StateChanges,
+    Client, EncryptionState, StateChanges,
 };
 
 const CHECKPOINT: &[u8] = b"pax.space_children.sync_token.v1";
@@ -131,8 +131,16 @@ impl SpaceChildSync {
             Ok(false)
         };
         let previous_token = self.checkpoint.take();
+        let prior_sync_token = client
+            .state_store()
+            .get_kv_data(StateStoreDataKey::SyncToken)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| value.into_sync_token());
         let (response, sticky) = v3::with_sticky(client.sync_once(settings)).await;
         let response = response?;
+        retire_outbound_keys(client, &response, prior_sync_token.as_deref()).await;
         self.rtc
             .apply(client, &response, sticky, crate::voice_presence::now_ms())
             .await;
@@ -197,4 +205,36 @@ async fn save_unlinks(
         }
     }
     Ok(children)
+}
+
+/// Discard outbound Megolm sessions for encrypted rooms after an initial/reset
+/// sync (no prior sync token), a limited sync, or leaving a room, so keys are
+/// retired on disk immediately without forking the SDK.
+async fn retire_outbound_keys(
+    client: &Client,
+    response: &SyncResponse,
+    prior_token: Option<&str>,
+) {
+    if prior_token == Some(response.next_batch.as_str()) {
+        return;
+    }
+    let full_reset = prior_token.is_none();
+    let rooms = response
+        .rooms
+        .joined
+        .iter()
+        .filter(|(_, update)| full_reset || update.timeline.limited)
+        .map(|(room_id, _)| room_id)
+        .chain(response.rooms.left.keys());
+    for room_id in rooms {
+        let Some(room) = client.get_room(room_id) else {
+            continue;
+        };
+        if matches!(room.encryption_state(), EncryptionState::NotEncrypted) {
+            continue;
+        }
+        if let Err(error) = room.discard_room_key().await {
+            log::warn!("Could not discard outbound room key for {room_id}: {error}");
+        }
+    }
 }

@@ -541,7 +541,7 @@ async fn discover(client: &Client) -> Result<Option<Vec<Focus>>, String> {
                 e.status_code.as_u16() == 404
                     || matches!(
                         e.error_kind(),
-                        Some(matrix_sdk::ruma::api::client::error::ErrorKind::Unrecognized)
+                        Some(matrix_sdk::ruma::api::error::ErrorKind::Unrecognized)
                     )
             }) =>
         {
@@ -832,7 +832,7 @@ impl Session {
             .with_request_config(config());
         send_message_event::v3::sticky(txn, LEASE_MS, send)
             .await
-            .map(|sent| sent.event_id)
+            .map(|sent| sent.response.event_id)
             .map_err(|e| format!("MatrixRTC membership failed: {e}"))
     }
 
@@ -862,9 +862,11 @@ impl Session {
             .send_raw(MEMBER, self.content(Some("delayed_leave")))
             .with_transaction_id(&txn)
             .with_request_config(config());
-        let id = send_message_event::v3::delayed(txn, delay, LEASE_MS, send)
-            .await
-            .ok()??;
+        let id = send_message_event::v3::delayed(txn, delay, LEASE_MS, async {
+            send.await.map(|sent| sent.response)
+        })
+        .await
+        .ok()??;
         if id.is_empty() {
             return None;
         }

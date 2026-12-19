@@ -777,7 +777,7 @@ async fn send_subscription(
                 format!("The subscription was sent, but its status could not be saved: {e}")
             })?;
     current.check_revision(settings.revision.as_deref())?;
-    content["subscriptionEventId"] = json!(sent.event_id);
+    content["subscriptionEventId"] = json!(sent.response.event_id);
     content["subscriptionBotUserId"] = json!(settings.provider.bot_user_id);
     room.send_state_event_raw(RSS_FEED_EVENT, "", content)
         .await

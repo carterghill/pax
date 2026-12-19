@@ -356,11 +356,11 @@ mod tests {
             panic!("expected a password challenge");
         };
         let mut auth = Password::new(
-            UserIdentifier::UserIdOrLocalpart(USER.into()),
+            UserIdentifier::from(matrix_sdk::ruma::UserId::parse(USER).unwrap()),
             PASSWORD.into(),
         );
-        auth.session = challenge.session.clone();
-        reset.auth(Some(AuthData::Password(auth))).await.unwrap();
+        auth.session = Some(challenge.session().to_owned());
+        reset.auth(AuthData::Password(auth)).await.unwrap();
         let recovery_key = resetting.encryption().recovery().enable().await.unwrap();
 
         let observing =

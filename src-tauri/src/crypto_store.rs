@@ -15,7 +15,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use matrix_sdk::config::StoreConfig;
+use matrix_sdk::{config::StoreConfig, cross_process_lock::CrossProcessLockConfig};
 use matrix_sdk_sqlite::{
     SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore,
 };
@@ -142,7 +142,7 @@ async fn open_crypto_with(
             );
         }
         drop(
-            SqliteCryptoStore::open_with_key(&staging, Some(&key))
+            SqliteCryptoStore::open_with_key(&staging, Some(key.as_slice()))
                 .await
                 .map_err(store_error)?,
         );
@@ -157,7 +157,7 @@ async fn open_crypto_with(
         .map_err(|_| "Local Matrix store migration was interrupted.")??;
         // Verify that a fresh SDK store can open the copied database before publishing it.
         drop(
-            SqliteCryptoStore::open_with_key(&staging, Some(&key))
+            SqliteCryptoStore::open_with_key(&staging, Some(key.as_slice()))
                 .await
                 .map_err(store_error)?,
         );
@@ -188,7 +188,7 @@ async fn open_protected(
     retire_legacy: bool,
 ) -> Result<SqliteCryptoStore, String> {
     migration::verify_store_key(&protected.join(DATABASE), key)?;
-    let store = SqliteCryptoStore::open_with_key(protected, Some(key))
+    let store = SqliteCryptoStore::open_with_key(protected, Some(key.as_slice()))
         .await
         .map_err(store_error)?;
     if retire_legacy {
@@ -258,7 +258,7 @@ pub(crate) async fn config(
     mode: OpenMode,
 ) -> Result<StoreConfig, String> {
     let crypto = open_crypto(base, root, mode).await?;
-    Ok(StoreConfig::new("main".into())
+    Ok(StoreConfig::new(CrossProcessLockConfig::multi_process("main"))
         .state_store(
             SqliteStateStore::open(root, None)
                 .await

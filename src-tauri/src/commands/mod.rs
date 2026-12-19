@@ -18,6 +18,8 @@ pub mod media_compat;
 pub mod media_files;
 pub mod media_protocol;
 pub mod members;
+#[cfg(test)]
+mod megolm_tests;
 pub mod message_display;
 pub mod message_search;
 pub mod ignored_users;

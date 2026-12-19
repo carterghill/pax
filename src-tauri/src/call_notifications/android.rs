@@ -75,7 +75,7 @@ pub(crate) async fn saved_client(base: &Path) -> Option<Client> {
     let store = crypto_store::config(base, &root, OpenMode::Existing).await.ok()?;
     // A cold push can read the existing device keys. It must not create a new identity
     // or advance the normal sync token before the UI sees the ringing event.
-    let client = Client::builder()
+    let client = crate::commands::auth::client_builder().ok()?
         .homeserver_url(&credentials.homeserver)
         .store_config(store)
         .with_encryption_settings(EncryptionSettings {

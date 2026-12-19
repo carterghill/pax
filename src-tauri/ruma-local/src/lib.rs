@@ -2,8 +2,40 @@
 #![doc(html_logo_url = "https://ruma.dev/images/logo.png")]
 //! Types and traits for working with the [Matrix](https://matrix.org) protocol.
 //!
-//! This crate re-exports things from all of the other ruma crates so you don't
-//! have to manually keep all the versions in sync.
+//! # Getting started
+//!
+//! If you want to build a Matrix client or bot, have a look at [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk#readme).
+//! It builds on Ruma and includes handling of state storage, end-to-end encryption and many other
+//! useful things.
+//!
+//! For homeservers, bridges and harder-to-categorize software that works with Matrix, you're at the
+//! right place. To get started, add `ruma` to your dependencies:
+//!
+//! ```toml
+//! # crates.io release
+//! ruma = { version = "0.15.0", features = ["..."] }
+//! # git dependency
+//! ruma = { git = "https://github.com/ruma/ruma", branch = "main", features = ["..."] }
+//! ```
+//!
+//! You can find a low level Matrix client in the [ruma-client repository](https://github.com/ruma/ruma-client).
+//!
+//! You can also find a small number of examples in our dedicated [ruma-examples repository](https://github.com/ruma/ruma-examples).
+//!
+//! # Status
+//!
+//! Ruma supports all events and REST endpoints of Matrix 1.18.
+//!
+//! Only room versions enforcing canonical JSON (introduced with room version 6) are supported. Room
+//! versions 1 through 5 are supported on a best effort basis, but a missing feature or an
+//! incompatibility with a homeserver implementation are not considered bugs. Clients should be able
+//! to work with those room versions, granted parts of the room might break in some unconventional
+//! cases, but homeservers based on Ruma **should not** advertise support for them.
+//!
+//! # Features
+//!
+//! This crate re-exports things from all of the other ruma crates so you don't have to manually
+//! keep all the versions in sync.
 //!
 //! Which crates are re-exported can be configured through cargo features.
 //!
@@ -14,7 +46,7 @@
 //! > in the serialized representation, as the Matrix specification has a mix of British and
 //! > American English.
 //!
-//! # API features
+//! ## API features
 //!
 //! Depending on which parts of Matrix are relevant to you, activate the following features:
 //!
@@ -29,7 +61,7 @@
 //!   * `client-api-c` -- The Client-Server API optimized for the client side.
 //!   * `client-api-s` -- The Client-Server API optimized for the server side.
 //!
-//! # Compatibility features
+//! ## Compatibility features
 //!
 //! By default, the ruma crates are only able to handle strictly spec-compliant data and behaviour.
 //! However, due to the fact that Matrix is federated, that it is used by various implementations
@@ -44,7 +76,7 @@
 //! Each cargo feature is documented briefly in the cargo manifest of the crate, and more thoroughly
 //! where the feature applies.
 //!
-//! # Convenience features
+//! ## Convenience features
 //!
 //! These features are only useful if you want to use a method that requires it:
 //!
@@ -54,14 +86,16 @@
 //!   * `html-matrix` -- Enables the `matrix` feature of `ruma-html` to parse HTML elements data to
 //!     typed data as suggested by the Matrix Specification.
 //!
-//! # Unstable features
+//! ## Unstable features
 //!
 //! By using these features, you opt out of all semver guarantees Ruma otherwise provides:
 //!
 //! * `unstable-mscXXXX`, where `XXXX` is the MSC number -- Upcoming Matrix features that may be
 //!   subject to change or removal.
+//! * `unstable-uniffi` -- Enables UniFFI bindings by adding conditional `uniffi` derives to _some_
+//!   types. This feature is currently a work in progress and, thus, unstable.
 //!
-//! # Common features
+//! ## Common features
 //!
 //! These submodules are usually activated by the API features when needed:
 //!
@@ -71,16 +105,42 @@
 //!
 //! # Compile-time `cfg` settings
 //!
-//! These settings are accepted at compile time to configure the generated code. They can be set as
-//! `--cfg={key}={value}` using `RUSTFLAGS` or `.cargo/config.toml` (under `[build]` -> `rustflags =
-//! ["..."]`). They can also be configured using an environment variable at compile time, which has
-//! the benefit of not requiring to re-compile the whole dependency chain when their value is
-//! changed.
+//! These settings are accepted at compile time to configure the generated code. They can be set
+//! using the `RUSTFLAGS` environment variable like this:
 //!
-//! * `ruma_identifiers_storage` -- Choose the inner representation of `Owned*` wrapper types for
-//!   identifiers. By default they use [`Box`], setting the value to `Arc` makes them use
-//!   [`Arc`](std::sync::Arc). This can also be configured by setting the `RUMA_IDENTIFIERS_STORAGE`
-//!   environment variable.
+//! ```shell
+//! RUSTFLAGS="--cfg {key}=\"{value}\""
+//! ```
+//!
+//! or in `.cargo/config.toml`:
+//!
+//! ```toml
+//! # General setting for all targets, overridden by per-target `rustflags` setting if set.
+//! [build]
+//! rustflags = ["--cfg", "{key}=\"{value}\""]
+//!
+//! # Per-target setting.
+//! [target.<triple/cfg>]
+//! rustflags = ["--cfg", "{key}=\"{value}\""]
+//! ```
+//!
+//! They can also be configured using an environment variable at compile time, which has the benefit
+//! of not requiring to re-compile the whole dependency chain when their value is changed, like
+//! this:
+//!
+//! ```shell
+//! {UPPERCASE_KEY}="{value}"
+//! ```
+//!
+//! * `ruma_identifiers_storage` -- Choose the inner representation of the identifier types
+//!   generated with the `ruma_id` attribute macro. If the setting is not set or has an unknown
+//!   value, the owned identifiers use a `Box<str>` internally. The following values are also
+//!   supported:
+//!
+//!   * `Arc` -- Use an `Arc<str>`.
+//!
+//!   This setting can also be configured by setting the `RUMA_IDENTIFIERS_STORAGE` environment
+//!   variable.
 //! * `ruma_unstable_exhaustive_types` -- Most types in Ruma are marked as non-exhaustive to avoid
 //!   breaking changes when new fields are added in the specification. This setting compiles all
 //!   types as exhaustive. By enabling this feature you opt out of all semver guarantees Ruma
@@ -106,7 +166,7 @@ pub use ruma_state_res as state_res;
 /// (De)serializable types for various [Matrix APIs][apis] requests and responses and abstractions
 /// for them.
 ///
-/// [apis]: https://spec.matrix.org/latest/#matrix-apis
+/// [apis]: https://spec.matrix.org/v1.19/#matrix-apis
 #[cfg(feature = "api")]
 pub mod api {
     #[cfg(any(feature = "appservice-api-c", feature = "appservice-api-s"))]
@@ -153,6 +213,16 @@ pub mod api {
     pub use ruma_push_gateway_api as push_gateway;
 }
 
+/// Canonical JSON types and related functions.
+pub mod canonical_json {
+    // The assert_to_canonical_json_eq macro is `#[doc(hidden)]` by default to only show it in the
+    // `canonical_json` module instead of at the root of `ruma_common`, so we need to explicitly
+    // inline it where we want it.
+    #[doc(inline)]
+    pub use ruma_common::canonical_json::assert_to_canonical_json_eq;
+    pub use ruma_common::canonical_json::*;
+}
+
 #[doc(no_inline)]
 pub use assign::assign;
 #[doc(no_inline)]
@@ -162,11 +232,7 @@ pub use js_option::JsOption;
 #[cfg(all(feature = "events", feature = "unstable-msc4334"))]
 #[doc(no_inline)]
 pub use language_tags::LanguageTag;
-pub use ruma_common::*;
-#[cfg(feature = "canonical-json")]
-pub use ruma_common::{
-    CanonicalJsonError, CanonicalJsonObject, CanonicalJsonValue, canonical_json,
-};
+pub use ruma_common::{CanonicalJsonError, CanonicalJsonObject, CanonicalJsonValue, *};
 pub use web_time as time;
 
 /// New RTC endpoints used with the SDK's access token and refresh handling.
@@ -187,11 +253,11 @@ pub mod rtc {
             history: { 1.0 => "/_matrix/client/v1/rtc/transports", }
         }
         /// Discover available transports.
-        #[request(error = ruma_client_api::Error)]
+        #[request]
         #[derive(Default)]
         pub struct Request {}
         /// Transports in server preference order.
-        #[response(error = ruma_client_api::Error)]
+        #[response]
         pub struct Response {
             /// Transport-specific settings.
             pub transports: Vec<serde_json::Value>,
@@ -211,7 +277,7 @@ pub mod rtc {
             history: { 1.0 => "/_matrix/client/v1/delayed_events/{delay_id}/{action}", }
         }
         /// Restart, cancel or send a scheduled event.
-        #[request(error = ruma_client_api::Error)]
+        #[request]
         #[derive(Default)]
         pub struct Request {
             /// The server's identifier for the scheduled event.
@@ -222,7 +288,7 @@ pub mod rtc {
             pub action: String,
         }
         /// Successful operation.
-        #[response(error = ruma_client_api::Error)]
+        #[response]
         pub struct Response {}
     }
 
@@ -239,7 +305,7 @@ pub mod rtc {
             history: { 1.0 => "/_matrix/client/v1/rtc/livekit/get_token", }
         }
         /// Request a member-scoped JWT from the user's homeserver.
-        #[request(error = ruma_client_api::Error)]
+        #[request]
         #[derive(Default)]
         pub struct Request {
             /// LiveKit transport and MatrixRTC identifiers.
@@ -247,7 +313,7 @@ pub mod rtc {
             pub body: serde_json::Value,
         }
         /// LiveKit authorization.
-        #[response(error = ruma_client_api::Error)]
+        #[response]
         pub struct Response {
             /// Short-lived LiveKit credential.
             pub jwt: String,

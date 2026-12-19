@@ -11,9 +11,9 @@ use jni::{
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
-        api::client::{
+        api::{
+            client::push::{set_pusher::v3::Request, PusherIds, PusherInit, PusherKind},
             error::{ErrorKind, RetryAfter},
-            push::{set_pusher::v3::Request, PusherIds, PusherInit, PusherKind},
         },
         push::HttpPusherData,
     },
@@ -96,19 +96,15 @@ async fn remove_pusher(client: &Client, pushkey: String) -> Result<(), HttpError
 }
 
 fn retry_after(error: &HttpError) -> Option<Duration> {
-    match error.client_api_error_kind() {
-        Some(ErrorKind::LimitExceeded {
-            retry_after: Some(RetryAfter::Delay(delay)),
-        }) => Some(*delay),
-        Some(ErrorKind::LimitExceeded {
-            retry_after: Some(RetryAfter::DateTime(deadline)),
-        }) => Some(
-            deadline
-                .duration_since(SystemTime::now())
-                .unwrap_or_default(),
-        ),
-        _ => None,
-    }
+    let ErrorKind::LimitExceeded(limit) = error.client_api_error_kind()? else {
+        return None;
+    };
+    limit.retry_after.map(|retry| match retry {
+        RetryAfter::Delay(delay) => delay,
+        RetryAfter::DateTime(deadline) => deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    })
 }
 
 fn retry_request(

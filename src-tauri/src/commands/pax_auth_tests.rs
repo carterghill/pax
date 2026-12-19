@@ -641,7 +641,7 @@ pub(crate) async fn client(home: &str, path: &Path, session: SavedSession) -> Cl
 }
 
 pub(crate) async fn client_without_sync(home: &str, path: &Path, session: SavedSession) -> Client {
-    let builder = Client::builder()
+    let builder = crate::commands::auth::client_builder().unwrap()
         .homeserver_url(home)
         .sqlite_store(path, None)
         .request_config(RequestConfig::new().disable_retry())

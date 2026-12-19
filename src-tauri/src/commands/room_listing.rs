@@ -488,6 +488,19 @@ pub(super) mod tests {
             json!({"join": {SPACE: {"state_after":{"events":[child_event("$missed", json!({"via":null}))]}}}}),
         );
         sdk.sync_once(Default::default()).await.unwrap();
+        // 0.21 now saves the unlink. Recreate the stale 0.16 store explicitly,
+        // while keeping the old sync cursor to exercise recovery on restart.
+        let (links, incomplete) = read_joined_space_children(&sdk.joined_rooms()).await;
+        assert!(incomplete.is_empty() && links[SPACE].is_empty());
+        let previous: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncStateEvent> =
+            serde_json::from_value(child_event("$relink", json!({"via":["example.org"]}))).unwrap();
+        let mut stale = matrix_sdk::StateChanges::default();
+        stale.add_state_event(
+            &RoomId::parse(SPACE).unwrap(),
+            previous.deserialize().unwrap(),
+            previous,
+        );
+        sdk.state_store().save_changes(&stale).await.unwrap();
         assert_eq!(
             read_joined_space_children(&sdk.joined_rooms()).await.0[SPACE].len(),
             1

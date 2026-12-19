@@ -3,9 +3,9 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use matrix_sdk::ruma::{
     api::client::{
         account::request_openid_token,
-        error::ErrorKind,
         membership::{invite_user, Invite3pidInit},
     },
+    api::error::ErrorKind,
     matrix_uri::{MatrixId, UriAction},
     room::JoinRuleSummary,
     thirdparty::Medium,

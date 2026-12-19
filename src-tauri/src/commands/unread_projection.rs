@@ -123,7 +123,7 @@ async fn scan_unread(
     for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
             if let Some((id, _)) = room
-                .load_user_receipt(kind.clone(), thread, me)
+                .load_user_receipt(kind.clone(), &thread, me)
                 .await
                 .ok()?
             {
@@ -148,14 +148,14 @@ async fn scan_unread(
                 && direct_calls::call_id_for_event(&event, encrypted)
                     .or_else(|| super::matrix_voip::call_notice_id(&event, room))
                     .is_some_and(|id| handled_calls.contains(&id));
-            if receipts.contains(&id) {
+            if receipts.contains(id) {
                 scan.complete = true;
                 // The receipt can arrive before the server's unread totals
                 // have caught up. Still project the events newer than it.
                 scan.contains_handled_call |= handled_call;
                 return Some(scan);
             }
-            if !seen.insert(id)
+            if !seen.insert(id.to_owned())
                 || event
                     .raw()
                     .get_field::<String>("sender")

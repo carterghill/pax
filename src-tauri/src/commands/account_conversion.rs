@@ -219,7 +219,7 @@ pub(super) async fn check_store_migration(
     }
     // Another installation can start the switch. Check its journal using a
     // memory-only client before opening or writing the persistent crypto store.
-    let probe = Client::builder()
+    let probe = auth::client_builder()?
         .homeserver_url(home)
         .build()
         .await

@@ -228,7 +228,7 @@ async fn timeline_uses_keys_from_backup_before_returning_placeholders() {
         let backed_up_key = json!({"algorithm": "m.megolm.v1.aes-sha2", "sender_key": sender_key,
             "session_key": session_key.to_base64(),
             "sender_claimed_keys": {"ed25519": Ed25519Keypair::new().public_key().to_base64()}});
-        let data = backup.encrypt(backed_up_key.to_string().as_bytes());
+        let data = backup.encrypt(backed_up_key.to_string().as_bytes()).unwrap();
         state.route_overrides.insert(
             ("GET".into(), format!("/_matrix/client/v3/room_keys/keys/{ROOM}/{session_id}")),
             (200, json!({"first_message_index": 0, "forwarded_count": 0, "is_verified": false,

@@ -4,11 +4,11 @@ use matrix_sdk_store_encryption::StoreCipher;
 use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags, TransactionBehavior};
 use zeroize::Zeroizing;
 
-// These are the encodings used by matrix-sdk-sqlite 0.16.1's crypto store.
+// These are the encodings used by matrix-sdk-sqlite 0.21.0's crypto store.
 // The SDK hashes lookup columns in a table-specific domain and encrypts values
 // after serialization. Public database metadata and replay hashes use SQLite
 // directly. A schema change needs an explicit review before migrating it.
-const VERSION: &[u8] = &[13];
+const VERSION: &[u8] = &[19];
 
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -76,7 +76,12 @@ const TABLES: &[Table] = &[
     Table {
         name: "key_requests",
         hash_domain: "key_requests",
-        columns: &[("request_id", Hash), ("sent_out", Plain), ("data", Secret)],
+        columns: &[
+            ("request_id", Hash),
+            ("sent_out", Plain),
+            ("data", Secret),
+            ("info", Hash),
+        ],
     },
     Table {
         name: "room_settings",
@@ -99,9 +104,19 @@ const TABLES: &[Table] = &[
         ],
     },
     Table {
-        name: "secrets",
-        hash_domain: "secrets",
-        columns: &[("secret_name", Hash), ("data", Secret)],
+        name: "secrets_inbox",
+        hash_domain: "secrets_inbox",
+        columns: &[("secret_name", Hash), ("secret", Secret)],
+    },
+    Table {
+        name: "room_key_backups_fully_downloaded",
+        hash_domain: "room_key_backups_fully_downloaded",
+        columns: &[("room_id", Hash)],
+    },
+    Table {
+        name: "rooms_pending_key_bundle",
+        hash_domain: "rooms_pending_key_bundle",
+        columns: &[("room_id", Hash), ("data", Secret)],
     },
     Table {
         name: "received_room_key_bundle",

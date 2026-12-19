@@ -182,13 +182,11 @@ async fn prepare_new_recovery(client: &Client, password: &str) -> Result<(), Str
                 return Err("This account requires a verification method Pax does not support for this action yet.".into());
             };
             let mut auth = Password::new(
-                UserIdentifier::UserIdOrLocalpart(
-                    client.user_id().ok_or("Not signed in")?.to_string(),
-                ),
+                UserIdentifier::from(client.user_id().ok_or("Not signed in")?.to_owned()),
                 password.into(),
             );
-            auth.session = challenge.session.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(30), handle.auth(Some(AuthData::Password(auth)))).await
+            auth.session = Some(challenge.session().to_owned());
+            tokio::time::timeout(std::time::Duration::from_secs(30), handle.auth(AuthData::Password(auth))).await
                 .map_err(|_| "Encryption verification timed out. Retry on this same device.")?
                 .map_err(|_| "The homeserver could not verify the new identity. Check your Matrix password and retry on this device.")?;
         }

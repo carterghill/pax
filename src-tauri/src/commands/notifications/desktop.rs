@@ -85,7 +85,7 @@ fn message(
             .unwrap_or("New message"),
     };
     Some(Message {
-        event_id: event.event_id(),
+        event_id: event.event_id().map(ToOwned::to_owned),
         sender,
         body: truncate(body, 200),
         earns_badge: earns_badge(event.push_actions().unwrap_or_default()),
@@ -299,7 +299,7 @@ mod tests {
     fn push_notifications_and_keyword_highlights_show_once_per_message() {
         let batch = [
             candidate("ordinary", vec![]),
-            candidate("keyword", vec![Action::SetTweak(Tweak::Highlight(true))]),
+            candidate("keyword", vec![Action::SetTweak(Tweak::Highlight(true.into()))]),
             candidate("notification", vec![Action::Notify]),
         ];
         let (banners, generic) = select_banners(&batch, NotificationLevel::AllMentions, false, 2);

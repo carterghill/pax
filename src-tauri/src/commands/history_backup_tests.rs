@@ -22,7 +22,7 @@ impl Drop for TestDir {
 }
 
 async fn client(path: &Path, device: &str) -> Client {
-    let client = Client::builder()
+    let client = crate::commands::auth::client_builder().unwrap()
         .homeserver_url("http://127.0.0.1:9")
         .server_versions([MatrixVersion::V1_11])
         .request_config(RequestConfig::new().disable_retry())

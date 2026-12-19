@@ -433,7 +433,8 @@ async fn target_version(
     current: Option<RoomVersionId>,
 ) -> Result<Option<RoomVersionId>, String> {
     let caps = client
-        .get_capabilities()
+        .homeserver_capabilities()
+        .room_versions()
         .await
         .map_err(|e| fmt_error_chain(&e))?;
     let current = current
@@ -441,7 +442,6 @@ async fn target_version(
         .and_then(|version| version.as_str().parse::<u32>().ok());
     // Official numeric versions are the choices Pax offers for upgrades.
     Ok(caps
-        .room_versions
         .available
         .into_iter()
         .filter_map(|(version, stability)| {
@@ -572,11 +572,12 @@ async fn perform_upgrade(
     } else {
         let supported = ac
             .client
-            .get_capabilities()
+            .homeserver_capabilities()
+            .room_versions()
             .await
             .map_err(|e| fmt_error_chain(&e))?;
         if old.version().as_ref() == Some(&version)
-            || supported.room_versions.available.get(&version)
+            || supported.available.get(&version)
                 != Some(&RoomVersionStability::Stable)
         {
             return Err(

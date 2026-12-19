@@ -26,10 +26,13 @@ fn directory() -> TestDir {
 }
 
 async fn device(store: SqliteCryptoStore) -> Client {
-    let client = Client::builder()
+    let client = crate::commands::auth::client_builder()
+        .unwrap()
         .homeserver_url("http://127.0.0.1:9")
         .server_versions([MatrixVersion::V1_11])
-        .store_config(StoreConfig::new("main".into()).crypto_store(store))
+        .store_config(
+            StoreConfig::new(CrossProcessLockConfig::multi_process("main")).crypto_store(store),
+        )
         .build()
         .await
         .unwrap();
@@ -83,6 +86,21 @@ async fn preserves_the_device_and_room_keys_and_reopens_the_encrypted_store_offl
     let old_record = raw_account(&legacy);
     drop(original);
 
+    // Recreate the 0.16.1 layout in this disposable database. The SDK must
+    // upgrade it before Pax can copy the account and room keys to protected storage.
+    Connection::open(&legacy)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE room_key_backups_fully_downloaded;
+             DROP TABLE rooms_pending_key_bundle;
+             DROP TABLE secrets_inbox;
+             CREATE TABLE secrets (secret_name BLOB NOT NULL, data BLOB NOT NULL);
+             DROP INDEX key_request_info_idx;
+             ALTER TABLE key_requests DROP COLUMN info;
+             UPDATE kv SET value = X'0D' WHERE key = 'version';",
+        )
+        .unwrap();
+
     let during_conversion = open_crypto_with(&dir.0, &root, OpenMode::DeferMigration, wrong_key)
         .await
         .unwrap();
@@ -134,6 +152,76 @@ async fn preserves_the_device_and_room_keys_and_reopens_the_encrypted_store_offl
         .unwrap();
     assert_eq!(duplicate.total_count, 1);
     assert_eq!(duplicate.imported_count, 0);
+}
+
+#[tokio::test]
+async fn migration_preserves_secret_and_room_lookups_added_since_schema_13() {
+    use matrix_sdk::ruma::{
+        events::secret::request::SecretName, room_id, MilliSecondsSinceUnixEpoch, TransactionId,
+    };
+    use matrix_sdk_crypto::store::{
+        types::{Changes, RoomPendingKeyBundleDetails, SecretsInboxItem},
+        CryptoStore, GossipRequest,
+    };
+
+    let dir = directory();
+    let root = dir.0.join("legacy");
+    let room = room_id!("!keys:example.org");
+    let inviter = user_id!("@bob:example.org");
+    let timestamp = MilliSecondsSinceUnixEpoch::now();
+    let request = GossipRequest {
+        request_recipient: user_id!("@alice:example.org").to_owned(),
+        request_id: TransactionId::new(),
+        info: SecretName::RecoveryKey.into(),
+        sent_out: true,
+    };
+    let mut changes = Changes::default();
+    changes.key_requests.push(request.clone());
+    changes.secrets.push(SecretsInboxItem {
+        secret_name: SecretName::RecoveryKey,
+        secret: Zeroizing::new("test-only-secret".to_owned()),
+    });
+    changes
+        .room_key_backups_fully_downloaded
+        .insert(room.to_owned());
+    changes.rooms_pending_key_bundle.insert(
+        room.to_owned(),
+        Some(RoomPendingKeyBundleDetails {
+            room_id: room.to_owned(),
+            invite_accepted_at: timestamp,
+            inviter: inviter.to_owned(),
+        }),
+    );
+    let store = SqliteCryptoStore::open(&root, None).await.unwrap();
+    store.save_changes(changes).await.unwrap();
+    drop(store);
+
+    // Query the published store via the SDK. A wrong table hash domain can
+    // pass byte-for-byte copy verification but make records undiscoverable.
+    let store = open_crypto_with(&dir.0, &root, OpenMode::Migrate, key)
+        .await
+        .unwrap();
+    let restored = store
+        .get_secret_request_by_info(&request.info)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.request_id, request.request_id);
+    assert!(restored.sent_out);
+    let secrets = store
+        .get_secrets_from_inbox(&SecretName::RecoveryKey)
+        .await
+        .unwrap();
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].as_str(), "test-only-secret");
+    assert!(store.has_downloaded_all_room_keys(room).await.unwrap());
+    let details = store
+        .get_pending_key_bundle_details_for_room(room)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(details.inviter, inviter);
+    assert_eq!(details.invite_accepted_at, timestamp);
 }
 
 #[tokio::test]

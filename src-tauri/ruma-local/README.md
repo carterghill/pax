@@ -1,9 +1,18 @@
-# Ruma compatibility layer
+# ruma
 
-This is the MIT-licensed Ruma 0.14.1 facade with two endpoint definitions adapted from ruma-client-api 0.22.1. The remaining types come from the upstream crates. Pax pins this version through Cargo so matrix-sdk 0.16.1 continues to own Megolm encryption, token refresh, and the sole incremental sync stream.
+[![crates.io page](https://img.shields.io/crates/v/ruma.svg)](https://crates.io/crates/ruma)
+[![docs.rs page](https://docs.rs/ruma/badge.svg)](https://docs.rs/ruma/)
+![license: MIT](https://img.shields.io/crates/l/ruma.svg)
 
-- `src/sync.rs` captures the outer sticky metadata and out-of-timeline events for the duration of one sync.
-- `src/send.rs` applies sticky or delayed scheduling to one explicit transaction after SDK encryption. Ordinary sends use the upstream response parser.
-- `src/lib.rs` adds the transport, token and delayed-event management requests.
+Types and traits for working with the Matrix protocol.
 
-Remove the patch when the SDK provides equivalent stable send, sync and transport APIs. The MatrixRTC integration tests cover both encrypted and clear room requests.
+This crate re-exports things from all of the other ruma crates so you don't
+have to manually keep all the versions in sync.
+
+Which crates are re-exported can be configured through cargo features.
+Depending on which parts of Matrix are relevant to you, activate the
+following features:
+
+- `client-api` for the client-server API
+- `federation-api` for the server-server (federation) API
+- `appservice-api` for the application service API

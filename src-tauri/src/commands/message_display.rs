@@ -68,7 +68,7 @@ pub(super) fn reply_to_from_message_relation(
     rel: &Option<Relation<RoomMessageEventContentWithoutRelation>>,
 ) -> Option<MessageReplyTo> {
     let event_id: String = match rel {
-        Some(Relation::Reply { in_reply_to }) => in_reply_to.event_id.to_string(),
+        Some(Relation::Reply(reply)) => reply.in_reply_to.event_id.to_string(),
         Some(Relation::Thread(t)) => t.in_reply_to.as_ref().map(|i| i.event_id.to_string())?,
         _ => return None,
     };

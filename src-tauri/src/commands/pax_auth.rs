@@ -580,7 +580,7 @@ pub async fn bootstrap_identity(client: &Client, credential: &str) -> Result<(),
             return Err("Enter your account password to finish setting up encryption.".into());
         }
         let mut auth = Password::new(
-            UserIdentifier::UserIdOrLocalpart(client.user_id().ok_or("Not logged in")?.to_string()),
+            UserIdentifier::from(client.user_id().ok_or("Not logged in")?.to_owned()),
             credential.to_owned(),
         );
         auth.session = challenge.session.clone();

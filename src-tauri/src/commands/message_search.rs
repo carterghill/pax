@@ -92,6 +92,7 @@ async fn search_events(
     );
     let mut request = client
         .http_client()
+        .raw()
         .post(url)
         .bearer_auth(client.access_token().ok_or("Not signed in")?)
         .json(&serde_json::json!({"search_categories": {"room_events": criteria}}));

@@ -6,7 +6,7 @@ use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::authentication::SessionTokens;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
-use matrix_sdk::ruma::api::client::error::ErrorKind;
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::{Client, HttpError, RefreshTokenError, SessionMeta};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -292,8 +292,8 @@ fn session_end(error: &HttpError) -> Option<SessionEnd> {
     };
     let response = error.as_client_api_error()?;
     match (response.status_code.as_u16(), response.error_kind()) {
-        (401, Some(ErrorKind::UnknownToken { soft_logout: true })) => Some(SessionEnd::SoftLogout),
-        (401, Some(ErrorKind::UnknownToken { soft_logout: false })) => Some(SessionEnd::Revoked),
+        (401, Some(ErrorKind::UnknownToken(data))) if data.soft_logout => Some(SessionEnd::SoftLogout),
+        (401, Some(ErrorKind::UnknownToken(_))) => Some(SessionEnd::Revoked),
         (401, Some(ErrorKind::UserLocked)) => Some(SessionEnd::AccountLocked),
         (401, Some(_)) if refreshing => Some(SessionEnd::Revoked),
         _ => None,
@@ -643,7 +643,8 @@ async fn transfer_previous_room_keys(
                 // bootstrap an identity or create backups using an old token.
                 let config =
                     crypto_store::config(&app_data_dir(app)?, &path, OpenMode::Existing).await?;
-                let old = Client::builder().homeserver_url(&creds.homeserver)
+                let old = client_builder()?
+                    .homeserver_url(&creds.homeserver)
                     .store_config(config).build().await
                     .map_err(|e| format!("Could not open your previous encryption keys. The original store has been kept: {}", fmt_error_chain(&e)))?;
                 old.restore_session(MatrixSession {
@@ -746,6 +747,27 @@ fn reusable_login_store(
     ))
 }
 
+/// Keep foreground, recovery and background clients on the same privacy and TLS settings.
+pub(crate) fn client_builder() -> Result<matrix_sdk::ClientBuilder, String> {
+    // Preserve Pax's pre-0.17 policy when inviting someone to an encrypted room.
+    let builder = Client::builder().with_enable_share_history_on_invite(false);
+
+    // reqwest 0.13 defaults to a JVM verifier on Android. Use the bundled
+    // Mozilla roots as before, including for cold notification starts.
+    #[cfg(target_os = "android")]
+    let builder = {
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|cert| reqwest13::Certificate::from_der(cert.as_ref()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Could not load the bundled Matrix TLS certificates.")?;
+        builder
+            .disable_built_in_root_certificates()
+            .add_root_certificates(roots)
+    };
+    Ok(builder)
+}
+
 /// Build a matrix-sdk Client with automatic retries for transient failures
 /// (DNS hiccups, brief network outages). Tries up to 3 times with increasing
 /// delays before giving up.
@@ -756,7 +778,7 @@ async fn build_client_for_mode(
 ) -> Result<Client, String> {
     let mut last_err = String::new();
     for attempt in 0u64..3 {
-        match Client::builder()
+        match client_builder()?
             .homeserver_url(homeserver)
             .store_config(store.clone())
             .handle_refresh_tokens()
@@ -1554,7 +1576,7 @@ pub async fn restore_session(
     let saved = creds.session.as_ref().ok_or("No saved session")?;
     let store_dir = creds.sqlite_store_dir.as_deref().unwrap_or("matrix_store");
 
-    let probe = Client::builder()
+    let probe = client_builder()?
         .homeserver_url(&creds.homeserver)
         .handle_refresh_tokens()
         .build()
@@ -1667,7 +1689,7 @@ mod encryption_tests {
     }
 
     async fn refresh_test_client(server: &Server, session: &SavedSession, path: &Path) -> Client {
-        let client = Client::builder()
+        let client = client_builder().unwrap()
             .homeserver_url(&server.home)
             .request_config(RequestConfig::default().disable_retry())
             .handle_refresh_tokens()
@@ -1923,7 +1945,7 @@ mod encryption_tests {
     }
 
     async fn client(path: &std::path::Path, user: &str, device: &str) -> Client {
-        let client = Client::builder()
+        let client = client_builder().unwrap()
             .homeserver_url("http://127.0.0.1:9")
             .server_versions([MatrixVersion::V1_11])
             .request_config(RequestConfig::new().disable_retry())

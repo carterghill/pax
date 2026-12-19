@@ -12,7 +12,7 @@ use tokio_util::io::{ReaderStream, SyncIoBridge};
 
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, RoomMessageEventContent};
-use matrix_sdk::ruma::events::room::{EncryptedFile, EncryptedFileInit, MediaSource};
+use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedUserId, UInt, UserId};
 use matrix_sdk::{Client, EncryptionState, Room};
 use matrix_sdk_crypto::AttachmentEncryptor;
@@ -262,9 +262,9 @@ fn audio_message_serializes_duration_caption_and_encrypted_source() {
 
     let file = serde_json::from_value(serde_json::json!({
         "url": "mxc://example.org/recording",
-        "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR", "k": "AA", "ext": true },
-        "iv": "AA",
-        "hashes": { "sha256": "AA" },
+        "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR", "k": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ext": true },
+        "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+        "hashes": { "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
         "v": "v2"
     }))
     .unwrap();
@@ -436,7 +436,7 @@ enum AttachmentMode {
 impl AttachmentMode {
     async fn for_room(room: &Room) -> Result<Self, String> {
         use matrix_sdk::ruma::{
-            api::client::{error::ErrorKind, state::get_state_event_for_key::v3::Request},
+            api::{error::ErrorKind, client::state::get_state_event_for_key::v3::Request},
             events::StateEventType,
         };
 
@@ -577,16 +577,11 @@ async fn upload_staged_attachment(
         let info = task
             .await
             .map_err(|e| format!("Attachment encryption failed: {e}"))??;
-        Some(
-            EncryptedFileInit {
-                url: content_uri.clone().into(),
-                key: info.key,
-                iv: info.iv,
-                hashes: info.hashes,
-                v: info.version,
-            }
-            .into(),
-        )
+        Some(EncryptedFile::new(
+            content_uri.clone().into(),
+            info.encryption_info,
+            info.hashes,
+        ))
     } else {
         None
     };
@@ -737,7 +732,7 @@ async fn send_file_message_impl(
         .await
         .map_err(|e| format!("Failed to send file message: {}", fmt_error_chain(&e)))?;
 
-    Ok(response.event_id.to_string())
+    Ok(response.response.event_id.to_string())
 }
 
 /// Upload only (emits `room-file-upload-progress`). Reads bytes from the on-disk staging file

@@ -38,26 +38,28 @@ tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Default includes `native-tls` (OpenSSL); use `rustls-tls` for Android cross-builds.
-# 0.16.1 fixes the SDK's recursion-limit overflow with Rust 1.94.
-matrix-sdk = { version = "0.16.1", default-features = false, features = [
+# Keep the SDK, crypto and store versions together.
+matrix-sdk = { version = "=0.21.0", default-features = false, features = [
   "e2e-encryption",
   "experimental-send-custom-to-device",
   "automatic-room-key-forwarding",
   "sqlite",
-  "rustls-tls",
+  "rustls-aws-lc-rs",
 ] }
-matrix-sdk-crypto = "=0.16.1"
-matrix-sdk-sqlite = "=0.16.1"
-matrix-sdk-store-encryption = "=0.16.1"
+matrix-sdk-crypto = "=0.21.0"
+matrix-sdk-sqlite = "=0.21.0"
+matrix-sdk-store-encryption = "=0.21.0"
+# Enable JSON and query parameters on the SDK's HTTP client for room search.
+reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["json", "query"] }
 rmp-serde = "1.3"
-rusqlite = "0.37"
+rusqlite = "0.43"
 tokio = { version = "1", features = ["full"] }
-libsqlite3-sys = { version = "0.35", features = ["bundled"] }
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 data-encoding = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = [
   "json",
+  "stream",
   "rustls-tls",
 ] }
 kuchikiki = "=0.8.8-speedreader"
@@ -135,7 +137,8 @@ gstreamer-pbutils = "0.24"
 livekit = { version = "0.7", features = ["rustls-tls-native-roots"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-# Use the bundled public CA roots for LiveKit's Rust WebSocket client on Android.
+# Use bundled public CA roots for the Matrix and LiveKit clients on Android.
+webpki-root-certs = "1"
 livekit = { version = "0.7", features = ["rustls-tls-webpki-roots"] }
 jni = "0.21"
 

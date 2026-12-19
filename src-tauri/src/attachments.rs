@@ -362,8 +362,11 @@ mod tests {
         let MediaSource::Encrypted(file) = &mut params.source else {
             unreachable!()
         };
-        file.key.k =
-            serde_json::from_value(json!("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB")).unwrap();
+        let matrix_sdk::ruma::events::room::EncryptedFileInfo::V2(info) = &mut file.info else {
+            panic!("Expected a v2 encrypted attachment");
+        };
+        info.k =
+            serde_json::from_value(json!("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE")).unwrap();
         assert_ne!(request_key(&params).unwrap(), first_key);
         let restored: MediaRequestParameters = serde_json::from_value(changed.take()).unwrap();
         assert_eq!(request_key(&restored).unwrap(), first_key);

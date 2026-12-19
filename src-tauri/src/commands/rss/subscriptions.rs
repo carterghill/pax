@@ -146,7 +146,7 @@ impl RssRoom {
 
         tokio::time::timeout(REPLY_TIMEOUT, async {
             while let Some((event_id, response)) = replies.recv().await {
-                if event_id == sent.event_id.as_str() {
+                if event_id == sent.response.event_id.as_str() {
                     return Ok(response);
                 }
             }

@@ -17,6 +17,7 @@ use matrix_sdk::ruma::events::relation::Annotation;
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::room::member::OriginalSyncRoomMemberEvent;
+use matrix_sdk::ruma::events::room::message::AddMentions;
 use matrix_sdk::ruma::events::room::message::OriginalSyncRoomMessageEvent;
 use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
@@ -915,6 +916,7 @@ pub async fn send_message(
         let reply = Reply {
             event_id: eid,
             enforce_thread: EnforceThread::MaybeThreaded,
+            add_mentions: AddMentions::Yes,
         };
         room.make_reply_event(without, reply)
             .await
@@ -1519,7 +1521,7 @@ pub async fn send_rss_thread_reply(
         .send(content)
         .await
         .map_err(|e| format!("Failed to send reply: {}", fmt_error_chain(&e)))?;
-    Ok(response.event_id.to_string())
+    Ok(response.response.event_id.to_string())
 }
 
 #[cfg(test)]

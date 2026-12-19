@@ -9,7 +9,10 @@ use matrix_sdk::{
     config::RequestConfig,
     ruma::{
         api::client::push::{get_pushrule, set_pushrule},
-        push::{Action, NewConditionalPushRule, NewPushRule, PushCondition, RuleKind, Tweak},
+        push::{
+            Action, EventMatchConditionData, NewConditionalPushRule, NewPushRule, PushCondition,
+            RuleKind, Tweak,
+        },
     },
     Client,
 };
@@ -94,10 +97,10 @@ async fn ensure_call_rule(client: &Client) {
 
     let rule = NewConditionalPushRule::new(
         rule_id.to_owned(),
-        vec![PushCondition::EventMatch {
-            key: "type".into(),
-            pattern: rule_id.into(),
-        }],
+        vec![PushCondition::EventMatch(EventMatchConditionData::new(
+            "type".into(),
+            rule_id.into(),
+        ))],
         vec![
             Action::Notify,
             Action::SetTweak(Tweak::Sound("ring".into())),

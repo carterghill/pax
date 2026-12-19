@@ -6,8 +6,8 @@ pub mod v3 {
     use ruma_common::{
         MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId,
         api::{
-            EndpointError, IncomingResponse, auth_scheme::AccessToken,
-            error::FromHttpResponseError, request,
+            IncomingResponse, auth_scheme::AccessToken,
+            error::DeserializationError, request,
         },
         metadata,
         serde::Raw,
@@ -26,7 +26,7 @@ pub mod v3 {
     }
 
     /// Request type for the `create_message_event` endpoint.
-    #[request(error = ruma_client_api::Error)]
+    #[request]
     pub struct Request {
         /// The room to send the event to.
         #[ruma_api(path)]
@@ -84,19 +84,14 @@ pub mod v3 {
     // The SDK logs an event ID for every send. Delayed sends only have a
     // delay ID, so keep the log marker private to the scoped adapter below.
     impl IncomingResponse for Response {
-        type EndpointError = ruma_client_api::Error;
+        type EndpointError = ruma_common::api::error::Error;
 
-        fn try_from_http_response<T: AsRef<[u8]>>(
-            response: http::Response<T>,
-        ) -> Result<Self, FromHttpResponseError<Self::EndpointError>> {
+        fn try_from_http_response_inner(
+            response: http::Response<&[u8]>,
+        ) -> Result<Self, DeserializationError> {
             if DELAY.try_with(|_| ()).is_err() {
-                return ruma_client_api::message::send_message_event::v3::Response::try_from_http_response(response)
+                return ruma_client_api::message::send_message_event::v3::Response::try_from_http_response_inner(response)
                     .map(|r| Self::new(r.event_id));
-            }
-            if response.status().as_u16() >= 400 {
-                return Err(FromHttpResponseError::Server(
-                    Self::EndpointError::from_http_response(response),
-                ));
             }
             #[derive(serde::Deserialize)]
             struct Scheduled {
