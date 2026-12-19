@@ -129,6 +129,19 @@ async fn build_room_info(
         name = direct_chat_display_name(room).await.unwrap_or(name);
     }
 
+    let join_rule = room.join_rule().and_then(|rule| {
+        use matrix_sdk::ruma::events::room::join_rules::JoinRule;
+        match rule {
+            JoinRule::Public => Some("public".to_string()),
+            JoinRule::Invite => Some("invite".to_string()),
+            JoinRule::Knock => Some("knock".to_string()),
+            JoinRule::Restricted(_) => Some("restricted".to_string()),
+            JoinRule::KnockRestricted(_) => Some("knock_restricted".to_string()),
+            JoinRule::Private => Some("private".to_string()),
+            _ => None,
+        }
+    });
+
     RoomInfo {
         id: room_id_str,
         name,
@@ -136,6 +149,7 @@ async fn build_room_info(
         avatar_url,
         is_space: room.is_space(),
         is_encrypted: room.encryption_state().is_encrypted(),
+        join_rule,
         parent_space_ids,
         space_children_incomplete: false,
         space_child_orders,

@@ -20,6 +20,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig } from "../context/MediaPreviewContext";
 import { Room } from "../types/matrix";
 import type { RoomMembersChangedPayload } from "../types/matrix";
 import type { RoomsChangedPayload } from "../types/roomsChanged";
@@ -1565,9 +1566,11 @@ function RoomRow({
 }) {
   const [hovered, setHovered] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const { canShowInviteAvatar } = useMediaPreviewConfig();
   const isVoice = room.roomType === VOICE_ROOM_TYPE;
   const isJoined = room.membership === "joined";
   const isInvited = room.membership === "invited";
+  const hideInviteAvatar = isInvited && !canShowInviteAvatar(room.id);
   const canJoin = !isJoined;
   const isDm = room.isDirect === true;
   const peerUserId = isDm ? room.dmPeerUserId : null;
@@ -1612,9 +1615,10 @@ function RoomRow({
             userId={peerUserId}
             displayName={dmTitle}
             avatarUrlHint={room.avatarUrl}
+            hideImage={hideInviteAvatar}
             size={36}
           />
-        ) : roomAvatar && !imageFailed ? (
+        ) : !hideInviteAvatar && roomAvatar && !imageFailed ? (
           <img
             src={avatarSrc(roomAvatar)}
             alt={dmTitle}

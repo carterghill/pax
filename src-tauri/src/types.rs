@@ -24,6 +24,9 @@ pub struct RoomInfo {
     pub avatar_url: Option<String>,
     pub is_space: bool,
     pub is_encrypted: bool,
+    /// Matrix `m.room.join_rules` value ("public", "invite", "knock", "restricted", "knock_restricted", "private"), if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_rule: Option<String>,
     pub parent_space_ids: Vec<String>,
     /// On a joined space, the local state read could not confirm all child links.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

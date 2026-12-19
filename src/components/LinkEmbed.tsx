@@ -1,7 +1,8 @@
 import { useState, useEffect, useId, useRef, type CSSProperties } from "react";
 import { invoke, convertFileSrc, isTauri } from "@tauri-apps/api/core";
-import { Play, ExternalLink, AlertCircle } from "lucide-react";
+import { Play, ExternalLink, AlertCircle, Eye, EyeOff } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig, useRoomMediaScope } from "../context/MediaPreviewContext";
 import type { EmbedInfo, IframeEmbed } from "../utils/urlEmbed";
 
 /* ------------------------------------------------------------------ */
@@ -20,6 +21,8 @@ interface LinkEmbedProps {
   embed: EmbedInfo;
   /** The original URL the user posted (for the "open" fallback link). */
   href: string;
+  /** Stable key for remembering per-item reveal/hide overrides. */
+  itemKey?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -590,9 +593,68 @@ function MetadataEmbedView({
 /*  Main export                                                        */
 /* ------------------------------------------------------------------ */
 
-export default function LinkEmbed({ embed, href }: LinkEmbedProps) {
-  if (embed.kind === "iframe") {
-    return <IframeEmbedView key={embed.src} embed={embed} href={href} />;
+export default function LinkEmbed({ embed, href, itemKey }: LinkEmbedProps) {
+  const { palette, spacing, typography } = useTheme();
+  const { isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
+  const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
+  const key = itemKey ?? `embed:${href}`;
+  const allowed = isExternalPreviewAllowed(roomId, joinRule, isEncrypted, key);
+
+  if (!allowed) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOverride(key, true)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: spacing.unit * 1.5,
+          alignSelf: "flex-start",
+          padding: `${spacing.unit * 1.25}px ${spacing.unit * 2.5}px`,
+          borderRadius: spacing.unit * 1.5,
+          border: `1px solid ${palette.border}`,
+          backgroundColor: palette.bgTertiary,
+          color: palette.textSecondary,
+          fontFamily: typography.fontFamily,
+          fontSize: typography.fontSizeSmall,
+          cursor: "pointer",
+        }}
+      >
+        <Eye size={14} aria-hidden />
+        <span>
+          {isEncrypted ? "Load external preview" : "Show link preview"}
+        </span>
+      </button>
+    );
   }
-  return <MetadataEmbedView embed={embed} href={href} />;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: spacing.unit * 0.5 }}>
+      {embed.kind === "iframe" ? (
+        <IframeEmbedView key={embed.src} embed={embed} href={href} />
+      ) : (
+        <MetadataEmbedView embed={embed} href={href} />
+      )}
+      <button
+        type="button"
+        onClick={() => setOverride(key, false)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          padding: "2px 6px",
+          borderRadius: spacing.unit,
+          border: `1px solid ${palette.border}`,
+          backgroundColor: "transparent",
+          color: palette.textSecondary,
+          fontFamily: typography.fontFamily,
+          fontSize: typography.fontSizeSmall - 1,
+          cursor: "pointer",
+        }}
+      >
+        <EyeOff size={12} aria-hidden />
+        Hide preview
+      </button>
+    </div>
+  );
 }

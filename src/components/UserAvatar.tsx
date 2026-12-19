@@ -19,6 +19,8 @@ export type UserAvatarProps = {
    * prime into the store. Leave undefined for pure store-driven render.
    */
   avatarUrlHint?: string | null;
+  /** When true (e.g. `m.media_preview_config.invite_avatars = "off"`), never fetch or render the remote image. */
+  hideImage?: boolean;
   className?: string;
   style?: CSSProperties;
 };
@@ -45,6 +47,7 @@ export default function UserAvatar({
   size,
   fontSize: _fontSize,
   avatarUrlHint,
+  hideImage = false,
   className,
   style,
 }: UserAvatarProps) {
@@ -59,23 +62,26 @@ export default function UserAvatar({
   // future fetch. The callsite still gets its hint reflected via
   // `avatarUrlHint` taking precedence in `effectiveUrl` below.
   useEffect(() => {
-    if (!avatarUrlHint) return;
+    if (hideImage || !avatarUrlHint) return;
     store.primeHint(userId, avatarUrlHint);
-  }, [userId, avatarUrlHint, store]);
+  }, [hideImage, userId, avatarUrlHint, store]);
 
   // Subscribe to this user's slot only — other users' updates do not
   // trigger a re-render here.
   const fromStore = useUserAvatar(userId);
   useEffect(() => {
-    if (fromStore === undefined) {
+    if (!hideImage && fromStore === undefined) {
       store.requestFetch([userId]);
     }
-  }, [userId, fromStore, store]);
+  }, [hideImage, userId, fromStore, store]);
 
   // The store is authoritative after resolution. A stale list-provided hint
   // must not override a refreshed avatar or a confirmed absence.
-  const effectiveUrl =
-    fromStore !== undefined ? fromStore : avatarUrlHint || null;
+  const effectiveUrl = hideImage
+    ? null
+    : fromStore !== undefined
+      ? fromStore
+      : avatarUrlHint || null;
   const [imageFailed, setImageFailed] = useState(false);
   const failedUrlRef = useRef<string | null>(null);
   const retriedUrlRef = useRef<string | null>(null);
@@ -110,8 +116,8 @@ export default function UserAvatar({
   // `avatarUrlHint === null` deliberately does NOT count as
   // confirmed absence: list responses often pass null to mean
   // "backend did not resolve yet", not "user has no avatar".
-  const hasKnownUrl = !!effectiveUrl && !imageFailed;
-  const confirmedNoAvatar = fromStore === null && !avatarUrlHint;
+  const hasKnownUrl = !hideImage && !!effectiveUrl && !imageFailed;
+  const confirmedNoAvatar = hideImage || (fromStore === null && !avatarUrlHint);
   const showImage = hasKnownUrl;
   const showInitials = !hasKnownUrl && confirmedNoAvatar;
 

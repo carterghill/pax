@@ -28,6 +28,7 @@ import {
   Table2,
 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig, useRoomMediaScope } from "../context/MediaPreviewContext";
 import {
   fileNameFromImageUrl,
   hrefLooksLikeDirectImageUrl,
@@ -53,6 +54,8 @@ const EDITED_LABEL = "\u2060(edited)\u2060";
 
 interface MessageMarkdownProps {
   children: string;
+  /** Event ID used to key per-message preview reveal/hide overrides. */
+  messageId?: string;
   /** When true, append an inline “(edited)” label at the end of the rendered text (same line as the last line). */
   edited?: boolean;
   /** When set, https image/GIF links (inline previews) open in the app media viewer instead of the browser. */
@@ -67,7 +70,7 @@ interface MessageMarkdownProps {
   onMentionClick?: (userId: string) => void;
 }
 
-type MarkdownRenderOptions = Pick<MessageMarkdownProps, "edited" | "formattedBody" | "onOpenDirectImage" | "onMentionClick" | "resolveMemberLabel"> & {
+type MarkdownRenderOptions = Pick<MessageMarkdownProps, "messageId" | "edited" | "formattedBody" | "onOpenDirectImage" | "onMentionClick" | "resolveMemberLabel"> & {
   formatted: DocumentFragment | null;
   mentionSet: ReadonlySet<string>;
   legacyMentions: boolean;
@@ -248,6 +251,7 @@ function MatrixSpoiler({ reason, children }: { reason: string; children: ReactNo
 
 export default memo(function MessageMarkdown({
   children,
+  messageId,
   edited = false,
   onOpenDirectImage,
   formattedBody,
@@ -351,8 +355,8 @@ export default memo(function MessageMarkdown({
   // Changing message data must not replace the component types ReactMarkdown
   // uses for existing links, images and their containing paragraphs.
   const options = useMemo(() => ({
-    edited, formatted, formattedBody, onOpenDirectImage, onMentionClick, legacyMentions, mentionSet, renderMention, resolveMemberLabel,
-  }), [edited, formatted, formattedBody, onOpenDirectImage, onMentionClick, legacyMentions, mentionSet, renderMention, resolveMemberLabel]);
+    messageId, edited, formatted, formattedBody, onOpenDirectImage, onMentionClick, legacyMentions, mentionSet, renderMention, resolveMemberLabel,
+  }), [messageId, edited, formatted, formattedBody, onOpenDirectImage, onMentionClick, legacyMentions, mentionSet, renderMention, resolveMemberLabel]);
 
   const components = useMemo<Components>(
     () => {
@@ -858,9 +862,39 @@ export default memo(function MessageMarkdown({
         </td>
       ),
       img: function MessageImage({ src, alt, title, width, height }) {
-        const { formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
+        const { messageId: msgId, formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
+        const { isMediaVisible, isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
+        const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
         const s = src?.trim() ?? "";
+        const itemKey = `${msgId ?? ""}:img:${s}`;
+        const gateButtonStyle = {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          padding: `${spacing.unit}px ${spacing.unit * 2}px`,
+          marginTop: spacing.unit,
+          marginBottom: spacing.unit,
+          borderRadius: spacing.unit,
+          border: `1px solid ${palette.border}`,
+          backgroundColor: palette.bgTertiary,
+          color: palette.textPrimary,
+          fontFamily: typography.fontFamily,
+          fontSize: typography.fontSizeSmall,
+          cursor: "pointer",
+        } as const;
+
         if (isMatrixMediaUri(s)) {
+          if (!isMediaVisible(roomId, joinRule, itemKey)) {
+            return (
+              <button
+                type="button"
+                onClick={() => setOverride(itemKey, true)}
+                style={gateButtonStyle}
+              >
+                Show image{alt ? ` (${alt})` : ""}
+              </button>
+            );
+          }
           return (
             <MessageMatrixImage
               key={s}
@@ -872,6 +906,17 @@ export default memo(function MessageMarkdown({
           );
         }
         if (formattedBody || !s) return alt ?? null;
+        if (!isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey)) {
+          return (
+            <button
+              type="button"
+              onClick={() => setOverride(itemKey, true)}
+              style={gateButtonStyle}
+            >
+              Load external image{alt ? ` (${alt})` : ""}
+            </button>
+          );
+        }
         const abs = s ? normalizeImageSrcHref(s) : null;
         const canViewer =
           Boolean(onOpenDirectImage && abs && /^https?:\/\//i.test(s));
@@ -973,7 +1018,7 @@ export default memo(function MessageMarkdown({
         </ReactMarkdown>
       </MarkdownOptions.Provider>
       {embeds.map(({ href, embed }) => (
-        <LinkEmbed key={href} embed={embed} href={href} />
+        <LinkEmbed key={href} embed={embed} href={href} itemKey={`${messageId ?? ""}:embed:${href}`} />
       ))}
     </div>
   );

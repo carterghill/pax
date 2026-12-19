@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig } from "../context/MediaPreviewContext";
 import { Room } from "../types/matrix";
 import { spaceInitialAvatarBackground } from "../utils/userAvatarColor";
 import { avatarSrc } from "../utils/avatarSrc";
@@ -13,6 +14,8 @@ interface InvitationViewProps {
 
 export default function InvitationView({ room, onJoined, onViewed }: InvitationViewProps) {
   const { palette, typography, spacing, resolvedColorScheme } = useTheme();
+  const { canShowInviteAvatar } = useMediaPreviewConfig();
+  const showInviteAvatar = canShowInviteAvatar(room.id);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,7 +72,7 @@ export default function InvitationView({ room, onJoined, onViewed }: InvitationV
         width: "100%",
       }}>
         {/* Room avatar */}
-        {room.avatarUrl ? (
+        {showInviteAvatar && room.avatarUrl ? (
           <img
             src={avatarSrc(room.avatarUrl)}
             alt={room.name}

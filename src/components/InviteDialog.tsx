@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X, UserPlus, Loader2, Check } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig } from "../context/MediaPreviewContext";
 import { paletteDialogOuterBorderStyle } from "../theme/paletteBorder";
 import Dialog from "./Dialog";
 import { parseInviteUserInput } from "../utils/matrix";
@@ -36,6 +37,8 @@ export default function InviteDialog({
   onClose,
 }: InviteDialogProps) {
   const { palette, typography } = useTheme();
+  const { canShowInviteAvatar } = useMediaPreviewConfig();
+  const hideInviteAvatars = !canShowInviteAvatar(roomId);
 
   const [input, setInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -473,6 +476,7 @@ export default function InviteDialog({
                             userId={c.userId}
                             displayName={c.displayName}
                             avatarUrlHint={c.avatarUrl}
+                            hideImage={hideInviteAvatars}
                             size={36}
                           />
                           <div style={{ flex: 1, minWidth: 0 }}>

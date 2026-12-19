@@ -123,6 +123,23 @@ export default function EncryptionSettingsPanel({ compact = false }: { compact?:
       {status?.backupEnabled && !compact && (
         <button type="button" disabled={!!busy} style={button} onClick={() => ignore(encryption.backUp())}>Back up keys now</button>
       )}
+      {status && !status.paxLogin && !compact && (
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 10, lineHeight: 1.5, cursor: busy ? "wait" : "pointer" }}>
+          <input
+            type="checkbox"
+            checked={status.backupPreference !== false}
+            disabled={!!busy}
+            onChange={(e) => ignore(encryption.setBackupPreference(e.target.checked))}
+            style={{ marginTop: 3 }}
+          />
+          <span>
+            Automatically enable key backup on sign-in
+            <span style={{ display: "block", color: palette.textSecondary, fontSize: typography.fontSizeSmall }}>
+              Synced across your Matrix clients via <code>m.key_backup</code>. Changing this preference never deletes an existing backup.
+            </span>
+          </span>
+        </label>
+      )}
       {ready && !status?.paxLogin && (!compact || status?.recoveryKeyNeedsSave) && !replaceConfirm && (
         <button type="button" disabled={!!busy} style={button} onClick={() => setReplaceConfirm(true)}>Create a new recovery key</button>
       )}

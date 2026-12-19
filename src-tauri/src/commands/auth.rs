@@ -775,6 +775,7 @@ async fn build_client_for_mode(
     homeserver: &str,
     store: matrix_sdk::config::StoreConfig,
     mode: AccountMode,
+    auto_enable_backups: bool,
 ) -> Result<Client, String> {
     let mut last_err = String::new();
     for attempt in 0u64..3 {
@@ -786,7 +787,7 @@ async fn build_client_for_mode(
                 // Pax must recover the existing identity before doing anything
                 // that could create or replace server-side encryption state.
                 auto_enable_cross_signing: mode == AccountMode::Matrix,
-                auto_enable_backups: mode == AccountMode::Matrix,
+                auto_enable_backups,
                 // Fetch keys as rooms are read, rather than downloading an
                 // unbounded account-wide archive in one response.
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
@@ -1014,7 +1015,14 @@ pub(super) async fn restore_authenticated_client(
         progress(app, "Protecting your local encryption store…");
     }
     let store = crypto_store::config(&base, &root, store_mode).await?;
-    let client = build_client_for_mode(home, store, mode).await?;
+    let backup_pref = if mode == AccountMode::Matrix {
+        super::encryption::fetch_key_backup_preference(home, &session.user_id, &session.access_token).await
+    } else {
+        None
+    };
+    let auto_enable_backups =
+        super::encryption::auto_enable_backups_for_mode(mode, backup_pref);
+    let client = build_client_for_mode(home, store, mode, auto_enable_backups).await?;
     persist_refreshed_tokens(&client, credentials_path(app)?, session)?;
     restore_tokens(&client, session).await.map_err(|_| {
         "Could not open the encryption store. The original files have been preserved."

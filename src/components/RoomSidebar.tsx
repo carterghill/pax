@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { Room, VoiceParticipant } from "../types/matrix";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig } from "../context/MediaPreviewContext";
 import MemberName from "./MemberName";
 import { memberLabel } from "../utils/memberLabel";
 import StatusDropdown from "./StatusDropdown";
@@ -415,6 +416,8 @@ function ChannelBlock({
   const hasUnread = isUnread(room.id);
   const badgeCount = roomBadgeCount(room);
   const isHighlighted = isActive || hasUnread || badgeCount > 0;
+  const { canShowInviteAvatar } = useMediaPreviewConfig();
+  const hideInviteAvatar = room.membership === "invited" && !canShowInviteAvatar(room.id);
   const badgeLabel = room.membership === "invited"
     ? "Unread invitation"
     : `${badgeCount} unread notification${badgeCount === 1 ? "" : "s"}`;
@@ -477,6 +480,7 @@ function ChannelBlock({
                 userId={dmPeerId}
                 displayName={effectiveDmTitle(room)}
                 avatarUrlHint={room.isDirect ? room.avatarUrl : undefined}
+                hideImage={hideInviteAvatar}
                 size={DM_SIDEBAR_AVATAR_PX}
                 fontSize={13}
               />

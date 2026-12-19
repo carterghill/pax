@@ -25,6 +25,7 @@ import { useMessages } from "../hooks/useMessages";
 import { useRoomUpgradeHistory } from "../hooks/useRoomUpgradeHistory";
 import { useMatrixUserProfile } from "../hooks/useMatrixUserProfile";
 import { useTheme } from "../theme/ThemeContext";
+import { RoomMediaScope } from "../context/MediaPreviewContext";
 import { Message, Room } from "../types/matrix";
 import { useResizeHandle } from "../hooks/useResizeHandle";
 import { effectiveDmTitle, isDmChatUi, isOneToOneChatUi } from "../utils/dmDisplay";
@@ -847,6 +848,11 @@ export default function ChatView({
               {upgradeResult?.roomId === activeRoom.id && <div role="status">{upgradeResult.message}</div>}
             </div>
           )}
+          <RoomMediaScope
+            roomId={activeRoom.id}
+            joinRule={activeRoom.joinRule}
+            isEncrypted={activeRoom.isEncrypted}
+          >
           <MessageList
             ref={messageListRef}
             messages={timeline}
@@ -888,6 +894,7 @@ export default function ChatView({
             onOpenSenderProfile={setMessageSenderProfileUserId}
             onSenderContextMenu={openSenderMenu}
           />
+          </RoomMediaScope>
 
           <div
             style={{

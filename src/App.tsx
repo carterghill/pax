@@ -21,6 +21,7 @@ import QuitConfirmDialog from "./components/QuitConfirmDialog";
 import { homeserverUrlToHostname, localpartFromUserId, sanitizeSignupUsernameInput } from "./utils/matrix";
 import { usePushNotifications } from "./hooks/usePushNotifications";
 import { EncryptionProvider } from "./context/EncryptionContext";
+import { MediaPreviewProvider } from "./context/MediaPreviewContext";
 import EncryptionRecovery, { EncryptionSignOut } from "./components/EncryptionRecovery";
 import AuthModeSelector, { type AccountMode } from "./components/AuthModeSelector";
 import Dialog from "./components/Dialog";
@@ -506,6 +507,7 @@ function App() {
     return (
       <>
         <EncryptionProvider key={userId} userId={userId}>
+        <MediaPreviewProvider key={userId} userId={userId}>
         <UserAvatarStoreProvider userId={userId}>
           <NotificationSettingsProvider>
             <VoicePresenceProvider>
@@ -529,6 +531,7 @@ function App() {
             </VoicePresenceProvider>
           </NotificationSettingsProvider>
         </UserAvatarStoreProvider>
+        </MediaPreviewProvider>
         <EncryptionRecovery userId={userId} />
         </EncryptionProvider>
         {quitOverlay}

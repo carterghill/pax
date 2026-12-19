@@ -1,7 +1,8 @@
-import { LockKeyhole, Video } from "lucide-react";
+import { Eye, EyeOff, LockKeyhole, Video } from "lucide-react";
 import type { Message } from "../../../types/matrix";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { MediaViewerOpenPayload } from "../../../components/MediaViewerModal";
+import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import MessageMarkdown from "../../../components/MessageMarkdown";
 import MessageMatrixImage from "../../../components/MessageMatrixImage";
 import MessageMatrixVideo from "../../../components/MessageMatrixVideo";
@@ -54,6 +55,51 @@ export default function MessageContent({
   onOpenSenderProfile,
   resolveMemberLabel,
 }: MessageContentProps) {
+  const { isMediaVisible, setOverride } = useMediaPreviewConfig();
+  const { roomId, joinRule } = useRoomMediaScope();
+  const mediaItemKey = `${msg.eventId}:media`;
+  const showMediaPreview = isMediaVisible(roomId, joinRule, mediaItemKey);
+
+  const previewButtonStyle = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: spacingUnit * 1.5,
+    padding: `${spacingUnit * 1.5}px ${spacingUnit * 2.5}px`,
+    marginTop: spacingUnit,
+    marginBottom: spacingUnit * 0.5,
+    borderRadius: spacingUnit * 1.5,
+    border: `1px solid ${palette.border}`,
+    backgroundColor: palette.bgTertiary,
+    color: palette.textPrimary,
+    fontFamily: typography.fontFamily,
+    fontSize: typography.fontSizeSmall,
+    cursor: "pointer",
+  } as const;
+
+  const hideButton = (
+    <button
+      type="button"
+      onClick={() => setOverride(mediaItemKey, false)}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        marginTop: spacingUnit * 0.5,
+        padding: "2px 6px",
+        borderRadius: spacingUnit,
+        border: `1px solid ${palette.border}`,
+        backgroundColor: "transparent",
+        color: palette.textSecondary,
+        fontFamily: typography.fontFamily,
+        fontSize: typography.fontSizeSmall - 1,
+        cursor: "pointer",
+      }}
+    >
+      <EyeOff size={12} aria-hidden />
+      Hide preview
+    </button>
+  );
+
   if (msg.decryptionFailed) return <div style={{ display: "flex", alignItems: "center", gap: 8, color: palette.textSecondary,
     fontSize: typography.fontSizeBase, lineHeight: 1.5 }}>
     <LockKeyhole size={15} aria-hidden="true" />Message unavailable on this device
@@ -106,21 +152,33 @@ export default function MessageContent({
     showCaption = shouldShowCaptionBelowMedia(msg);
     showUploadError = true;
   } else if (msg.imageMediaRequest != null) {
-    mediaElement = (
-      <MessageMatrixImage
-        request={msg.imageMediaRequest}
-        metaWidth={msg.imageWidth}
-        metaHeight={msg.imageHeight}
-        blurhash={msg.imageBlurhash}
-        onExpand={() =>
-          onOpenMediaViewer({
-            kind: "image",
-            request: msg.imageMediaRequest,
-            fileName: msg.body.trim() || "Image",
-            mimeType: null,
-          })
-        }
-      />
+    mediaElement = showMediaPreview ? (
+      <div>
+        <MessageMatrixImage
+          request={msg.imageMediaRequest}
+          metaWidth={msg.imageWidth}
+          metaHeight={msg.imageHeight}
+          blurhash={msg.imageBlurhash}
+          onExpand={() =>
+            onOpenMediaViewer({
+              kind: "image",
+              request: msg.imageMediaRequest,
+              fileName: msg.body.trim() || "Image",
+              mimeType: null,
+            })
+          }
+        />
+        {hideButton}
+      </div>
+    ) : (
+      <button
+        type="button"
+        onClick={() => setOverride(mediaItemKey, true)}
+        style={previewButtonStyle}
+      >
+        <Eye size={15} aria-hidden />
+        <span>Show image preview{msg.fileDisplayName ? ` (${msg.fileDisplayName})` : ""}</span>
+      </button>
     );
     showCaption = shouldShowCaptionBelowMedia(msg);
   } else if (
@@ -177,13 +235,25 @@ export default function MessageContent({
     showCaption = shouldShowCaptionBelowMedia(msg);
     showUploadError = true;
   } else if (msg.videoMediaRequest != null) {
-    mediaElement = (
-      <MessageMatrixVideo
-        request={msg.videoMediaRequest}
-        metaWidth={msg.videoWidth}
-        metaHeight={msg.videoHeight}
-        mimeType={msg.fileMime}
-      />
+    mediaElement = showMediaPreview ? (
+      <div>
+        <MessageMatrixVideo
+          request={msg.videoMediaRequest}
+          metaWidth={msg.videoWidth}
+          metaHeight={msg.videoHeight}
+          mimeType={msg.fileMime}
+        />
+        {hideButton}
+      </div>
+    ) : (
+      <button
+        type="button"
+        onClick={() => setOverride(mediaItemKey, true)}
+        style={previewButtonStyle}
+      >
+        <Eye size={15} aria-hidden />
+        <span>Show video preview{msg.fileDisplayName ? ` (${msg.fileDisplayName})` : ""}</span>
+      </button>
     );
     showCaption = shouldShowCaptionBelowMedia(msg);
   } else if (msg.fileMediaRequest != null) {
@@ -256,14 +326,29 @@ export default function MessageContent({
   return (
     <>
       {msg.fileMediaRequest != null && msg.fileMime?.startsWith("audio/") && (
-        <MessageMatrixAudio
-          request={msg.fileMediaRequest}
-          fileName={msg.fileDisplayName ?? "Audio attachment"}
-        />
+        showMediaPreview ? (
+          <div>
+            <MessageMatrixAudio
+              request={msg.fileMediaRequest}
+              fileName={msg.fileDisplayName ?? "Audio attachment"}
+            />
+            {hideButton}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOverride(mediaItemKey, true)}
+            style={previewButtonStyle}
+          >
+            <Eye size={15} aria-hidden />
+            <span>Show audio preview ({msg.fileDisplayName ?? "Audio attachment"})</span>
+          </button>
+        )
       )}
       {mediaElement}
       {showCaption && (
         <MessageMarkdown
+          messageId={msg.eventId}
           edited={Boolean(msg.edited)}
           onOpenDirectImage={onOpenDirectImage}
           mentionedUserIds={msg.mentionedUserIds}

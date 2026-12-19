@@ -10,6 +10,8 @@ use matrix_sdk::encryption::backups::UploadState;
 use matrix_sdk::encryption::verification::{VerificationRequest, VerificationRequestState};
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::events::GlobalAccountDataEventType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::Client;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -194,6 +196,8 @@ pub struct EncryptionStatus {
     pub backup_state: String,
     pub backup_exists: bool,
     pub backup_enabled: bool,
+    /// Shared Matrix `m.key_backup` account-data `enabled` preference, if valid boolean.
+    pub backup_preference: Option<bool>,
     pub secret_storage_exists: bool,
     pub cross_signing_ready: bool,
     pub has_identity: bool,
@@ -203,6 +207,93 @@ pub struct EncryptionStatus {
     pub progress: BackupProgress,
     pub pending_recovery_key: bool,
     pub recovery_key_needs_save: bool,
+}
+
+pub(super) const KEY_BACKUP_EVENT_TYPE: &str = "m.key_backup";
+
+/// Extract the boolean `enabled` preference from an `m.key_backup` global account data payload.
+/// Absent or malformed (non-boolean) values return `None` per Matrix v1.19 (MSC4287).
+pub(super) fn parse_key_backup_preference(value: Option<&serde_json::Value>) -> Option<bool> {
+    value
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+}
+
+/// Decide whether the Matrix SDK should enable automatic key backups on client startup.
+/// Pax accounts manage recovery explicitly; standard Matrix accounts honor a valid
+/// `m.key_backup.enabled` boolean and ignore absent or malformed values.
+pub(super) fn auto_enable_backups_for_mode(
+    mode: super::pax_auth::AccountMode,
+    preference: Option<bool>,
+) -> bool {
+    match mode {
+        super::pax_auth::AccountMode::Pax => false,
+        super::pax_auth::AccountMode::Matrix => preference.unwrap_or(true),
+    }
+}
+
+/// Fetch `m.key_backup` global account data before constructing the SDK client so
+/// automatic backup initialization can respect a user's cross-client preference.
+pub(super) async fn fetch_key_backup_preference(
+    homeserver: &str,
+    user_id: &str,
+    access_token: &str,
+) -> Option<bool> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let url = format!(
+        "{}/_matrix/client/v3/user/{}/account_data/{}",
+        homeserver.trim_end_matches('/'),
+        urlencoding::encode(user_id),
+        KEY_BACKUP_EVENT_TYPE,
+    );
+    let resp = http.get(&url).bearer_auth(access_token).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    parse_key_backup_preference(Some(&body))
+}
+
+async fn read_key_backup_preference(client: &Client) -> Option<bool> {
+    let event_type = GlobalAccountDataEventType::from(KEY_BACKUP_EVENT_TYPE);
+    let raw = match client.account().account_data_raw(event_type.clone()).await {
+        Ok(Some(raw)) => Some(raw),
+        _ => client
+            .account()
+            .fetch_account_data(event_type)
+            .await
+            .ok()
+            .flatten(),
+    };
+    let value = raw.and_then(|r| serde_json::from_str::<serde_json::Value>(r.json().get()).ok());
+    // Global account data from the store wraps content inside `{ "type", "content" }`;
+    // direct fetches may also return content directly.
+    let content = value
+        .as_ref()
+        .and_then(|v| v.get("content"))
+        .or(value.as_ref());
+    parse_key_backup_preference(content)
+}
+
+pub(super) async fn write_key_backup_preference(
+    client: &Client,
+    enabled: bool,
+) -> Result<(), String> {
+    let raw = Raw::new(&serde_json::json!({ "enabled": enabled }))
+        .map_err(|e| format!("Could not serialize backup preference: {e}"))?;
+    client
+        .account()
+        .set_account_data_raw(
+            GlobalAccountDataEventType::from(KEY_BACKUP_EVENT_TYPE),
+            raw.cast_unchecked(),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Could not save backup preference: {}", fmt_error_chain(&e)))
 }
 
 fn recovery_marker_path(
@@ -279,6 +370,7 @@ async fn status(client: &Client, service: &EncryptionService) -> Result<Encrypti
         .await
         .map_err(|e| format!("Could not check recovery: {}", fmt_error_chain(&e)))?;
     let backup_enabled = encryption.backups().are_enabled().await;
+    let backup_preference = read_key_backup_preference(client).await;
     let cross_signing_ready = encryption
         .cross_signing_status()
         .await
@@ -295,6 +387,7 @@ async fn status(client: &Client, service: &EncryptionService) -> Result<Encrypti
         backup_state: format!("{:?}", encryption.backups().state()).to_lowercase(),
         backup_exists,
         backup_enabled,
+        backup_preference,
         secret_storage_exists,
         cross_signing_ready,
         has_identity,
@@ -531,6 +624,9 @@ pub async fn setup_encryption_recovery(
         .enable()
         .await
         .map_err(|e| format!("Could not set up recovery: {}", fmt_error_chain(&e)))?;
+    if let Err(error) = write_key_backup_preference(&client, true).await {
+        log::warn!("Could not update m.key_backup preference after setup: {error}");
+    }
     *state.encryption.pending_key.lock().await = Some(key.clone());
     Ok(key)
 }
@@ -572,6 +668,27 @@ pub async fn restore_encryption_recovery(
         })?;
     clear_key_reminder(&app, &client, &state.encryption)?;
     state.encryption.pending_key.lock().await.take();
+    if let Err(error) = write_key_backup_preference(&client, true).await {
+        log::warn!("Could not update m.key_backup preference after restore: {error}");
+    }
+    Ok(())
+}
+
+/// Update the user's shared `m.key_backup.enabled` preference without ever deleting
+/// or destroying an existing server-side key backup.
+#[tauri::command]
+pub async fn set_key_backup_preference(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let _operation = state.encryption.operation.lock().await;
+    if !enabled && *state.account_mode.lock().await == super::pax_auth::AccountMode::Pax {
+        return Err("Pax sign-in requires encrypted recovery and key backup.".into());
+    }
+    let client = get_client(&state).await?;
+    write_key_backup_preference(&client, enabled).await?;
+    let _ = app.emit("encryption-status-changed", ());
     Ok(())
 }
 
@@ -844,4 +961,123 @@ pub async fn respond_encryption_verification(
         _ => return Err("Unknown verification action".into()),
     }
     .map_err(|e| fmt_error_chain(&e))
+}
+
+#[cfg(test)]
+mod key_backup_preference_tests {
+    use super::*;
+    use crate::commands::{
+        auth::SavedSession,
+        pax_auth::{
+            tests::{client_without_sync, Server, TestDir, USER},
+            AccountMode,
+        },
+    };
+    use serde_json::json;
+
+    #[test]
+    fn parses_boolean_preference_and_ignores_absent_or_malformed_values() {
+        assert_eq!(parse_key_backup_preference(Some(&json!({ "enabled": true }))), Some(true));
+        assert_eq!(parse_key_backup_preference(Some(&json!({ "enabled": false }))), Some(false));
+        assert_eq!(parse_key_backup_preference(None), None);
+        assert_eq!(parse_key_backup_preference(Some(&json!({}))), None);
+        assert_eq!(parse_key_backup_preference(Some(&json!({ "enabled": "false" }))), None);
+        assert_eq!(parse_key_backup_preference(Some(&json!({ "enabled": 0 }))), None);
+        assert_eq!(parse_key_backup_preference(Some(&json!({ "enabled": null }))), None);
+
+        assert!(!auto_enable_backups_for_mode(AccountMode::Matrix, Some(false)));
+        assert!(auto_enable_backups_for_mode(AccountMode::Matrix, Some(true)));
+        assert!(auto_enable_backups_for_mode(AccountMode::Matrix, None));
+        assert!(!auto_enable_backups_for_mode(AccountMode::Pax, Some(true)));
+        assert!(!auto_enable_backups_for_mode(AccountMode::Pax, None));
+    }
+
+    #[tokio::test]
+    async fn fetches_stable_preference_ignoring_conflicting_legacy_event_and_writes_without_deleting_backup() {
+        let server = Server::start().await;
+        let path = format!(
+            "/_matrix/client/v3/user/{}/account_data/{}",
+            urlencoding::encode(USER),
+            KEY_BACKUP_EVENT_TYPE,
+        );
+        let legacy_path = format!(
+            "/_matrix/client/v3/user/{}/account_data/m.org.matrix.custom.backup_disabled",
+            urlencoding::encode(USER),
+        );
+
+        // Absent -> None
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), path.clone()),
+            (404, json!({ "errcode": "M_NOT_FOUND", "error": "not found" })),
+        );
+        assert_eq!(fetch_key_backup_preference(&server.home, USER, "tok").await, None);
+
+        // Stable false wins even when legacy backup_disabled is absent or false.
+        {
+            let mut state = server.state.lock().unwrap();
+            state
+                .route_overrides
+                .insert(("GET".into(), path.clone()), (200, json!({ "enabled": false })));
+            state.route_overrides.insert(
+                ("GET".into(), legacy_path.clone()),
+                (200, json!({ "disabled": false })),
+            );
+        }
+        assert_eq!(
+            fetch_key_backup_preference(&server.home, USER, "tok").await,
+            Some(false)
+        );
+
+        // Stable true wins even when legacy backup_disabled is true.
+        {
+            let mut state = server.state.lock().unwrap();
+            state
+                .route_overrides
+                .insert(("GET".into(), path.clone()), (200, json!({ "enabled": true })));
+            state.route_overrides.insert(
+                ("GET".into(), legacy_path),
+                (200, json!({ "disabled": true })),
+            );
+        }
+        assert_eq!(
+            fetch_key_backup_preference(&server.home, USER, "tok").await,
+            Some(true)
+        );
+
+        // Malformed -> None
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), path.clone()),
+            (200, json!({ "enabled": "false" })),
+        );
+        assert_eq!(fetch_key_backup_preference(&server.home, USER, "tok").await, None);
+
+        // Writing preference sends PUT m.key_backup and never DELETEs any backup version.
+        let dir = TestDir::new();
+        let sdk = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "DEV".into(),
+                access_token: "tok".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        write_key_backup_preference(&sdk, false).await.unwrap();
+        let state = server.state.lock().unwrap();
+        assert_eq!(
+            state.account_data.get(KEY_BACKUP_EVENT_TYPE),
+            Some(&json!({ "enabled": false }))
+        );
+        assert!(state.requests.iter().any(|(m, p, body)| {
+            m == "PUT"
+                && p.ends_with(&format!("/account_data/{KEY_BACKUP_EVENT_TYPE}"))
+                && body["enabled"] == json!(false)
+        }));
+        assert!(!state
+            .requests
+            .iter()
+            .any(|(m, p, _)| m == "DELETE" && p.contains("/room_keys/version")));
+    }
 }

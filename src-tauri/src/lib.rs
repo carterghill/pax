@@ -509,6 +509,7 @@ pub fn run() {
             commands::encryption::acknowledge_encryption_identity_change,
             commands::encryption::get_pending_encryption_recovery_key,
             commands::encryption::setup_encryption_recovery,
+            commands::encryption::set_key_backup_preference,
             commands::encryption::start_encryption_recovery_from_device,
             commands::encryption::acknowledge_encryption_recovery_key,
             commands::encryption::restore_encryption_recovery,
@@ -705,6 +706,8 @@ pub fn run() {
             commands::push_rules::set_notifications_enabled_globally,
             // --- Pax-specific settings (account data) ---
             commands::pax_settings::get_unread_settings,
+            commands::media_preview::get_media_preview_config,
+            commands::media_preview::set_media_preview_config,
             commands::pax_settings::set_global_unread_indicator,
             commands::pax_settings::set_space_unread_indicator,
             commands::pax_settings::set_room_unread_indicator,

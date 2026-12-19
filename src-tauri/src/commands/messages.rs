@@ -2596,14 +2596,36 @@ pub async fn start_sync(
             let changed = recency.record_sync(&response).await;
             recency.publish(&app, changed);
 
+            let mut media_preview_config_changed = false;
             for event in &response.account_data {
                 if let Ok(value) = event.deserialize_as::<serde_json::Value>() {
+                    match value.get("type").and_then(|t| t.as_str()) {
+                        Some(super::encryption::KEY_BACKUP_EVENT_TYPE) => {
+                            let _ = app.emit("encryption-status-changed", ());
+                        }
+                        Some(super::media_preview::MEDIA_PREVIEW_CONFIG_EVENT_TYPE) => {
+                            media_preview_config_changed = true;
+                        }
+                        _ => {}
+                    }
                     super::pax_settings::process_synced_settings(
                         &reconcile_state_arc,
                         &app,
                         &value,
                     );
                 }
+            }
+            if !media_preview_config_changed {
+                media_preview_config_changed = response.rooms.joined.values().any(|update| {
+                    update.account_data.iter().any(|ev| {
+                        ev.get_field::<&str>("type").ok().flatten()
+                            == Some(super::media_preview::MEDIA_PREVIEW_CONFIG_EVENT_TYPE)
+                    })
+                });
+            }
+            if media_preview_config_changed {
+                let snapshot = super::media_preview::read_snapshot(&client).await;
+                let _ = app.emit("media-preview-config-changed", &snapshot);
             }
 
             super::direct_calls::receive_signals(&reconcile_state_arc, &client, &app, &response)

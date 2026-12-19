@@ -8,6 +8,7 @@ export interface EncryptionStatus {
   backupState: string;
   backupExists: boolean;
   backupEnabled: boolean;
+  backupPreference: boolean | null;
   secretStorageExists: boolean;
   crossSigningReady: boolean;
   hasIdentity: boolean;
@@ -59,6 +60,7 @@ interface EncryptionContextValue {
   acknowledgeKey: () => Promise<void>;
   replaceKey: () => Promise<void>;
   backUp: () => Promise<void>;
+  setBackupPreference: (enabled: boolean) => Promise<void>;
   convertToPax: (currentPassword: string, newPassword: string) => Promise<void>;
   historyExport: HistoryExport | null;
   historyImport: HistoryImport | null;
@@ -205,6 +207,9 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
   const backUp = () => run("Backing up message keys…", async () => {
     await invoke("sync_encryption_backup");
   });
+  const setBackupPreference = (enabled: boolean) => run("Updating backup preference…", async () => {
+    await invoke("set_key_backup_preference", { enabled });
+  });
   const convertToPax = (currentPassword: string, newPassword: string) => run("Switching to Pax sign-in…", async () => {
     try {
       await invoke("convert_account_to_pax", { currentPassword, newPassword, expectedUserId: userId });
@@ -251,7 +256,7 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
   return (
     <EncryptionContext.Provider value={{ status, error: error ?? connectionError, busy, recoveryKey, verification, identityChange, refresh,
       recoveryKeyDismissed, dismissRecoveryKey: () => setRecoveryKeyDismissed(true), showRecoveryKey: () => setRecoveryKeyDismissed(false),
-      setup, startRecoveryFromDevice, restore, acknowledgeKey, replaceKey, backUp, convertToPax, historyExport, historyImport, exportHistory, importHistory,
+      setup, startRecoveryFromDevice, restore, acknowledgeKey, replaceKey, backUp, setBackupPreference, convertToPax, historyExport, historyImport, exportHistory, importHistory,
       requestVerification, respondVerification, acknowledgeIdentityChange,
       dismissVerification: () => { dismissedFlow.current = verification?.flowId ?? null; setVerification(null); void refresh(); },
     }}>
