@@ -404,18 +404,76 @@ void pax_macos_call_enable(void) {
     else dispatch_async(dispatch_get_main_queue(), enable);
 }
 
-void pax_show_mac_message(const char *title, const char *body, const char *target) {
+void pax_show_mac_message(const char *title, const char *body, const char *target, const char *roomId, const char *eventId) {
     NSString *heading = @(title), *preview = @(body), *destination = @(target);
+    NSString *room = (roomId && roomId[0]) ? @(roomId) : @"";
+    NSString *identifier = (eventId && eventId[0])
+        ? [NSString stringWithFormat:@"pax-msg:%@:%@", room, @(eventId)]
+        : [NSString stringWithFormat:@"pax-msg:%@:%@", room, NSUUID.UUID.UUIDString];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (@available(macOS 10.14, *)) {
             UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
             content.title = heading;
             content.body = preview;
             content.categoryIdentifier = PaxMessageCategory;
-            content.userInfo = @{@"target": destination};
-            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil];
+            if (room.length > 0) content.threadIdentifier = room;
+            content.userInfo = @{@"target": destination, @"roomId": room};
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
             [PaxCallNotificationCenter() addNotificationRequest:request withCompletionHandler:^(NSError *error) {
                 if (error) NSLog(@"Pax could not post a message notification: %@", error);
+            }];
+        }
+    });
+}
+
+void pax_dismiss_mac_rooms(const char *roomsJson) {
+    if (!roomsJson || !roomsJson[0]) return;
+    NSData *data = [[NSData alloc] initWithBytes:roomsJson length:strlen(roomsJson)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 10.14, *)) {
+            if (!PaxUsesNotificationCenter()) return;
+            id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![parsed isKindOfClass:[NSArray class]]) return;
+            NSSet<NSString *> *rooms = [NSSet setWithArray:(NSArray *)parsed];
+            if (rooms.count == 0) return;
+            UNUserNotificationCenter *center = PaxCallNotificationCenter();
+            [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *notifications) {
+                NSMutableArray<NSString *> *ids = [NSMutableArray array];
+                for (UNNotification *notification in notifications) {
+                    UNNotificationContent *content = notification.request.content;
+                    if (![content.categoryIdentifier isEqualToString:PaxMessageCategory]) continue;
+                    NSString *room = content.threadIdentifier;
+                    if (room.length == 0) {
+                        id stored = content.userInfo[@"roomId"];
+                        if ([stored isKindOfClass:[NSString class]]) room = stored;
+                    }
+                    if (room.length > 0 && [rooms containsObject:room]) {
+                        [ids addObject:notification.request.identifier];
+                    }
+                }
+                if (ids.count > 0) {
+                    [center removeDeliveredNotificationsWithIdentifiers:ids];
+                }
+            }];
+        }
+    });
+}
+
+void pax_dismiss_mac_all(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 10.14, *)) {
+            if (!PaxUsesNotificationCenter()) return;
+            UNUserNotificationCenter *center = PaxCallNotificationCenter();
+            [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *notifications) {
+                NSMutableArray<NSString *> *ids = [NSMutableArray array];
+                for (UNNotification *notification in notifications) {
+                    if ([notification.request.content.categoryIdentifier isEqualToString:PaxMessageCategory]) {
+                        [ids addObject:notification.request.identifier];
+                    }
+                }
+                if (ids.count > 0) {
+                    [center removeDeliveredNotificationsWithIdentifiers:ids];
+                }
             }];
         }
     });

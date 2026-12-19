@@ -126,6 +126,10 @@ class MainActivity : TauriActivity() {
     webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-call-notification-action'))", null)
   }
 
+  internal fun dispatchPushStatusChanged() {
+    webViewRef?.evaluateJavascript("window.dispatchEvent(new Event('pax-android-push-status-changed'))", null)
+  }
+
   inner class PaxBridge {
     @JavascriptInterface
     fun getPendingNotificationOpen(): String? = pendingNotificationOpen.get()
@@ -143,6 +147,13 @@ class MainActivity : TauriActivity() {
       val ids = JSONArray(eventIds)
       val covered = (0 until ids.length()).map { ids.getString(it) }.toSet()
       PaxMessageNotifications.dismissRead(this@MainActivity, roomId, covered, latestPageRequestedAt)
+    }
+
+    @JavascriptInterface
+    fun dismissRoomsNotifications(roomIdsJson: String, beforeTimestampMs: Long) {
+      val ids = JSONArray(roomIdsJson)
+      val rooms = (0 until ids.length()).map { ids.getString(it) }.toSet()
+      PaxMessageNotifications.dismissRooms(this@MainActivity, rooms, beforeTimestampMs)
     }
 
     @JavascriptInterface
@@ -165,6 +176,7 @@ class MainActivity : TauriActivity() {
       } else {
         pendingNotificationOpen.set(null)
         PaxPushJob.cancel(this@MainActivity)
+        PaxPushStatus.clear(this@MainActivity)
       }
     }
 
@@ -214,6 +226,14 @@ class MainActivity : TauriActivity() {
     fun getFcmToken(): String {
         val prefs = getSharedPreferences(PaxFCMService.PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getString(PaxFCMService.PREF_FCM_TOKEN, "") ?: ""
+    }
+
+    @JavascriptInterface
+    fun getPushRegistrationStatus(): String = PaxPushStatus.readJson(this@MainActivity)
+
+    @JavascriptInterface
+    fun retryPushRegistration() {
+        PaxPushJob.schedule(this@MainActivity, replacePending = true)
     }
   }
 

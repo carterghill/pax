@@ -126,6 +126,9 @@ pub struct AppState {
     ///     when a receipt for our MXID arrives (covers reads on other
     ///     devices syncing down).
     pub raw_unread_messages: commands::unread::RawUnreadMessageCounts,
+    /// Room currently displayed in the main UI; used on desktop to suppress
+    /// notifications for the focused room and dismiss its banners on switch.
+    pub active_room: StdMutex<Option<matrix_sdk::ruma::OwnedRoomId>>,
 }
 
 impl AppState {
@@ -372,6 +375,7 @@ pub fn run() {
         unread_projection: Arc::default(),
         pending_unavailable_reads: Arc::new(Mutex::new(HashMap::new())),
         raw_unread_messages: Arc::new(Mutex::new(HashMap::new())),
+        active_room: StdMutex::new(None),
     });
 
     #[cfg(target_os = "android")]
@@ -728,6 +732,7 @@ pub fn run() {
             commands::notifications::notify_supported,
             commands::notifications::notify_send,
             commands::notifications::message_notification_delivery,
+            commands::notifications::set_active_room,
             #[cfg(desktop)]
             message_open::pending_desktop_notification_open,
             #[cfg(desktop)]

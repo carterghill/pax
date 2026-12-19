@@ -20,7 +20,7 @@ use tauri::State;
 
 use crate::AppState;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
 
 pub(crate) fn push_gateway_url() -> Option<&'static str> {

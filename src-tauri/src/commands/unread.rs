@@ -34,7 +34,7 @@
 //! `messages` value is the max of all three sources, so nothing ever gets counted
 //! less than reality.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use futures_util::{stream, StreamExt};
@@ -117,6 +117,19 @@ pub struct RoomUnreadChangedPayload {
     pub state: RoomUnreadState,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomsNotificationsDismissedPayload {
+    pub room_ids: Vec<String>,
+    pub as_of_ms: u64,
+}
+
+#[derive(Default)]
+pub struct UnreadSyncDiff {
+    pub badge_increases: HashMap<OwnedRoomId, u64>,
+    pub cleared_rooms: Vec<OwnedRoomId>,
+    pub initial_read_rooms: Vec<OwnedRoomId>,
+}
 /// Per-room last-emitted state, so we only fire `room-unread-changed` when a value
 /// actually differs.  Owned by `AppState` (see `lib.rs`) because it must outlive
 /// any single sync iteration and is read/written from the sync task.
@@ -178,7 +191,7 @@ pub(super) async fn apply_synced_receipts(
     event: &SyncReceiptEvent,
     counts: &RawUnreadMessageCounts,
     pending: &super::unavailable_messages::PendingUnavailableReads,
-) {
+) -> bool {
     let mine: Vec<_> = event
         .content
         .0
@@ -201,7 +214,7 @@ pub(super) async fn apply_synced_receipts(
         })
         .collect();
     if mine.is_empty() {
-        return;
+        return false;
     }
     super::unavailable_messages::note_receipt_echo(pending, room, &mine).await;
     if let Some(raw) = counts.lock().await.get_mut(room.room_id()) {
@@ -209,6 +222,7 @@ pub(super) async fn apply_synced_receipts(
             raw.acknowledge(position);
         }
     }
+    true
 }
 
 async fn raw_counts(raw: &RawUnreadMessageCounts) -> HashMap<OwnedRoomId, u64> {
@@ -421,6 +435,11 @@ pub async fn send_room_read_receipt(
     let snapshot = room_unread_snapshot(&state, &room).await;
     let mut cache = state.unread_cache.lock().await;
     cache.insert(room.room_id().to_owned(), snapshot.clone());
+    drop(cache);
+    #[cfg(desktop)]
+    if snapshot.notifications == 0 && snapshot.mentions == 0 {
+        super::notifications::desktop::dismiss_rooms(&app, &[room.room_id().to_owned()]);
+    }
     let _ = app.emit(
         "room-unread-changed",
         RoomUnreadChangedPayload {
@@ -469,8 +488,9 @@ pub async fn emit_unread_snapshot_if_changed(
     raw_unread: &RawUnreadMessageCounts,
     unread_projection: &UnreadProjectionCache,
     pending_reads: &super::unavailable_messages::PendingUnavailableReads,
+    read_signal_rooms: &HashSet<OwnedRoomId>,
     app: &AppHandle,
-) -> HashMap<OwnedRoomId, u64> {
+) -> UnreadSyncDiff {
     // Snapshot the raw-message map first so we hold its lock briefly; the
     // matrix-sdk room reads are synchronous below.
     let raw_map = raw_counts(raw_unread).await;
@@ -478,13 +498,14 @@ pub async fn emit_unread_snapshot_if_changed(
 
     // Also detect rooms that have been left since last pass: emit a zero state so
     // the UI can drop them cleanly.
-    let known_now: std::collections::HashSet<OwnedRoomId> =
-        snapshots.iter().map(|(id, _)| id.clone()).collect();
+    let known_now: HashSet<OwnedRoomId> = snapshots.iter().map(|(id, _)| id.clone()).collect();
 
     // A room may have been opened while the timeline projection was loading.
     // Apply the latest receipts when publishing, so a slow sync cannot undo a click.
     let pending = pending_reads.lock().await;
     let mut cache = cache.lock().await;
+
+    let mut diff = UnreadSyncDiff::default();
 
     // Remove entries for rooms we no longer see (left, kicked, forgot).
     let removed: Vec<OwnedRoomId> = cache
@@ -494,32 +515,44 @@ pub async fn emit_unread_snapshot_if_changed(
         .collect();
     for room_id in removed {
         cache.remove(&room_id);
+        diff.cleared_rooms.push(room_id);
         // No event emitted for left rooms — `rooms-changed` already fires in the
         // sync loop and the frontend drops them from its map when they're absent
         // from `get_rooms`.
     }
 
-    let mut badge_increases = HashMap::new();
     for (room_id, snapshot) in snapshots {
         let new_state = super::unavailable_messages::apply_pending(snapshot, pending.get(&room_id));
-        let changed = match cache.get(&room_id) {
+        let previous = cache.get(&room_id).cloned();
+        let has_read_signal = read_signal_rooms.contains(&room_id);
+        let no_unread_alerts = new_state.notifications == 0 && new_state.mentions == 0;
+        let dropped_to_read = previous.as_ref().is_some_and(|prev| {
+            (prev.notifications > 0 || prev.mentions > 0 || prev.messages > 0) && no_unread_alerts
+        });
+
+        if dropped_to_read || (has_read_signal && no_unread_alerts) {
+            diff.cleared_rooms.push(room_id.clone());
+        } else if previous.is_none() && no_unread_alerts {
+            diff.initial_read_rooms.push(room_id.clone());
+        }
+
+        let changed = match previous.as_ref() {
             Some(prev) => *prev != new_state,
             None => true, // First time we've seen this room — always emit.
         };
         if !changed {
             continue;
         }
-        let previous = cache.get(&room_id);
         let increase = new_state
             .notifications
-            .saturating_sub(previous.map_or(0, |s| s.notifications))
+            .saturating_sub(previous.as_ref().map_or(0, |s| s.notifications))
             .max(
                 new_state
                     .mentions
-                    .saturating_sub(previous.map_or(0, |s| s.mentions)),
+                    .saturating_sub(previous.as_ref().map_or(0, |s| s.mentions)),
             );
         if increase > 0 {
-            badge_increases.insert(room_id.clone(), increase);
+            diff.badge_increases.insert(room_id.clone(), increase);
         }
         cache.insert(room_id.clone(), new_state.clone());
 
@@ -529,7 +562,7 @@ pub async fn emit_unread_snapshot_if_changed(
         };
         let _ = app.emit("room-unread-changed", payload);
     }
-    badge_increases
+    diff
 }
 
 async fn unread_snapshots(
@@ -613,13 +646,19 @@ mod tests {
             seen.record_position(event_id);
         }
         let counts = desktop_raw.clone();
+        let own_receipt_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let own_receipt_seen_handler = own_receipt_seen.clone();
         desktop.add_event_handler(move |event: SyncReceiptEvent, room: matrix_sdk::Room| {
             let counts = counts.clone();
+            let own_receipt_seen = own_receipt_seen_handler.clone();
             async move {
-                apply_synced_receipts(&room, &event, &counts, &Default::default()).await;
+                if apply_synced_receipts(&room, &event, &counts, &Default::default()).await {
+                    own_receipt_seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
         });
         desktop.sync_once(Default::default()).await.unwrap();
+        assert!(own_receipt_seen.load(std::sync::atomic::Ordering::SeqCst));
         let room = desktop.get_room(room_id).unwrap();
         assert_eq!(
             RoomUnreadState::from_room_with_raw(&room, desktop_raw.lock().await[room_id].count()),

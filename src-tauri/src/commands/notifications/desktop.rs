@@ -99,6 +99,42 @@ fn truncate(text: &str, limit: usize) -> String {
     text.chars().take(limit - 1).chain(['…']).collect()
 }
 
+pub(crate) fn is_main_window_focused(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+}
+
+fn is_viewing_room(app: &AppHandle, state: &AppState, room_id: &matrix_sdk::ruma::RoomId) -> bool {
+    is_main_window_focused(app)
+        && state
+            .active_room
+            .lock()
+            .ok()
+            .is_some_and(|active| active.as_deref() == Some(room_id))
+}
+
+pub(in crate::commands) fn dismiss_rooms(app: &AppHandle, room_ids: &[OwnedRoomId]) {
+    if room_ids.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let room_ids = room_ids.to_vec();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = platform::dismiss_rooms(&app, &room_ids).await {
+            log::warn!("Could not dismiss desktop notifications: {error}");
+        }
+    });
+}
+
+pub(in crate::commands) fn dismiss_all(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = platform::dismiss_all(&app).await {
+            log::warn!("Could not clear desktop notifications: {error}");
+        }
+    });
+}
+
 pub(in crate::commands) fn dispatch(
     app: &Arc<AppHandle>,
     session: &Arc<NotificationSession>,
@@ -136,6 +172,9 @@ async fn show_room(
     increase: u64,
 ) -> Result<(), String> {
     let state = app.state::<Arc<AppState>>();
+    if is_viewing_room(app, &state, room.room_id()) {
+        return Ok(());
+    }
     let ignored = state.ignored_users.users(&room.client()).await;
     let mut candidates = Vec::new();
     let mut other_badges = 0;

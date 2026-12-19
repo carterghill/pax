@@ -265,6 +265,11 @@ async fn clear_local_session(state: &Arc<AppState>, app: &tauri::AppHandle) {
     state.avatars.reset();
     state.file_cache.clear().await;
     super::unread::clear_unread_cache(state).await;
+    if let Ok(mut active) = state.active_room.lock() {
+        *active = None;
+    }
+    #[cfg(desktop)]
+    super::notifications::desktop::dismiss_all(app);
 
     if let Err(error) = crate::app_badge::set_notification_count(app, 0, false) {
         log::warn!("[badge] failed to clear badge at sign-out: {error}");

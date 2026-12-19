@@ -9,6 +9,7 @@ static void layoutBanners(void);
 // switches between light and dark mode while a banner is on screen.
 @interface PaxMessageCard : NSView
 @property(nonatomic, copy) NSString *notificationTarget;
+@property(nonatomic, copy) NSString *roomId;
 @end
 
 @implementation PaxMessageCard
@@ -49,11 +50,12 @@ static void layoutBanners(void) {
     }
 }
 
-bool pax_show_unbundled_message(const char *title, const char *body, const char *target, const uint8_t *iconPNG, size_t iconLength) {
+bool pax_show_unbundled_message(const char *title, const char *body, const char *target, const char *roomId, const uint8_t *iconPNG, size_t iconLength) {
     if ([NSBundle.mainBundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return false;
     NSString *heading = @(title);
     NSString *preview = @(body);
     NSString *destination = @(target);
+    NSString *room = (roomId && roomId[0]) ? @(roomId) : @"";
     // Rust passes an embedded, process-lifetime PNG. Decode it once on the UI thread.
     dispatch_async(dispatch_get_main_queue(), ^{
         static NSImage *paxIcon;
@@ -75,6 +77,7 @@ bool pax_show_unbundled_message(const char *title, const char *body, const char 
 
         PaxMessageCard *card = [[PaxMessageCard alloc] initWithFrame:panel.contentView.bounds];
         card.notificationTarget = destination;
+        card.roomId = room;
         panel.contentView = card;
         NSImageView *icon = [NSImageView imageViewWithImage:paxIcon];
         icon.imageScaling = NSImageScaleProportionallyUpOrDown;
@@ -134,6 +137,45 @@ bool pax_show_unbundled_message(const char *title, const char *body, const char 
             [banners removeObject:panel];
             layoutBanners();
         });
+    });
+    return true;
+}
+
+bool pax_dismiss_unbundled_rooms(const char *roomsJson) {
+    if ([NSBundle.mainBundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return false;
+    if (!roomsJson || !roomsJson[0]) return true;
+    NSData *data = [[NSData alloc] initWithBytes:roomsJson length:strlen(roomsJson)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (banners.count == 0) return;
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![parsed isKindOfClass:[NSArray class]]) return;
+        NSSet<NSString *> *rooms = [NSSet setWithArray:(NSArray *)parsed];
+        if (rooms.count == 0) return;
+        NSMutableArray<NSPanel *> *toRemove = [NSMutableArray array];
+        for (NSPanel *panel in banners) {
+            if ([panel.contentView isKindOfClass:[PaxMessageCard class]]) {
+                PaxMessageCard *card = (PaxMessageCard *)panel.contentView;
+                if (card.roomId.length > 0 && [rooms containsObject:card.roomId]) {
+                    [panel orderOut:nil];
+                    [toRemove addObject:panel];
+                }
+            }
+        }
+        if (toRemove.count > 0) {
+            [banners removeObjectsInArray:toRemove];
+            layoutBanners();
+        }
+    });
+    return true;
+}
+
+bool pax_dismiss_unbundled_all(void) {
+    if ([NSBundle.mainBundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return false;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSPanel *panel in banners) {
+            [panel orderOut:nil];
+        }
+        [banners removeAllObjects];
     });
     return true;
 }

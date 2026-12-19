@@ -2473,14 +2473,22 @@ pub async fn start_sync(
     }
 
     // Other devices advance the same account's read position through sync.
+    let synced_own_receipt_rooms: Arc<std::sync::Mutex<std::collections::HashSet<matrix_sdk::ruma::OwnedRoomId>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     {
         let raw = state.raw_unread_messages.clone();
         let pending = state.pending_unavailable_reads.clone();
+        let receipt_rooms = synced_own_receipt_rooms.clone();
         handlers.add(move |event: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
             let raw = raw.clone();
             let pending = pending.clone();
+            let receipt_rooms = receipt_rooms.clone();
             async move {
-                super::unread::apply_synced_receipts(&room, &event, &raw, &pending).await;
+                if super::unread::apply_synced_receipts(&room, &event, &raw, &pending).await {
+                    if let Ok(mut set) = receipt_rooms.lock() {
+                        set.insert(room.room_id().to_owned());
+                    }
+                }
             }
         });
     }
@@ -2537,6 +2545,7 @@ pub async fn start_sync(
             }
 
             sync_ignore_revision.store(ignored_users.revision(), Ordering::Relaxed);
+            let sync_started_at_ms = crate::voice_presence::now_ms();
             // Keep one sync request in flight while missing room history loads.
             // Dropping the sync task also drops the stream and its requests.
             let result = {
@@ -2683,29 +2692,86 @@ pub async fn start_sync(
                 });
             }
 
+            let mut read_signal_rooms = synced_own_receipt_rooms
+                .lock()
+                .map(|mut set| std::mem::take(&mut *set))
+                .unwrap_or_default();
+            if let Some(me) = client.user_id() {
+                for (room_id, update) in &response.rooms.joined {
+                    let sent_by_me = update.timeline.events.iter().any(|event| {
+                        event
+                            .raw()
+                            .get_field::<String>("sender")
+                            .ok()
+                            .flatten()
+                            .as_deref()
+                            == Some(me.as_str())
+                    });
+                    if sent_by_me {
+                        read_signal_rooms.insert(room_id.clone());
+                    }
+                }
+            }
+
             // Emit per-room unread diffs since last iteration.  Pure in-memory
             // reads (RwLock) — cheap even for hundreds of rooms.  See
             // `commands::unread` for why we poll instead of subscribing to
             // `room_info_notable_update_receiver`.
             super::unavailable_messages::reconcile_synced_reads(&pending_unavailable_reads, &client, &response).await;
-            let badge_increases = super::unread::emit_unread_snapshot_if_changed(
+            let unread_diff = super::unread::emit_unread_snapshot_if_changed(
                 &client,
                 &unread_cache,
                 &raw_unread,
                 &unread_projection,
                 &pending_unavailable_reads,
+                &read_signal_rooms,
                 &app,
             )
             .await;
 
+            if !unread_diff.cleared_rooms.is_empty() {
+                #[cfg(desktop)]
+                super::notifications::desktop::dismiss_rooms(&app, &unread_diff.cleared_rooms);
+                let _ = app.emit(
+                    "rooms-notifications-dismissed",
+                    super::unread::RoomsNotificationsDismissedPayload {
+                        room_ids: unread_diff
+                            .cleared_rooms
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                        as_of_ms: crate::voice_presence::now_ms(),
+                    },
+                );
+            }
+            if !unread_diff.initial_read_rooms.is_empty() {
+                #[cfg(desktop)]
+                super::notifications::desktop::dismiss_rooms(&app, &unread_diff.initial_read_rooms);
+                let _ = app.emit(
+                    "rooms-notifications-dismissed",
+                    super::unread::RoomsNotificationsDismissedPayload {
+                        room_ids: unread_diff
+                            .initial_read_rooms
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                        as_of_ms: sync_started_at_ms,
+                    },
+                );
+            }
+
             #[cfg(desktop)]
             if live {
                 super::notifications::desktop::dispatch(
-                    &app, &notification_session, &client, &response, &badge_increases,
+                    &app,
+                    &notification_session,
+                    &client,
+                    &response,
+                    &unread_diff.badge_increases,
                 );
             }
             #[cfg(mobile)]
-            let _ = badge_increases;
+            let _ = unread_diff.badge_increases;
 
             let mut voice_rooms = crate::voice_presence::changed_rooms(&client, &response);
             voice_rooms.extend(space_children.rtc.changed.iter().cloned());

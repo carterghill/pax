@@ -3,6 +3,13 @@ import { useEffect, useState } from "react";
 import { useTheme } from "../theme/ThemeContext";
 import { androidMessagePreviews } from "../utils/messageNotificationPreviews";
 import {
+  hasAndroidPushStatusBridge,
+  listenAndroidPushStatus,
+  readAndroidPushStatus,
+  retryAndroidPushRegistration,
+  type AndroidPushStatus,
+} from "../utils/androidPushStatus";
+import {
   useNotificationSettings,
   type NotificationLevel,
   type TrayUnreadIndicatorMode,
@@ -100,6 +107,17 @@ export default function NotificationSettingsPanel({
   const [showMessagePreviews, setShowMessagePreviews] = useState(
     () => previews?.getShowMessagePreviews() ?? true,
   );
+  const showAndroidPushStatus = scope === "global" && hasAndroidPushStatusBridge();
+  const [androidPushStatus, setAndroidPushStatus] = useState<AndroidPushStatus | null>(
+    () => (showAndroidPushStatus ? readAndroidPushStatus() : null),
+  );
+  useEffect(() => {
+    if (!showAndroidPushStatus) {
+      setAndroidPushStatus(null);
+      return;
+    }
+    return listenAndroidPushStatus(setAndroidPushStatus);
+  }, [showAndroidPushStatus]);
   const {
     notificationSettings,
     unreadSettings,
@@ -253,6 +271,57 @@ export default function NotificationSettingsPanel({
             />
             Show message text in notifications
           </label>
+        </div>
+      )}
+      {androidPushStatus && (
+        <div>
+          <h3 style={sectionHeading}>Background push status</h3>
+          <div
+            style={{
+              ...radioRowBase,
+              cursor: "default",
+              flexDirection: "column",
+              gap: spacing.unit * 1.5,
+            }}
+          >
+            <div style={{ color: palette.textPrimary, fontSize: typography.fontSizeBase }}>
+              {androidPushStatus.state === "registered"
+                ? androidPushStatus.retrying
+                  ? "Background push is active (cleaning up previous device token)."
+                  : "Background push is active."
+                : androidPushStatus.state === "unconfigured"
+                  ? "Background push is not configured in this build. Local notifications are used while Pax is open."
+                  : androidPushStatus.state === "pending"
+                    ? "Registering for background push… Local notifications are active while Pax is open."
+                    : androidPushStatus.state === "retrying"
+                      ? "Background push registration failed and will retry automatically. Local notifications are active while Pax is open."
+                      : "Background push registration failed. Local notifications are active while Pax is open."}
+            </div>
+            {androidPushStatus.error && !androidPushStatus.remoteAvailable && (
+              <div style={{ color: palette.textSecondary, fontSize: typography.fontSizeSmall }}>
+                {androidPushStatus.error}
+              </div>
+            )}
+            {(androidPushStatus.state === "retrying" || androidPushStatus.state === "failed") && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => retryAndroidPushRegistration()}
+                  style={{
+                    padding: `${spacing.unit}px ${spacing.unit * 2.5}px`,
+                    borderRadius: 6,
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.bgSecondary,
+                    color: palette.textPrimary,
+                    fontSize: typography.fontSizeSmall,
+                    cursor: "pointer",
+                  }}
+                >
+                  Retry push registration
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
       {/* ============ Notification level ============ */}

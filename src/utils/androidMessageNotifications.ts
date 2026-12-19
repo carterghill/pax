@@ -3,10 +3,16 @@ interface AndroidMessageNotifications {
   acknowledgeNotificationOpen(payload: string): void;
   isWindowFocused(): boolean;
   dismissReadMessages(roomId: string, eventIds: string, latestPageRequestedAt: number): void;
+  dismissRoomsNotifications(roomIdsJson: string, beforeTimestampMs: number): void;
 }
 
 export function androidMessageNotifications() {
   return (window as Window & { PaxAndroid?: Partial<AndroidMessageNotifications> }).PaxAndroid;
+}
+
+export function dismissAndroidRoomNotifications(roomIds: readonly string[], beforeTimestampMs: number): void {
+  if (roomIds.length === 0) return;
+  androidMessageNotifications()?.dismissRoomsNotifications?.(JSON.stringify(roomIds), beforeTimestampMs);
 }
 
 /** A foreground Android activity can own focus while its WebView has no focused element. */

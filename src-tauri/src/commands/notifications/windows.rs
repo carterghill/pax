@@ -1,3 +1,5 @@
+use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId};
+use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use windows::{
     core::{IInspectable, HSTRING},
@@ -8,6 +10,39 @@ use windows::{
 
 use super::MessageTarget;
 use crate::commands::notifications::message_open;
+
+const DEV_APP_ID: &str =
+    r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+
+fn toast_app_id(app: &AppHandle) -> &str {
+    if tauri::is_dev() {
+        DEV_APP_ID
+    } else {
+        &app.config().identifier
+    }
+}
+
+fn short_hash(prefix: &str, value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    let mut out = String::with_capacity(prefix.len() + 32);
+    out.push_str(prefix);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn toast_group(room_id: &RoomId) -> String {
+    short_hash("r_", room_id.as_str())
+}
+
+fn toast_tag(event_id: Option<&EventId>) -> String {
+    match event_id {
+        Some(id) => short_hash("e_", id.as_str()),
+        None => format!("m_{}", uuid::Uuid::new_v4().simple()),
+    }
+}
 
 pub(super) async fn show(
     app: &AppHandle,
@@ -35,7 +70,10 @@ pub(super) async fn show(
         )?;
     }
     let toast = ToastNotification::CreateToastNotification(&xml)?;
-    let app_id = if tauri::is_dev() {
+    toast.SetGroup(&HSTRING::from(toast_group(&target.room_id)))?;
+    toast.SetTag(&HSTRING::from(toast_tag(target.event_id.as_deref())))?;
+    let app_id = toast_app_id(app);
+    if tauri::is_dev() {
         // Match the notification plugin's fallback for an uninstalled executable.
         let app = app.clone();
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
@@ -44,9 +82,29 @@ pub(super) async fn show(
                 Ok(())
             },
         ))?;
-        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
-    } else {
-        &app.config().identifier
-    };
+    }
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)
+}
+
+pub(super) async fn dismiss_rooms(
+    app: &AppHandle,
+    room_ids: &[OwnedRoomId],
+) -> windows::core::Result<()> {
+    if room_ids.is_empty() {
+        return Ok(());
+    }
+    let history = ToastNotificationManager::History()?;
+    let app_id = HSTRING::from(toast_app_id(app));
+    for room_id in room_ids {
+        let group = HSTRING::from(toast_group(room_id));
+        let _ = history.RemoveGroupWithId(&group, &app_id);
+    }
+    Ok(())
+}
+
+pub(super) async fn dismiss_all(app: &AppHandle) -> windows::core::Result<()> {
+    let history = ToastNotificationManager::History()?;
+    let app_id = HSTRING::from(toast_app_id(app));
+    let _ = history.ClearWithId(&app_id);
+    Ok(())
 }

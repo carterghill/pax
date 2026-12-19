@@ -30,6 +30,9 @@ class PaxPushJob : JobService() {
                 .build()
             if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) {
                 Log.w(TAG, "Could not schedule Matrix push registration")
+                if (!PaxPushStatus.readSnapshot(context).remoteAvailable) {
+                    PaxPushStatus.recordFailure(context, retry = false, error = "Could not schedule push registration")
+                }
             }
         }
 
@@ -50,10 +53,21 @@ class PaxPushJob : JobService() {
                     if (running !== params || !PaxMessageNotifications.pushRegistrationActive(this)) false
                     else {
                         System.loadLibrary("pax_lib")
-                        reconcile(applicationInfo.dataDir, token)
+                        val outcome = parseReconcileOutcome(reconcile(applicationInfo.dataDir, token))
+                        if (running === params && PaxMessageNotifications.pushRegistrationActive(this)) {
+                            PaxPushStatus.recordOutcome(this, token, outcome)
+                        }
+                        outcome.retry
                     }
-                }.getOrElse {
-                    Log.w(TAG, "Could not initialize Matrix push registration", it)
+                }.getOrElse { error ->
+                    Log.w(TAG, "Could not initialize Matrix push registration", error)
+                    if (running === params && PaxMessageNotifications.pushRegistrationActive(this)) {
+                        PaxPushStatus.recordFailure(
+                            this,
+                            retry = true,
+                            error = error.message?.takeIf { it.isNotBlank() } ?: "Could not obtain push token",
+                        )
+                    }
                     true
                 }
             } else false
@@ -75,12 +89,18 @@ class PaxPushJob : JobService() {
     private fun currentToken(): String {
         val prefs = getSharedPreferences(PaxFCMService.PREFS_NAME, Context.MODE_PRIVATE)
         val key = PaxFCMService.PREF_FCM_TOKEN
-        return prefs.getString(key, null) ?: run {
+        return prefs.getString(key, null)?.takeIf { it.isNotEmpty() } ?: run {
             val token = Tasks.await(FirebaseMessaging.getInstance().token, 10, TimeUnit.SECONDS)
-            // onNewToken may already have stored the latest token.
-            prefs.getString(key, token) ?: token
+                .takeIf { it.isNotEmpty() }
+                ?: throw IllegalStateException("Firebase returned an empty push token")
+            // onNewToken may already have stored a newer token while we awaited.
+            val latest = prefs.getString(key, null)?.takeIf { it.isNotEmpty() }
+            if (latest != null) latest else {
+                prefs.edit().putString(key, token).commit()
+                token
+            }
         }
     }
 
-    private external fun reconcile(dataDir: String, token: String): Boolean
+    private external fun reconcile(dataDir: String, token: String): String?
 }

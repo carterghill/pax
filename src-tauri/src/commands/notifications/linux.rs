@@ -1,16 +1,41 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
 use futures_util::StreamExt;
 use glib::prelude::ObjectExt;
+use matrix_sdk::ruma::OwnedRoomId;
+use parking_lot::Mutex as SyncMutex;
 use tauri::{AppHandle, Manager};
 use tokio::sync::Mutex;
 use zbus::{zvariant::Value, Connection, Proxy};
 
 use super::MessageTarget;
 use crate::commands::notifications::message_open;
+
+fn active_notifications() -> &'static SyncMutex<HashMap<OwnedRoomId, Vec<u32>>> {
+    static ACTIVE: OnceLock<SyncMutex<HashMap<OwnedRoomId, Vec<u32>>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| SyncMutex::new(HashMap::new()))
+}
+
+fn track_notification(room_id: OwnedRoomId, id: u32) {
+    let mut map = active_notifications().lock();
+    let entry = map.entry(room_id).or_default();
+    if !entry.contains(&id) {
+        entry.push(id);
+    }
+}
+
+fn untrack_notification(room_id: &OwnedRoomId, id: u32) {
+    let mut map = active_notifications().lock();
+    if let Some(ids) = map.get_mut(room_id) {
+        ids.retain(|&existing| existing != id);
+        if ids.is_empty() {
+            map.remove(room_id);
+        }
+    }
+}
 
 // Outstanding banners share a session-bus connection, including when a sync
 // batch delivers many messages at once. The last dismissal releases it.
@@ -66,6 +91,8 @@ pub(super) async fn show(
         )
         .await?;
     let id: u32 = reply.body().deserialize()?;
+    let room_id = target.room_id.clone();
+    track_notification(room_id.clone(), id);
     let Some(mut signals) = signals else {
         return Ok(());
     };
@@ -88,6 +115,7 @@ pub(super) async fn show(
                 Some("ActionInvoked") => {
                     if let Ok((clicked, action)) = signal.body().deserialize::<(u32, String)>() {
                         if clicked == id && action == "default" {
+                            untrack_notification(&room_id, id);
                             open(&app, target, activation_token);
                             break;
                         }
@@ -96,6 +124,7 @@ pub(super) async fn show(
                 Some("NotificationClosed") => {
                     if let Ok((closed, _)) = signal.body().deserialize::<(u32, u32)>() {
                         if closed == id {
+                            untrack_notification(&room_id, id);
                             break;
                         }
                     }
@@ -103,8 +132,43 @@ pub(super) async fn show(
                 _ => {}
             }
         }
+        untrack_notification(&room_id, id);
         drop(proxy);
     });
+    Ok(())
+}
+
+pub(super) async fn dismiss_rooms(_: &AppHandle, room_ids: &[OwnedRoomId]) -> zbus::Result<()> {
+    let ids: Vec<u32> = {
+        let mut map = active_notifications().lock();
+        room_ids
+            .iter()
+            .filter_map(|room_id| map.remove(room_id))
+            .flatten()
+            .collect()
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let proxy = notification_service().await?;
+    for id in ids {
+        let _ = proxy.call_method("CloseNotification", &(id,)).await;
+    }
+    Ok(())
+}
+
+pub(super) async fn dismiss_all(_: &AppHandle) -> zbus::Result<()> {
+    let ids: Vec<u32> = {
+        let mut map = active_notifications().lock();
+        map.drain().flat_map(|(_, ids)| ids).collect()
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let proxy = notification_service().await?;
+    for id in ids {
+        let _ = proxy.call_method("CloseNotification", &(id,)).await;
+    }
     Ok(())
 }
 

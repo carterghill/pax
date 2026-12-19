@@ -1,8 +1,15 @@
 //! Message banners and local mobile notification delivery.
 
-use matrix_sdk::{ruma::UserId, Room};
-use tauri::AppHandle;
+use std::sync::Arc;
+
+use matrix_sdk::{
+    ruma::{RoomId, UserId},
+    Room,
+};
+use tauri::{AppHandle, State};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
+
+use crate::AppState;
 
 /// Return a member's display name only when the room's member list is synced
 /// and the name is confirmed unambiguous (across joined and invited members).
@@ -20,6 +27,26 @@ pub(crate) async fn notification_sender_label(room: &Room, sender: &UserId) -> S
         .and_then(|member| member.display_name().map(str::to_owned))
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| sender.as_str().to_owned())
+}
+
+#[tauri::command]
+pub fn set_active_room(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    room_id: Option<String>,
+) {
+    let parsed = room_id.as_deref().and_then(|id| RoomId::parse(id).ok());
+    if let Ok(mut active) = state.active_room.lock() {
+        *active = parsed.clone();
+    }
+    #[cfg(desktop)]
+    if let Some(id) = parsed {
+        if desktop::is_main_window_focused(&app) {
+            desktop::dismiss_rooms(&app, &[id]);
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
 }
 
 #[tauri::command]

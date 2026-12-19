@@ -1,7 +1,11 @@
 import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getSendPublicReceipts } from "../utils/readReceiptPrefs";
-import { androidMessageNotifications, canReadVisibleRoom } from "../utils/androidMessageNotifications";
+import {
+  androidMessageNotifications,
+  canReadVisibleRoom,
+  dismissAndroidRoomNotifications,
+} from "../utils/androidMessageNotifications";
 import type { Message } from "../types/matrix";
 
 export interface ReadReceiptTrigger {
@@ -35,7 +39,22 @@ export function useReadReceiptSender(
 
   useEffect(() => {
     if (!roomId || !userId || blocked || !readThroughEventId) return;
-    if (readThroughEventId === alreadyAcknowledgedEventId) return;
+    if (readThroughEventId === alreadyAcknowledgedEventId) {
+      const dismissStale = () => {
+        if (canReadVisibleRoom()) {
+          dismissAndroidRoomNotifications([roomId], Date.now());
+        }
+      };
+      dismissStale();
+      window.addEventListener("focus", dismissStale);
+      window.addEventListener("pax-android-focus", dismissStale);
+      document.addEventListener("visibilitychange", dismissStale);
+      return () => {
+        window.removeEventListener("focus", dismissStale);
+        window.removeEventListener("pax-android-focus", dismissStale);
+        document.removeEventListener("visibilitychange", dismissStale);
+      };
+    }
 
     let disposed = false;
     let sending = false;

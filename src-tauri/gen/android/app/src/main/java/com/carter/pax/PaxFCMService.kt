@@ -34,6 +34,7 @@ class PaxFCMService : FirebaseMessagingService() {
             .edit()
             .putString(PREF_FCM_TOKEN, token)
             .commit()
+        PaxPushStatus.markTokenRotated(this, token)
         PaxPushJob.schedule(this, replacePending = true)
     }
 
@@ -62,6 +63,11 @@ class PaxFCMService : FirebaseMessagingService() {
         val eventId = data["event_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: ""
         val type = data["type"]
         if (eventId.isEmpty() && type.isNullOrBlank() && ("unread" in data || "missed_calls" in data)) {
+            val unread = data["unread"]?.trim()?.toIntOrNull()
+            val missedCalls = data["missed_calls"]?.trim()?.toIntOrNull()
+            if (unread == 0) {
+                PaxMessageNotifications.clearAllMessages(this, includeMissedCalls = missedCalls == 0)
+            }
             return
         }
 

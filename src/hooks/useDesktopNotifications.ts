@@ -6,7 +6,17 @@ import { useSound } from "react-sounds";
 import type { Message, Room } from "../types/matrix";
 import { isOneToOneChatUi } from "../utils/dmDisplay";
 import { androidMessagePreviews } from "../utils/messageNotificationPreviews";
-import type { NotificationTarget } from "../utils/androidMessageNotifications";
+import {
+  hasAndroidPushStatusBridge,
+  listenAndroidPushStatus,
+  shouldDeliverLocalAndroidFallback,
+  type AndroidPushStatus,
+  type MessageNotificationDelivery,
+} from "../utils/androidPushStatus";
+import {
+  dismissAndroidRoomNotifications,
+  type NotificationTarget,
+} from "../utils/androidMessageNotifications";
 import { useNotificationSettings, type NotificationLevel } from "./useNotificationSettings";
 
 /* ------------------------------------------------------------------ */
@@ -125,6 +135,11 @@ interface DesktopNotificationOpen extends NotificationTarget {
   userId: string;
 }
 
+interface RoomsNotificationsDismissedPayload {
+  roomIds: string[];
+  asOfMs: number;
+}
+
 /** Handle desktop notification clicks and sounds, and deliver local mobile alerts. */
 export function useDesktopNotifications({
   userId,
@@ -158,7 +173,15 @@ export function useDesktopNotifications({
   const userIdRef = useRef<string | null>(userId);
   useEffect(() => {
     activeRoomRef.current = activeRoomId;
-  }, [activeRoomId]);
+    if (!isTauri()) return;
+    void invoke("set_active_room", { roomId: userId ? activeRoomId : null }).catch(() => {});
+  }, [activeRoomId, userId]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    return () => {
+      void invoke("set_active_room", { roomId: null }).catch(() => {});
+    };
+  }, []);
   useEffect(() => {
     getRoomRef.current = getRoom;
   }, [getRoom]);
@@ -178,6 +201,9 @@ export function useDesktopNotifications({
     };
     const onFocus = () => {
       isFocusedRef.current = true;
+      if (isTauri() && userIdRef.current && activeRoomRef.current) {
+        void invoke("set_active_room", { roomId: activeRoomRef.current }).catch(() => {});
+      }
     };
     const onBlur = () => {
       isFocusedRef.current = false;
@@ -202,8 +228,12 @@ export function useDesktopNotifications({
 
     let cancelled = false;
     let permissionGranted = false;
+    let deliveryMode: MessageNotificationDelivery = "mobileLocal";
+    let androidPushStatus: AndroidPushStatus | null = null;
     let unlisten: UnlistenFn | undefined;
     let stopNotificationOpen: UnlistenFn | undefined;
+    let stopPushStatus: (() => void) | undefined;
+    let stopRoomDismissals: UnlistenFn | undefined;
 
     function playSound() {
       void playNotificationRef.current().catch((error) =>
@@ -226,6 +256,7 @@ export function useDesktopNotifications({
     }
 
     async function handleMessage(payload: RoomMessagePayload) {
+      if (!shouldDeliverLocalAndroidFallback(deliveryMode, androidPushStatus)) return;
       const { roomId, message, mentionsMe, roomPing, isDm, notificationSender } = payload;
 
       // Own message — ignore.
@@ -287,8 +318,10 @@ export function useDesktopNotifications({
       // A signed-in Android app needs permission even when Firebase handles delivery.
       const android = (window as Window & { PaxAndroid?: { requestNotificationPermission?(): void } }).PaxAndroid;
       android?.requestNotificationPermission?.();
-      const delivery = await invoke<"desktop" | "mobilePush" | "mobileLocal">("message_notification_delivery");
-      if (cancelled || delivery === "mobilePush") return;
+      const delivery = await invoke<MessageNotificationDelivery>("message_notification_delivery");
+      deliveryMode = delivery;
+      if (cancelled) return;
+      if (delivery === "mobilePush" && !hasAndroidPushStatusBridge()) return;
       if (delivery === "desktop") {
         unlisten = await listen<string>("desktop-message-notified", ({ payload }) => {
           if (!cancelled && payload === userId) playSound();
@@ -305,6 +338,23 @@ export function useDesktopNotifications({
         if (cancelled) return;
         if (!receivedClick) setPendingOpen(pending);
       } else {
+        if (delivery === "mobilePush") {
+          stopPushStatus = listenAndroidPushStatus((status) => {
+            androidPushStatus = status;
+          });
+        }
+        stopRoomDismissals = await listen<RoomsNotificationsDismissedPayload>(
+          "rooms-notifications-dismissed",
+          ({ payload }) => {
+            if (!cancelled) {
+              dismissAndroidRoomNotifications(payload.roomIds, payload.asOfMs);
+            }
+          },
+        );
+        if (cancelled) {
+          stopRoomDismissals();
+          return;
+        }
         permissionGranted = await invoke<boolean>("notify_supported").catch(() => false);
         if (cancelled) return;
         unlisten = await listen<RoomMessagePayload>("room-message", ({ payload }) => {
@@ -318,6 +368,8 @@ export function useDesktopNotifications({
       cancelled = true;
       unlisten?.();
       stopNotificationOpen?.();
+      stopPushStatus?.();
+      stopRoomDismissals?.();
     };
   }, [userId]);
 }
