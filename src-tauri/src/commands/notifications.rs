@@ -1,7 +1,26 @@
 //! Message banners and local mobile notification delivery.
 
+use matrix_sdk::{ruma::UserId, Room};
 use tauri::AppHandle;
 use tauri_plugin_notification::{NotificationExt, PermissionState};
+
+/// Return a member's display name only when the room's member list is synced
+/// and the name is confirmed unambiguous (across joined and invited members).
+/// Otherwise return the exact Matrix ID so notification and call titles stay
+/// unambiguous even under Android title truncation.
+pub(crate) async fn notification_sender_label(room: &Room, sender: &UserId) -> String {
+    if !room.are_members_synced() {
+        return sender.as_str().to_owned();
+    }
+    room.get_member_no_sync(sender)
+        .await
+        .ok()
+        .flatten()
+        .filter(|member| !member.name_ambiguous())
+        .and_then(|member| member.display_name().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| sender.as_str().to_owned())
+}
 
 #[tauri::command]
 pub fn message_notification_delivery() -> &'static str {
@@ -60,3 +79,157 @@ pub(super) mod desktop;
 
 #[cfg(desktop)]
 pub(crate) mod message_open;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{
+        auth::SavedSession,
+        pax_auth::tests::{client_without_sync, Server, TestDir, USER},
+    };
+    use matrix_sdk::{
+        config::SyncSettings,
+        ruma::{api::client::filter::FilterDefinition, RoomId},
+    };
+    use serde_json::{json, Value};
+
+    fn member_event(user_id: &str, display_name: &str, membership: &str, event_id: &str) -> Value {
+        json!({
+            "type": "m.room.member",
+            "state_key": user_id,
+            "sender": user_id,
+            "event_id": event_id,
+            "origin_server_ts": 1,
+            "content": {
+                "membership": membership,
+                "displayname": display_name,
+            }
+        })
+    }
+
+    fn room_sync_payload(state_events: Vec<Value>, timeline_events: Vec<Value>) -> Value {
+        json!({
+            "state": { "events": state_events },
+            "timeline": { "events": timeline_events, "limited": false },
+            "ephemeral": { "events": [] },
+            "account_data": { "events": [] },
+            "unread_notifications": {}
+        })
+    }
+
+    #[tokio::test]
+    async fn notification_sender_label_disambiguates_collisions_unsynced_cache_and_renames() {
+        const ROOM: &str = "!notify:example.org";
+        const SAM1: &str = "@sam1:example.org";
+        const SAM2: &str = "@sam2:example.org";
+        const SAM_INV: &str = "@sam_inv:example.org";
+
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let sdk = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "DEV".into(),
+                access_token: "token".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+
+        let room_id = RoomId::parse(ROOM).unwrap();
+        let sam1 = UserId::parse(SAM1).unwrap();
+
+        // 1. Unsynced / lazy-loaded member cache: even though only one "Sam" is
+        //    present locally, uniqueness is unknown so we must return exact MXID.
+        let initial_state = vec![
+            member_event(USER, "Alice", "join", "$m_me"),
+            member_event(SAM1, "Sam", "join", "$m_sam1"),
+        ];
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (
+                200,
+                json!({
+                    "next_batch": "s1",
+                    "rooms": { "join": { ROOM: room_sync_payload(initial_state.clone(), vec![]) } }
+                }),
+            ),
+        );
+        sdk.sync_once(
+            SyncSettings::default().filter(FilterDefinition::with_lazy_loading().into()),
+        )
+        .await
+        .unwrap();
+        let room = sdk.get_room(&room_id).unwrap();
+        assert!(
+            !room.are_members_synced(),
+            "lazy-loaded room should start with unsynced members"
+        );
+        assert_eq!(notification_sender_label(&room, &sam1).await, SAM1);
+
+        // 2. Sync full member list with colliding joined names ("Sam" + "Sam").
+        let members_path = format!("/_matrix/client/v3/rooms/{}/members", "%21notify%3Aexample.org");
+        let joined_collision = vec![
+            member_event(USER, "Alice", "join", "$m_me"),
+            member_event(SAM1, "Sam", "join", "$m_sam1"),
+            member_event(SAM2, "Sam", "join", "$m_sam2"),
+        ];
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), members_path.clone()),
+            (200, json!({ "chunk": joined_collision })),
+        );
+        room.sync_members().await.unwrap();
+        assert!(room.are_members_synced());
+        assert_eq!(notification_sender_label(&room, &sam1).await, SAM1);
+
+        // 3. Second joined "Sam" renames to "Samuel", removing the collision ->
+        //    display name "Sam" is now safe to show.
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (
+                200,
+                json!({
+                    "next_batch": "s2",
+                    "rooms": {
+                        "join": {
+                            ROOM: room_sync_payload(
+                                vec![],
+                                vec![member_event(SAM2, "Samuel", "join", "$m_sam2_rename")],
+                            )
+                        }
+                    }
+                }),
+            ),
+        );
+        sdk.sync_once(SyncSettings::default().token("s1"))
+            .await
+            .unwrap();
+        assert_eq!(notification_sender_label(&room, &sam1).await, "Sam");
+
+        // 4. An invited user named "Sam" collides with joined "Sam" -> must
+        //    fall back to exact MXID again.
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (
+                200,
+                json!({
+                    "next_batch": "s3",
+                    "rooms": {
+                        "join": {
+                            ROOM: room_sync_payload(
+                                vec![],
+                                vec![member_event(SAM_INV, "Sam", "invite", "$m_sam_inv")],
+                            )
+                        }
+                    }
+                }),
+            ),
+        );
+        sdk.sync_once(SyncSettings::default().token("s2"))
+            .await
+            .unwrap();
+        assert_eq!(notification_sender_label(&room, &sam1).await, SAM1);
+    }
+}

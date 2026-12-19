@@ -216,20 +216,10 @@ async fn show_message(
     one_to_one: bool,
     room_name: Option<&str>,
 ) -> Result<(), String> {
-    let member = room
-        .get_member_no_sync(&message.sender)
-        .await
-        .ok()
-        .flatten();
-    let sender = member
-        .as_ref()
-        // Notification titles are truncated. Keep the MXID visible on collisions.
-        .filter(|member| !member.name_ambiguous())
-        .and_then(|member| member.display_name())
-        .unwrap_or(message.sender.as_str());
+    let sender = super::notification_sender_label(room, &message.sender).await;
     let title = match room_name {
         Some(name) if !one_to_one => format!("{sender} ({name})"),
-        _ => sender.to_owned(),
+        _ => sender,
     };
     post(
         app,

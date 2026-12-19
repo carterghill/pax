@@ -22,6 +22,8 @@ interface RoomMessagePayload {
   roomPing: boolean;
   /** `matrix-sdk is_direct()` — true for rooms marked as direct chats. */
   isDm: boolean;
+  /** Disambiguated sender label for notification titles (exact MXID when ambiguous or unsynced). */
+  notificationSender?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -224,7 +226,7 @@ export function useDesktopNotifications({
     }
 
     async function handleMessage(payload: RoomMessagePayload) {
-      const { roomId, message, mentionsMe, roomPing, isDm } = payload;
+      const { roomId, message, mentionsMe, roomPing, isDm, notificationSender } = payload;
 
       // Own message — ignore.
       if (message.sender === userIdRef.current || ignoredUsersRef.current.has(message.sender)) return;
@@ -258,9 +260,10 @@ export function useDesktopNotifications({
       if (cancelled || ignoredUsersRef.current.has(message.sender)) return;
       const room = getRoomRef.current(roomId);
       const previews = androidMessagePreviews();
+      const senderLabel = notificationSender || message.sender;
       const title = previews
-        ? message.senderName || message.sender
-        : formatTitle(room, message.senderName || "");
+        ? senderLabel
+        : formatTitle(room, senderLabel);
       try {
         if (previews?.showMessageNotification) {
           previews.showMessageNotification(

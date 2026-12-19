@@ -54,8 +54,10 @@ class PaxFCMService : FirebaseMessagingService() {
         var roomName = data["room_name"]?.trim()?.takeIf { it.isNotEmpty() }
         val roomAlias = data["room_alias"]?.trim()?.takeIf { it.isNotEmpty() }
         var isDirect = data["is_direct"]?.toBooleanStrictOrNull()
-        var senderName = data["sender_display_name"]?.trim()?.takeIf { it.isNotEmpty() }
-            ?: data["sender"]?.trim()?.takeIf { it.isNotEmpty() }
+        val senderId = data["sender"]?.trim()?.takeIf { it.isNotEmpty() }
+        // Default to the exact Matrix ID until local synced room state confirms
+        // the sender's display name is unambiguous.
+        var senderName = senderId ?: data["sender_display_name"]?.trim()?.takeIf { it.isNotEmpty() }
         val roomId = data["room_id"] ?: ""
         val eventId = data["event_id"]?.trim()?.takeIf { it.isNotEmpty() } ?: ""
         val type = data["type"]
@@ -69,10 +71,10 @@ class PaxFCMService : FirebaseMessagingService() {
         var resolvedPreview: String? = null
         val inspectEvent = directCallEvent || type == "m.room.encrypted" || type == null ||
             (type == "m.room.message" && payloadPreview == null)
-        val resolved = if (roomId.isNotEmpty() && (inspectEvent || type == "m.room.message")) {
+        val resolved = if (roomId.isNotEmpty() && (inspectEvent || type == "m.room.message" || senderId != null)) {
             runCatching {
                 val targetEvent = eventId.takeIf { inspectEvent && it.isNotEmpty() }
-                PaxCallPush.resolve(applicationInfo.dataDir, roomId, targetEvent)?.let { JSONObject(it) }
+                PaxCallPush.resolve(applicationInfo.dataDir, roomId, targetEvent, senderId)?.let { JSONObject(it) }
             }.getOrNull()
         } else null
         val kind = resolved?.optString("kind")

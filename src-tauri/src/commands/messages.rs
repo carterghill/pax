@@ -1858,6 +1858,8 @@ fn register_room_message_handler(
             let room_ping = ext.mentions_room && can_notify_room(&room, &ev.sender).await;
 
             let is_dm = room.is_direct().await.unwrap_or(false);
+            let notification_sender =
+                super::notifications::notification_sender_label(&room, &ev.sender).await;
 
             log::debug!(
                 "[sync] room-message room=…{} event={} sender={} mentions_me={} room_ping={} is_dm={}",
@@ -1874,6 +1876,7 @@ fn register_room_message_handler(
                 mentions_me,
                 room_ping,
                 is_dm,
+                notification_sender,
                 message: MessageInfo {
                     decryption_failed: false,
                     membership_notice: None,
@@ -2092,6 +2095,8 @@ pub async fn start_sync(
                         message.sender_name = member.display_name().map(str::to_owned);
                         message.avatar_url = avatars.cached(member.avatar_url()).await;
                     }
+                    let notification_sender =
+                        super::notifications::notification_sender_label(&room, &ev.sender).await;
                     let _ = app.emit(
                         "room-message",
                         RoomMessagePayload {
@@ -2100,6 +2105,7 @@ pub async fn start_sync(
                             mentions_me: false,
                             room_ping: false,
                             is_dm: room.is_direct().await.unwrap_or(false),
+                            notification_sender,
                         },
                     );
                 }

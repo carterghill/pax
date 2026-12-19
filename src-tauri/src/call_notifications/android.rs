@@ -107,7 +107,12 @@ async fn push_client(base: &Path) -> Option<Client> {
     saved_client(base).await
 }
 
-async fn resolve_push(base: PathBuf, room_id: String, event_id: Option<String>) -> Option<Value> {
+async fn resolve_push(
+    base: PathBuf,
+    room_id: String,
+    event_id: Option<String>,
+    sender_id: Option<String>,
+) -> Option<Value> {
     let room_id = RoomId::parse(room_id).ok()?;
     let deadline = Instant::now() + Duration::from_secs(4);
     let (_store, room, is_direct) = timeout_at(deadline, async {
@@ -135,6 +140,15 @@ async fn resolve_push(base: PathBuf, room_id: String, event_id: Option<String>) 
             .or_else(|| room.cached_display_name().map(|name| name.to_string()))
             .or_else(|| room.canonical_alias().map(|alias| alias.to_string()));
         outcome["roomName"] = json!(label.unwrap_or_default());
+        // For plaintext / room-only pushes, disambiguate the sender against
+        // the synced local room member list (falling back to exact MXID).
+        if outcome["sender"].as_str().is_none_or(|s| s.is_empty()) {
+            if let Some(sender) = sender_id.as_deref().and_then(|s| UserId::parse(s).ok()) {
+                let disambiguated =
+                    crate::commands::notifications::notification_sender_label(&room, &sender).await;
+                outcome["sender"] = json!(disambiguated);
+            }
+        }
     }
     Some(outcome)
 }
@@ -223,15 +237,11 @@ async fn message_push_event(room: &Room, event: &TimelineEvent) -> Option<Value>
     let preview = content
         .as_ref()
         .and_then(|content| content["body"].as_str());
-    let sender_name = room
-        .get_member_no_sync(sender)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|member| member.display_name().map(str::to_owned));
+    let sender_label =
+        crate::commands::notifications::notification_sender_label(room, sender).await;
     Some(json!({
         "kind": if matches!(event_type, "m.room.message" | "m.sticker") { "message" } else { "event" },
-        "sender": sender_name.as_deref().unwrap_or(sender.as_str()),
+        "sender": sender_label,
         "preview": preview.unwrap_or_default(),
         "sound": actions.iter().any(|action| action.sound().is_some()),
     }))
@@ -244,6 +254,7 @@ pub extern "system" fn Java_com_carter_pax_PaxCallPush_resolve(
     base: JString<'_>,
     room_id: JString<'_>,
     event_id: JString<'_>,
+    sender_id: JString<'_>,
 ) -> jstring {
     let run = || -> Option<jstring> {
         let base = PathBuf::from(String::from(env.get_string(&base).ok()?));
@@ -253,7 +264,12 @@ pub extern "system" fn Java_com_carter_pax_PaxCallPush_resolve(
         } else {
             Some(env.get_string(&event_id).ok()?.into())
         };
-        let value = runtime()?.block_on(resolve_push(base, room_id, event_id))?;
+        let sender_id = if sender_id.is_null() {
+            None
+        } else {
+            Some(env.get_string(&sender_id).ok()?.into())
+        };
+        let value = runtime()?.block_on(resolve_push(base, room_id, event_id, sender_id))?;
         Some(env.new_string(value.to_string()).ok()?.into_raw())
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))

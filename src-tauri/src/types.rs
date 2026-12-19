@@ -357,6 +357,9 @@ pub struct RoomMessagePayload {
     /// DM, every message is treated as notification-worthy for levels that care
     /// about mentions, matching `effectiveMentionCount` behaviour.
     pub is_dm: bool,
+    /// Disambiguated sender label for notification titles (exact MXID when
+    /// ambiguous or member cache is unsynced).
+    pub notification_sender: String,
 }
 
 #[derive(Clone, Serialize)]

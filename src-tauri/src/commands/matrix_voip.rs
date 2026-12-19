@@ -423,13 +423,7 @@ pub(crate) async fn call_push_event(
     {
         return Some(ignored);
     }
-    let caller = room
-        .get_member_no_sync(&peer)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|member| member.display_name().map(str::to_owned))
-        .unwrap_or_else(|| peer.to_string());
+    let caller = super::notifications::notification_sender_label(room, &peer).await;
     Some(json!({
         "kind": kind, "callId": signal.notification_id, "roomId": room.room_id(),
         "caller": caller, "expiresAt": signal.expires_at,
