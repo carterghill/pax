@@ -114,6 +114,23 @@ pub(super) async fn leave_single_room(
     Ok(())
 }
 
+fn knock_url(homeserver: &str, room_id: &str, via_parts: &[String]) -> String {
+    let encoded = urlencoding::encode(room_id);
+    let mut url = format!(
+        "{}/_matrix/client/v3/knock/{}",
+        homeserver.trim_end_matches('/'),
+        encoded
+    );
+    if !via_parts.is_empty() {
+        let query: Vec<String> = via_parts
+            .iter()
+            .map(|s| format!("via={}", urlencoding::encode(s)))
+            .collect();
+        url = format!("{url}?{}", query.join("&"));
+    }
+    url
+}
+
 #[tauri::command]
 pub async fn knock_room(
     state: State<'_, Arc<AppState>>,
@@ -124,17 +141,8 @@ pub async fn knock_room(
 ) -> Result<String, String> {
     let ac = super::get_authed_client(&state).await?;
 
-    let encoded = urlencoding::encode(&room_id);
-    let mut url = format!("{}/_matrix/client/v3/knock/{}", ac.homeserver, encoded);
-
     let via_parts = federation_hints(&state.http_client, &room_id, via_servers, resolve_via).await;
-    if !via_parts.is_empty() {
-        let query: Vec<String> = via_parts
-            .iter()
-            .map(|s| format!("server_name={}", urlencoding::encode(s)))
-            .collect();
-        url = format!("{}?{}", url, query.join("&"));
-    }
+    let url = knock_url(&ac.homeserver, &room_id, &via_parts);
 
     let mut body = serde_json::json!({});
     if let Some(reason) = reason {
@@ -163,4 +171,23 @@ pub async fn knock_room(
         .map_err(|e| format!("Failed to parse knock response: {e}"))?;
 
     Ok(result["room_id"].as_str().unwrap_or(&room_id).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knock_url_uses_repeated_via_params_for_domainless_rooms() {
+        let url = knock_url(
+            "https://matrix.example.org/",
+            "!v12domainless",
+            &["alpha.example:8448".to_string(), "beta.example".to_string()],
+        );
+        assert_eq!(
+            url,
+            "https://matrix.example.org/_matrix/client/v3/knock/%21v12domainless?via=alpha.example%3A8448&via=beta.example"
+        );
+        assert!(!url.contains("server_name="));
+    }
 }

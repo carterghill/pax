@@ -463,11 +463,11 @@ pub struct ApplySpaceSettingsPatch {
     pub guest_access: Option<String>,
 }
 
-fn homeserver_name_from_room_id(room_id: &str) -> String {
-    room_id
-        .rsplit_once(':')
-        .map(|(_, s)| s.to_string())
-        .unwrap_or_else(|| "localhost".to_string())
+fn local_server_name(client: &matrix_sdk::Client) -> Result<String, String> {
+    client
+        .user_id()
+        .map(|id| id.server_name().as_str().to_string())
+        .ok_or_else(|| "Not logged in".to_string())
 }
 
 fn alias_local_part(canonical_alias: &str) -> Option<String> {
@@ -475,26 +475,64 @@ fn alias_local_part(canonical_alias: &str) -> Option<String> {
     s.split_once(':').map(|(local, _)| local.to_string())
 }
 
-fn power_level_for_user(pl: &serde_json::Value, user_id: &str) -> i64 {
-    pl.get("users")
-        .and_then(|u| u.get(user_id))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            pl.get("users_default")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-        })
-}
+/// Create a local room alias on the user's own homeserver and publish it as
+/// `m.room.canonical_alias`. On a 409 directory conflict, verify the existing
+/// alias actually resolves to `room_id` before publishing it.
+async fn publish_local_canonical_alias(
+    http: &reqwest::Client,
+    ac: &super::AuthedClient,
+    room_id: &str,
+    local: &str,
+) -> Result<(), String> {
+    let server = local_server_name(&ac.client)?;
+    let alias = format!("#{local}:{server}");
+    let encoded_alias = urlencoding::encode(&alias);
+    let alias_url = format!(
+        "{}/_matrix/client/v3/directory/room/{}",
+        ac.homeserver.trim_end_matches('/'),
+        encoded_alias
+    );
+    let alias_resp = http
+        .put(&alias_url)
+        .timeout(Duration::from_secs(15))
+        .bearer_auth(&ac.access_token)
+        .json(&serde_json::json!({ "room_id": room_id }))
+        .send()
+        .await
+        .map_err(|e| format!("Alias PUT failed: {}", fmt_error_chain(&e)))?;
+    let alias_status = alias_resp.status();
+    if alias_status.as_u16() == 409 {
+        let lookup = http
+            .get(&alias_url)
+            .timeout(Duration::from_secs(15))
+            .bearer_auth(&ac.access_token)
+            .send()
+            .await
+            .map_err(|e| format!("Could not verify existing alias: {}", fmt_error_chain(&e)))?;
+        if !lookup.status().is_success() {
+            return Err("That room address is already in use.".to_string());
+        }
+        let body: serde_json::Value = lookup
+            .json()
+            .await
+            .map_err(|_| "Could not verify existing alias.".to_string())?;
+        if body.get("room_id").and_then(|v| v.as_str()) != Some(room_id) {
+            return Err("That room address already belongs to another room.".to_string());
+        }
+    } else if !alias_status.is_success() {
+        let t = alias_resp.text().await.unwrap_or_default();
+        return Err(format!("Failed to create alias ({alias_status}): {t}"));
+    }
 
-fn power_required_for_state_event(pl: &serde_json::Value, event_type: &str) -> i64 {
-    pl.get("events")
-        .and_then(|e| e.get(event_type))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            pl.get("state_default")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(50)
-        })
+    http_put_room_state(
+        http,
+        &ac.homeserver,
+        &ac.access_token,
+        room_id,
+        "m.room.canonical_alias/",
+        &serde_json::json!({ "alias": alias }),
+    )
+    .await
 }
 
 pub(super) async fn http_get_room_state(
@@ -680,7 +718,7 @@ pub async fn get_room_general_settings(
         .map(|s| s.to_string());
     let room_alias_local = canonical_alias.as_deref().and_then(|a| alias_local_part(a));
 
-    let homeserver_name = homeserver_name_from_room_id(&room_id);
+    let homeserver_name = local_server_name(&ac.client)?;
 
     Ok(RoomGeneralSettingsData {
         snapshot: RoomGeneralSettingsSnapshot {
@@ -732,37 +770,7 @@ pub async fn apply_room_general_settings(
     if let Some(local_raw) = &patch.room_alias_local {
         let local = local_raw.trim();
         if !local.is_empty() {
-            let server = homeserver_name_from_room_id(&room_id);
-            let alias = format!("#{local}:{server}");
-            let encoded_alias = urlencoding::encode(&alias);
-
-            let alias_url = format!(
-                "{}/_matrix/client/v3/directory/room/{}",
-                ac.homeserver, encoded_alias
-            );
-            let alias_resp = http
-                .put(&alias_url)
-                .timeout(Duration::from_secs(15))
-                .bearer_auth(&ac.access_token)
-                .json(&serde_json::json!({ "room_id": room_id }))
-                .send()
-                .await
-                .map_err(|e| format!("Alias PUT failed: {}", fmt_error_chain(&e)))?;
-            let alias_status = alias_resp.status();
-            if !alias_status.is_success() && alias_status.as_u16() != 409 {
-                let t = alias_resp.text().await.unwrap_or_default();
-                return Err(format!("Failed to create alias ({alias_status}): {t}"));
-            }
-
-            http_put_room_state(
-                http,
-                &ac.homeserver,
-                &ac.access_token,
-                &room_id,
-                "m.room.canonical_alias/",
-                &serde_json::json!({ "alias": alias }),
-            )
-            .await?;
+            publish_local_canonical_alias(http, &ac, &room_id, local).await?;
         }
     }
 
@@ -907,66 +915,59 @@ pub async fn get_space_settings(
         matrix_sdk::ruma::RoomId::parse(&space_id).map_err(|e| format!("Invalid room ID: {e}"))?;
     let room = ac.client.get_room(&parsed).ok_or("Space not found")?;
 
-    let user_id = ac.client.user_id().ok_or("No user ID")?.to_string();
+    let _ = ac.client.user_id().ok_or("No user ID")?;
 
-    let pl_body = http_get_room_state(
-        &state.http_client,
-        &ac.homeserver,
-        &ac.access_token,
-        &space_id,
-        "m.room.power_levels/",
-    )
-    .await?;
+    let parsed_space = matrix_sdk::ruma::RoomId::parse(&space_id)
+        .map_err(|e| format!("Invalid space ID: {e}"))?;
+    let space_room = ac.client.get_room(&parsed_space);
+    let me = ac.client.user_id().ok_or("Not logged in")?;
 
-    let (_user_pl, perms) = if let Some(pl) = pl_body {
-        let u = power_level_for_user(&pl, &user_id);
-        let join_editable = {
-            let jr = http_get_room_state(
-                &state.http_client,
-                &ac.homeserver,
-                &ac.access_token,
-                &space_id,
-                "m.room.join_rules/",
-            )
-            .await
-            .ok()
-            .flatten();
-            let rule = jr
-                .as_ref()
-                .and_then(|b| b.get("join_rule"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("invite");
-            matches!(rule, "public" | "invite" | "knock")
-        };
-        (
-            u,
-            SpaceSettingsPermissions {
-                name: u >= power_required_for_state_event(&pl, "m.room.name"),
-                topic: u >= power_required_for_state_event(&pl, "m.room.topic"),
-                avatar: u >= power_required_for_state_event(&pl, "m.room.avatar"),
-                join_rules: join_editable
-                    && u >= power_required_for_state_event(&pl, "m.room.join_rules"),
-                history_visibility: u
-                    >= power_required_for_state_event(&pl, "m.room.history_visibility"),
-                guest_access: u >= power_required_for_state_event(&pl, "m.room.guest_access"),
-                directory_listing: u >= power_required_for_state_event(&pl, "m.room.join_rules"),
-                room_alias: u >= power_required_for_state_event(&pl, "m.room.canonical_alias"),
-            },
+    let join_editable = {
+        let jr = http_get_room_state(
+            &state.http_client,
+            &ac.homeserver,
+            &ac.access_token,
+            &space_id,
+            "m.room.join_rules/",
         )
+        .await
+        .ok()
+        .flatten();
+        let rule = jr
+            .as_ref()
+            .and_then(|b| b.get("join_rule"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("invite");
+        matches!(rule, "public" | "invite" | "knock")
+    };
+
+    let perms = if let Some(levels) = match space_room {
+        Some(ref room) => room.power_levels().await.ok(),
+        None => None,
+    } {
+        SpaceSettingsPermissions {
+            name: levels.user_can_send_state(me, StateEventType::RoomName),
+            topic: levels.user_can_send_state(me, StateEventType::RoomTopic),
+            avatar: levels.user_can_send_state(me, StateEventType::RoomAvatar),
+            join_rules: join_editable
+                && levels.user_can_send_state(me, StateEventType::RoomJoinRules),
+            history_visibility: levels
+                .user_can_send_state(me, StateEventType::RoomHistoryVisibility),
+            guest_access: levels.user_can_send_state(me, StateEventType::RoomGuestAccess),
+            directory_listing: levels.user_can_send_state(me, StateEventType::RoomJoinRules),
+            room_alias: levels.user_can_send_state(me, StateEventType::RoomCanonicalAlias),
+        }
     } else {
-        (
-            0i64,
-            SpaceSettingsPermissions {
-                name: false,
-                topic: false,
-                avatar: false,
-                join_rules: false,
-                history_visibility: false,
-                guest_access: false,
-                directory_listing: false,
-                room_alias: false,
-            },
-        )
+        SpaceSettingsPermissions {
+            name: false,
+            topic: false,
+            avatar: false,
+            join_rules: false,
+            history_visibility: false,
+            guest_access: false,
+            directory_listing: false,
+            room_alias: false,
+        }
     };
 
     let name_state = http_get_room_state(
@@ -1108,7 +1109,7 @@ pub async fn get_space_settings(
         .and_then(|v| v.as_str())
         .and_then(|a| alias_local_part(a));
 
-    let homeserver_name = homeserver_name_from_room_id(&space_id);
+    let homeserver_name = local_server_name(&ac.client)?;
 
     Ok(SpaceSettingsData {
         snapshot: SpaceSettingsSnapshot {
@@ -1240,40 +1241,7 @@ pub async fn apply_space_settings(
     if let Some(local_raw) = &patch.room_alias_local {
         let local = local_raw.trim();
         if !local.is_empty() {
-            let server = homeserver_name_from_room_id(&space_id);
-            let alias = format!("#{local}:{server}");
-            let encoded_alias = urlencoding::encode(&alias);
-
-            // Create the alias mapping in the room directory first
-            let alias_url = format!(
-                "{}/_matrix/client/v3/directory/room/{}",
-                ac.homeserver, encoded_alias
-            );
-            let alias_resp = http
-                .put(&alias_url)
-                .timeout(Duration::from_secs(15))
-                .bearer_auth(&ac.access_token)
-                .json(&serde_json::json!({ "room_id": space_id }))
-                .send()
-                .await
-                .map_err(|e| format!("Alias PUT failed: {}", fmt_error_chain(&e)))?;
-            let alias_status = alias_resp.status();
-            // 409 means alias already exists, which is fine
-            if !alias_status.is_success() && alias_status.as_u16() != 409 {
-                let t = alias_resp.text().await.unwrap_or_default();
-                return Err(format!("Failed to create alias ({alias_status}): {t}"));
-            }
-
-            // Now set it as canonical
-            http_put_room_state(
-                http,
-                &ac.homeserver,
-                &ac.access_token,
-                &space_id,
-                "m.room.canonical_alias/",
-                &serde_json::json!({ "alias": alias }),
-            )
-            .await?;
+            publish_local_canonical_alias(http, &ac, &space_id, local).await?;
         }
     }
 
@@ -1316,4 +1284,84 @@ pub async fn apply_space_settings(
 
     log::info!("apply_space_settings: applied patch for room {}", space_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+    use crate::commands::{
+        auth::SavedSession,
+        pax_auth::tests::{client_without_sync, Server, TestDir},
+        AuthedClient,
+    };
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn local_alias_uses_account_server_with_port_and_checks_conflict_owner() {
+        const USER_WITH_PORT: &str = "@alice:example.org:8448";
+        const V12_ROOM: &str = "!v12room";
+        const OTHER_ROOM: &str = "!other";
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let sdk = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER_WITH_PORT.into(),
+                device_id: "DEV".into(),
+                access_token: "tok".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        let ac = AuthedClient {
+            client: sdk,
+            homeserver: server.home.clone(),
+            access_token: "tok".into(),
+        };
+        let http = reqwest::Client::new();
+
+        assert_eq!(local_server_name(&ac.client).unwrap(), "example.org:8448");
+
+        let alias_path = "/_matrix/client/v3/directory/room/#design:example.org:8448";
+        let canon_path = "/_matrix/client/v3/rooms/!v12room/state/m.room.canonical_alias/";
+        {
+            let mut state = server.state.lock().unwrap();
+            // 409 conflict pointing to a DIFFERENT room must fail without setting canonical_alias.
+            state
+                .route_overrides
+                .insert(("PUT".into(), alias_path.into()), (409, json!({ "errcode": "M_UNKNOWN" })));
+            state
+                .route_overrides
+                .insert(("GET".into(), alias_path.into()), (200, json!({ "room_id": OTHER_ROOM })));
+        }
+        assert!(publish_local_canonical_alias(&http, &ac, V12_ROOM, "design").await.is_err());
+        assert!(!server
+            .state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|(m, p, _)| m == "PUT" && p == canon_path));
+
+        // 409 conflict pointing to the SAME room succeeds and publishes canonical_alias.
+        {
+            let mut state = server.state.lock().unwrap();
+            state
+                .route_overrides
+                .insert(("GET".into(), alias_path.into()), (200, json!({ "room_id": V12_ROOM })));
+            state
+                .route_overrides
+                .insert(("PUT".into(), canon_path.into()), (200, json!({ "event_id": "$c" })));
+        }
+        publish_local_canonical_alias(&http, &ac, V12_ROOM, "design")
+            .await
+            .unwrap();
+        let state = server.state.lock().unwrap();
+        assert!(state.requests.iter().any(|(m, p, body)| {
+            m == "PUT"
+                && p == canon_path
+                && body["alias"] == json!("#design:example.org:8448")
+        }));
+    }
 }

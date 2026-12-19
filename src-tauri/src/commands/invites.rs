@@ -63,6 +63,34 @@ fn matrix_room_link(id: &MatrixId, via: &[OwnedServerName]) -> Result<RoomLink, 
     })
 }
 
+async fn verified_room_permalink(
+    client: &matrix_sdk::Client,
+    room: &matrix_sdk::Room,
+) -> Result<MatrixToUri, String> {
+    let permalink = room
+        .matrix_to_permalink()
+        .await
+        .map_err(|_| "Could not create a room link.".to_string())?;
+    // Room aliases can be reassigned; verify any cached alias still points to this room.
+    if let MatrixId::RoomAlias(alias) = permalink.id() {
+        let matches = client
+            .resolve_room_alias(alias)
+            .await
+            .is_ok_and(|resolved| resolved.room_id == room.room_id());
+        if matches {
+            return Ok(permalink);
+        }
+        let mut via = room.route().await.unwrap_or_default();
+        if via.is_empty() {
+            if let Some(user_id) = client.user_id() {
+                via.push(user_id.server_name().to_owned());
+            }
+        }
+        return Ok(room.room_id().matrix_to_uri_via(via));
+    }
+    Ok(permalink)
+}
+
 #[tauri::command]
 pub async fn room_share_links(
     state: State<'_, Arc<AppState>>,
@@ -70,10 +98,7 @@ pub async fn room_share_links(
 ) -> Result<RoomShareLinks, String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
-    let permalink = room
-        .matrix_to_permalink()
-        .await
-        .map_err(|_| "Could not create a room link.")?;
+    let permalink = verified_room_permalink(&client, &room).await?;
     let mut pax = Url::parse("pax://room").expect("valid Pax link");
     {
         let mut params = pax.query_pairs_mut();

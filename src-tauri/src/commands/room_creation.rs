@@ -156,7 +156,7 @@ async fn link_space_child(
     access_token: &str,
     parent_space_id: &str,
     child_room_id: &str,
-    server_name: &str,
+    via: &[String],
 ) -> Result<(), String> {
     let child_url = format!(
         "{}/_matrix/client/v3/rooms/{}/state/m.space.child/{}",
@@ -166,7 +166,7 @@ async fn link_space_child(
     );
 
     let child_content = serde_json::json!({
-        "via": [server_name],
+        "via": via,
         "suggested": false,
     });
 
@@ -200,11 +200,11 @@ async fn create_space_child(
     homeserver: &str,
     token: &str,
     parent: &str,
-    server_name: &str,
+    child_via: &[String],
     body: &serde_json::Value,
 ) -> Result<CreatedSpaceChild, String> {
     let room_id = post_create_room(http, homeserver, token, body).await?;
-    let link_error = link_space_child(http, homeserver, token, parent, &room_id, server_name)
+    let link_error = link_space_child(http, homeserver, token, parent, &room_id, child_via)
         .await
         .err();
     log::info!(
@@ -223,7 +223,7 @@ async fn ensure_created_child_link(
     token: &str,
     parent: &str,
     child: &str,
-    server_name: &str,
+    child_via: &[String],
 ) -> Result<(), String> {
     // A lost PUT response can leave a perfectly good link, possibly already reordered.
     let path = format!("m.space.child/{}", urlencoding::encode(child));
@@ -235,20 +235,79 @@ async fn ensure_created_child_link(
     {
         return Ok(());
     }
-    link_space_child(http, homeserver, token, parent, child, server_name).await
+    link_space_child(http, homeserver, token, parent, child, child_via).await
 }
 
-fn space_routing_server<'a>(
-    parent: &'a str,
-    ac: &'a super::AuthedClient,
-) -> Result<&'a str, String> {
-    if let Some((_, server)) = parent.split_once(':') {
-        return Ok(server);
+/// Select Matrix federation routing servers (`via`) for a specific room,
+/// respecting domainless v12 room IDs and server names with ports.
+async fn room_via_servers(
+    client: &matrix_sdk::Client,
+    room_id: &str,
+) -> Result<Vec<String>, String> {
+    let mut via: Vec<String> = Vec::new();
+    if let Ok(parsed) = matrix_sdk::ruma::RoomId::parse(room_id) {
+        if let Some(room) = client.get_room(&parsed) {
+            if let Ok(route) = room.route().await {
+                for server in route {
+                    let s = server.as_str().to_string();
+                    if !via.contains(&s) {
+                        via.push(s);
+                    }
+                }
+            }
+        }
+        if via.is_empty() {
+            if let Some(server) = parsed.server_name() {
+                via.push(server.as_str().to_string());
+            }
+        }
     }
-    ac.client
+    if via.is_empty() {
+        let local = client
+            .user_id()
+            .map(|id| id.server_name().as_str().to_string())
+            .ok_or_else(|| "Not logged in".to_string())?;
+        via.push(local);
+    }
+    Ok(via)
+}
+
+fn local_account_via(client: &matrix_sdk::Client) -> Result<Vec<String>, String> {
+    let server = client
         .user_id()
-        .map(|id| id.server_name().as_str())
-        .ok_or_else(|| "Not logged in".into())
+        .map(|id| id.server_name().as_str().to_string())
+        .ok_or_else(|| "Not logged in".to_string())?;
+    Ok(vec![server])
+}
+
+/// Choose a room version override for restricted (`space_members`) rooms only
+/// when the homeserver's default version does not already support restricted
+/// join rules (v9+). Avoids hardcoding v10 on v11/v12 servers or servers that
+/// disable v10.
+fn restricted_room_version_override(
+    default_version: &matrix_sdk::ruma::RoomVersionId,
+    available: &std::collections::BTreeMap<
+        matrix_sdk::ruma::RoomVersionId,
+        matrix_sdk::ruma::api::client::discovery::get_capabilities::v3::RoomVersionStability,
+    >,
+) -> Option<String> {
+    use matrix_sdk::ruma::api::client::discovery::get_capabilities::v3::RoomVersionStability;
+    if default_version
+        .as_str()
+        .parse::<u32>()
+        .is_ok_and(|n| n >= 9)
+    {
+        return None;
+    }
+    available
+        .iter()
+        .filter_map(|(version, stability)| {
+            let number = version.as_str().parse::<u32>().ok()?;
+            (*stability == RoomVersionStability::Stable && number >= 8)
+                .then_some((number, version.as_str().to_string()))
+        })
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, version)| version)
 }
 
 #[tauri::command]
@@ -261,13 +320,14 @@ pub async fn retry_created_space_child_link(
         return Err("A space cannot be its own child.".into());
     }
     let ac = get_authed_client(&state).await?;
+    let child_via = room_via_servers(&ac.client, &child_room_id).await?;
     ensure_created_child_link(
         &state.http_client,
         &ac.homeserver,
         &ac.access_token,
         &parent_space_id,
         &child_room_id,
-        space_routing_server(&parent_space_id, &ac)?,
+        &child_via,
     )
     .await
 }
@@ -389,7 +449,8 @@ pub async fn create_sub_space(
 
     let ac = get_authed_client(&state).await?;
 
-    let server_name = space_routing_server(&parent_space_id, &ac)?;
+    let parent_via = room_via_servers(&ac.client, &parent_space_id).await?;
+    let child_via = local_account_via(&ac.client)?;
 
     let avatar_mxc = match (&avatar_data, &avatar_mime) {
         (Some(data), Some(mime)) => {
@@ -402,7 +463,7 @@ pub async fn create_sub_space(
         "type": "m.space.parent",
         "state_key": parent_space_id,
         "content": {
-            "via": [server_name],
+            "via": parent_via,
             "canonical": true,
         }
     });
@@ -424,7 +485,7 @@ pub async fn create_sub_space(
         &ac.homeserver,
         &ac.access_token,
         &parent_space_id,
-        server_name,
+        &child_via,
         &body,
     )
     .await
@@ -433,72 +494,24 @@ pub async fn create_sub_space(
 /// Check whether the logged-in user has permission to add/remove children
 /// in a space (i.e. can send `m.space.child` state events).
 ///
-/// Compares the user's power level against the level required for
-/// `m.space.child` in the space's `m.room.power_levels` state.
+/// Uses the SDK's version-aware `RoomPowerLevels` so Room v12 creators and
+/// additional creators (who have infinite power outside the `users` map) are
+/// authorized properly.
 async fn can_manage_space_children_for_user(
     state: &AppState,
     space_id: &str,
 ) -> Result<bool, String> {
     let ac = get_authed_client(state).await?;
-    let user_id = ac.client.user_id().ok_or("No user ID")?.to_owned();
-
-    // Fetch m.room.power_levels from the space
-    let pl_url = format!(
-        "{}/_matrix/client/v3/rooms/{}/state/m.room.power_levels/",
-        ac.homeserver,
-        urlencoding::encode(space_id),
-    );
-
-    let resp = state
-        .http_client
-        .get(&pl_url)
-        .timeout(Duration::from_secs(10))
-        .bearer_auth(&ac.access_token)
-        .send()
-        .await
-        .map_err(|e| {
-            format!(
-                "Failed to fetch power levels: {}",
-                super::fmt_error_chain(&e)
-            )
-        })?;
-
-    if !resp.status().is_success() {
-        // If we can't read power levels, assume no permission
+    let user_id = ac.client.user_id().ok_or("No user ID")?;
+    let parsed = matrix_sdk::ruma::RoomId::parse(space_id)
+        .map_err(|e| format!("Invalid space ID: {e}"))?;
+    let Some(room) = ac.client.get_room(&parsed) else {
         return Ok(false);
-    }
-
-    let pl: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse power levels: {e}"))?;
-
-    // Determine the required power level for m.space.child state events.
-    // Check events["m.space.child"] first, then fall back to state_default (spec default 50).
-    let required = pl
-        .get("events")
-        .and_then(|e| e.get("m.space.child"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            pl.get("state_default")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(50)
-        });
-
-    // Determine this user's power level.
-    // Check users[user_id] first, then fall back to users_default (spec default 0).
-    let user_id_str = user_id.to_string();
-    let user_pl = pl
-        .get("users")
-        .and_then(|u| u.get(&user_id_str))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_else(|| {
-            pl.get("users_default")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-        });
-
-    Ok(user_pl >= required)
+    };
+    let Ok(levels) = room.power_levels().await else {
+        return Ok(false);
+    };
+    Ok(levels.user_can_send_state(user_id, matrix_sdk::ruma::events::StateEventType::SpaceChild))
 }
 
 #[tauri::command]
@@ -541,7 +554,8 @@ pub async fn create_room_in_space(
 
     let ac = get_authed_client(&state).await?;
 
-    let server_name = space_routing_server(&space_id, &ac)?;
+    let parent_via = room_via_servers(&ac.client, &space_id).await?;
+    let child_via = local_account_via(&ac.client)?;
 
     // Build initial state
     let mut initial_state: Vec<serde_json::Value> = Vec::new();
@@ -551,7 +565,7 @@ pub async fn create_room_in_space(
         "type": "m.space.parent",
         "state_key": space_id,
         "content": {
-            "via": [server_name],
+            "via": parent_via,
             "canonical": true,
         }
     }));
@@ -608,9 +622,15 @@ pub async fn create_room_in_space(
         "initial_state": initial_state,
     });
 
-    // Room versions that support restricted join rules (MSC3083).
+    // Only override room_version for restricted join rules if the homeserver's
+    // default version does not already support them.
     if access == "space_members" {
-        body["room_version"] = serde_json::json!("10");
+        if let Ok(caps) = ac.client.homeserver_capabilities().room_versions().await {
+            if let Some(version) = restricted_room_version_override(&caps.default, &caps.available)
+            {
+                body["room_version"] = serde_json::json!(version);
+            }
+        }
     }
 
     if let Some(t) = &topic {
@@ -640,7 +660,7 @@ pub async fn create_room_in_space(
         &ac.homeserver,
         &ac.access_token,
         &space_id,
-        server_name,
+        &child_via,
         &body,
     )
     .await
@@ -756,11 +776,8 @@ pub async fn link_room_to_space(
 
     let ac = get_authed_client(&state).await?;
 
-    let server_name = parent_space_id
-        .split(':')
-        .nth(1)
-        .unwrap_or("localhost")
-        .to_string();
+    let parent_via = room_via_servers(&ac.client, &parent_space_id).await?;
+    let child_via = room_via_servers(&ac.client, &child_room_id).await?;
 
     // 1) Child points to parent (same shape as create_room_in_space / create_sub_space)
     let parent_state_url = format!(
@@ -771,7 +788,7 @@ pub async fn link_room_to_space(
     );
 
     let parent_content = serde_json::json!({
-        "via": [server_name.clone()],
+        "via": parent_via,
         "canonical": true,
     });
 
@@ -805,7 +822,7 @@ pub async fn link_room_to_space(
         &ac.access_token,
         &parent_space_id,
         &child_room_id,
-        &server_name,
+        &child_via,
     )
     .await
     .map_err(|e| format!("Parent link was set but failed to update the space: {e}"))?;
@@ -1006,12 +1023,13 @@ mod creation_tests {
         };
         respond("POST", create, 200, json!({"room_id":child}));
         respond("PUT", &link, 403, json!({"errcode":"M_FORBIDDEN"}));
+        let via = vec!["example.org".to_string()];
         let created = create_space_child(
             &http,
             &server.home,
             "token",
             parent,
-            "example.org",
+            &via,
             &json!({"name":"Design"}),
         )
         .await
@@ -1027,7 +1045,7 @@ mod creation_tests {
             "token",
             parent,
             &created.room_id,
-            "example.org",
+            &via,
         )
         .await
         .unwrap();
@@ -1043,7 +1061,7 @@ mod creation_tests {
             "token",
             parent,
             &created.room_id,
-            "example.org",
+            &via,
         )
         .await
         .unwrap();
@@ -1064,5 +1082,137 @@ mod creation_tests {
                 ("GET", &link)
             ]
         );
+    }
+
+    #[test]
+    fn restricted_version_override_respects_homeserver_capabilities() {
+        use matrix_sdk::ruma::{
+            api::client::discovery::get_capabilities::v3::RoomVersionStability, RoomVersionId,
+        };
+        use std::collections::BTreeMap;
+
+        let mut avail = BTreeMap::new();
+        avail.insert(RoomVersionId::V10, RoomVersionStability::Stable);
+        avail.insert(RoomVersionId::V11, RoomVersionStability::Stable);
+        avail.insert(RoomVersionId::V12, RoomVersionStability::Stable);
+
+        // Modern servers defaulting to v11 or v12 need no override.
+        assert_eq!(restricted_room_version_override(&RoomVersionId::V11, &avail), None);
+        assert_eq!(restricted_room_version_override(&RoomVersionId::V12, &avail), None);
+
+        // Older default (v7) selects the highest available stable version (v12).
+        assert_eq!(
+            restricted_room_version_override(&RoomVersionId::V7, &avail),
+            Some("12".to_string())
+        );
+
+        // When v10 is unavailable and only v11 is stable, selects v11 rather than hardcoding v10.
+        let mut no_v10 = BTreeMap::new();
+        no_v10.insert(RoomVersionId::V7, RoomVersionStability::Stable);
+        no_v10.insert(RoomVersionId::V11, RoomVersionStability::Stable);
+        assert_eq!(
+            restricted_room_version_override(&RoomVersionId::V7, &no_v10),
+            Some("11".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn v12_creators_and_domainless_routing_work_without_users_map_entries() {
+        use crate::commands::{
+            auth::SavedSession,
+            pax_auth::tests::{client_without_sync, TestDir, USER},
+        };
+        use matrix_sdk::ruma::{
+            events::{room::power_levels::UserPowerLevel, StateEventType},
+            RoomId, UserId,
+        };
+
+        const V12_SPACE: &str = "!v12domainless";
+        const CO_CREATOR: &str = "@co:example.org";
+        const MEMBER: &str = "@bob:example.org";
+
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let sdk = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "DEV".into(),
+                access_token: "tok".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (
+                200,
+                json!({
+                    "next_batch": "s1",
+                    "rooms": {
+                        "join": {
+                            V12_SPACE: {
+                                "state": {
+                                    "events": [
+                                        {
+                                            "type": "m.room.create",
+                                            "sender": USER,
+                                            "state_key": "",
+                                            "event_id": "$v12domainless",
+                                            "origin_server_ts": 1,
+                                            "content": {
+                                                "room_version": "12",
+                                                "type": "m.space",
+                                                "additional_creators": [CO_CREATOR]
+                                            }
+                                        },
+                                        {
+                                            "type": "m.room.power_levels",
+                                            "sender": USER,
+                                            "state_key": "",
+                                            "event_id": "$pl",
+                                            "origin_server_ts": 2,
+                                            "content": {
+                                                "users": {},
+                                                "users_default": 0,
+                                                "state_default": 50
+                                            }
+                                        },
+                                        {
+                                            "type": "m.room.member",
+                                            "sender": USER,
+                                            "state_key": USER,
+                                            "event_id": "$m1",
+                                            "origin_server_ts": 3,
+                                            "content": { "membership": "join" }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }),
+            ),
+        );
+        sdk.sync_once(Default::default()).await.unwrap();
+
+        let room = sdk.get_room(&RoomId::parse(V12_SPACE).unwrap()).unwrap();
+        let levels = room.power_levels().await.unwrap();
+        let creator = UserId::parse(USER).unwrap();
+        let co = UserId::parse(CO_CREATOR).unwrap();
+        let ordinary = UserId::parse(MEMBER).unwrap();
+
+        assert_eq!(levels.for_user(&creator), UserPowerLevel::Infinite);
+        assert_eq!(levels.for_user(&co), UserPowerLevel::Infinite);
+        assert!(levels.user_can_send_state(&creator, StateEventType::SpaceChild));
+        assert!(levels.user_can_send_state(&co, StateEventType::SpaceChild));
+        assert!(levels.user_can_send_state(&creator, StateEventType::RoomName));
+        assert!(levels.user_can_send_state(&co, StateEventType::RoomName));
+        assert!(!levels.user_can_send_state(&ordinary, StateEventType::SpaceChild));
+
+        let via = room_via_servers(&sdk, V12_SPACE).await.unwrap();
+        assert_eq!(via, vec!["example.org".to_string()]);
+        assert!(!via.iter().any(|s| s == "localhost"));
     }
 }

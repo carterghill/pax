@@ -408,7 +408,7 @@ pub async fn get_knock_members(
     let avatar_request = state.avatars.session();
     let ac = get_authed_client(&state).await?;
     let encoded_room = urlencoding::encode(&room_id);
-    let user_id = ac.client.user_id().ok_or("Not logged in")?.to_string();
+    let _ = ac.client.user_id().ok_or("Not logged in")?;
 
     // Fetch knock members via CS API
     let members_url = format!(
@@ -464,34 +464,12 @@ pub async fn get_knock_members(
     }
 
     // Fetch power levels to determine permissions
-    let pl_url = format!(
-        "{}/_matrix/client/v3/rooms/{}/state/m.room.power_levels/",
-        ac.homeserver, encoded_room
-    );
-    let (can_invite, can_kick) = match state
-        .http_client
-        .get(&pl_url)
-        .timeout(Duration::from_secs(10))
-        .bearer_auth(&ac.access_token)
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            let pl: serde_json::Value = resp.json().await.unwrap_or_default();
-            let user_pl = pl
-                .get("users")
-                .and_then(|u| u.get(&user_id))
-                .and_then(|v| v.as_i64())
-                .unwrap_or_else(|| {
-                    pl.get("users_default")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0)
-                });
-            let invite_pl = pl.get("invite").and_then(|v| v.as_i64()).unwrap_or(0);
-            let kick_pl = pl.get("kick").and_then(|v| v.as_i64()).unwrap_or(50);
-            (user_pl >= invite_pl, user_pl >= kick_pl)
-        }
-        _ => (false, false),
+    let (can_invite, can_kick) = match resolve_room(&ac.client, &room_id) {
+        Ok(room) => match (ac.client.user_id(), room.power_levels().await) {
+            (Some(me), Ok(levels)) => (levels.user_can_invite(me), levels.user_can_kick(me)),
+            _ => (false, false),
+        },
+        Err(_) => (false, false),
     };
 
     Ok(KnockMembersResponse {
@@ -525,60 +503,27 @@ pub async fn preview_leave_space(
         });
     }
 
-    let user_id = ac.client.user_id().ok_or("Not logged in")?.to_string();
-
-    let encoded_room = urlencoding::encode(&room_id);
+    let me = ac.client.user_id().ok_or("Not logged in")?;
 
     let members = room
         .members(matrix_sdk::RoomMemberships::JOIN)
         .await
         .map_err(|e| format!("Failed to get members: {}", fmt_error_chain(&e)))?;
 
-    let pl_url = format!(
-        "{}/_matrix/client/v3/rooms/{}/state/m.room.power_levels/",
-        ac.homeserver, encoded_room
-    );
-    let pl_resp = state
-        .http_client
-        .get(&pl_url)
-        .timeout(Duration::from_secs(10))
-        .bearer_auth(&ac.access_token)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to load power levels: {}", fmt_error_chain(&e)))?;
-
-    if !pl_resp.status().is_success() {
+    let Ok(levels) = room.power_levels().await else {
         return Ok(PreviewLeaveSpaceResponse {
             is_only_admin: false,
         });
-    }
+    };
 
-    let pl: serde_json::Value = pl_resp.json().await.unwrap_or_default();
-    let users_default = pl
-        .get("users_default")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+    let is_admin = |uid: &matrix_sdk::ruma::UserId| match levels.for_user(uid) {
+        UserPowerLevel::Infinite => true,
+        UserPowerLevel::Int(level) => i64::from(level) >= ADMIN_POWER_LEVEL,
+        _ => false,
+    };
 
-    let admin_count = members
-        .iter()
-        .filter(|m| {
-            let uid = m.user_id().to_string();
-            let level = pl
-                .get("users")
-                .and_then(|u| u.get(&uid))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(users_default);
-            level >= ADMIN_POWER_LEVEL
-        })
-        .count();
-
-    let my_level = pl
-        .get("users")
-        .and_then(|u| u.get(&user_id))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(users_default);
-
-    let is_only_admin = admin_count == 1 && my_level >= ADMIN_POWER_LEVEL;
+    let admin_count = members.iter().filter(|m| is_admin(m.user_id())).count();
+    let is_only_admin = admin_count == 1 && is_admin(me);
 
     Ok(PreviewLeaveSpaceResponse { is_only_admin })
 }
