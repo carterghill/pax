@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "updater-desktop",
+  "description": "Desktop auto-updater and relaunch permissions; updater/process plugins are desktop-only Cargo targets",
+  "windows": ["main"],
+  "platforms": ["macOS", "windows", "linux"],
+  "permissions": [
+    "updater:default",
+    "process:allow-restart"
+  ]
+}

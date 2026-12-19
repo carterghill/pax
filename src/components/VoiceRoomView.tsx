@@ -24,6 +24,7 @@ import type { VoiceParticipantState } from "../hooks/useVoiceParticipantStates";
 import type { MatrixCallMedia } from "../hooks/useMatrixVoip";
 import type { DirectCallPeerConnection } from "../hooks/useDirectCall";
 import { useOverlayObstruction } from "../hooks/useOverlayObstruction";
+import AppUpdateButton from "./AppUpdateButton";
 
 interface VoiceCallPanelProps {
   roomId: string;
@@ -80,6 +81,7 @@ export default function VoiceRoomView({
             Connected
           </span>
         )}
+        <AppUpdateButton />
       </div>
       <VoiceCallPanel key={room.id} roomId={room.id} {...panelProps} />
     </div>

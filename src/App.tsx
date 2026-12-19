@@ -28,6 +28,7 @@ import Dialog from "./components/Dialog";
 import PaxConversionForm from "./components/PaxConversionForm";
 import RoomLinkPreview, { RoomLinkPreviewProvider } from "./components/RoomLinkPreview";
 import { useRoomInviteLink } from "./hooks/useRoomInviteLink";
+import AppUpdateButton from "./components/AppUpdateButton";
 
 if (import.meta.env.DEV) {
   const w = window as unknown as { invoke: typeof invoke; listen: typeof listen };
@@ -86,6 +87,7 @@ function App() {
   const authStyles = useMemo(
     () => ({
       container: {
+        position: "relative" as const,
         display: "flex",
         flexDirection: "column" as const,
         alignItems: "center",
@@ -543,6 +545,7 @@ function App() {
     return (
       <>
         <div style={authStyles.container}>
+          <AppUpdateButton floating />
           <div style={authStyles.logoWrap}>
             <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
           </div>
@@ -556,6 +559,7 @@ function App() {
   return (
     <>
     <div style={authStyles.container}>
+      <AppUpdateButton floating />
       <div style={authStyles.logoWrap}>
         <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
       </div>

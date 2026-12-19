@@ -19,6 +19,7 @@ import UserMenu from "../components/UserMenu";
 import RoomMemberContextMenu, { type MemberMenuTarget } from "../components/RoomMemberContextMenu";
 import UserProfileDialog from "../components/UserProfileDialog";
 import RoomDownloadsButton from "../components/RoomDownloadsButton";
+import AppUpdateButton from "../components/AppUpdateButton";
 import RoomHeaderTitle, { RoomHeaderIcon } from "../components/RoomHeaderTitle";
 import SideDrawer from "../components/SideDrawer";
 import { useMessages } from "../hooks/useMessages";
@@ -624,6 +625,7 @@ export default function ChatView({
           <div style={{ display: "flex", alignItems: "center", gap: spacing.unit * 0.5, flexShrink: 0 }}>
             <RoomDownloadsButton roomId={`draft:${draftDm.peerUserId}`} />
             <DmCallButtons unavailable="Open a joined direct message to call" />
+            <AppUpdateButton />
           </div>
         </div>
 
@@ -747,6 +749,7 @@ export default function ChatView({
             />
             <RoomDownloadsButton roomId={activeRoom.id} />
             {!callContent && <DmCallButtons onStartCall={onStartCall} unavailable={callUnavailable} />}
+            <AppUpdateButton />
           </div>
         </div>
       ) : (
@@ -804,6 +807,7 @@ export default function ChatView({
             </button>
             <RoomDownloadsButton roomId={activeRoom.id} />
             {isGroupChat && !callContent && <DmCallButtons group onStartCall={onStartCall} unavailable={callUnavailable} />}
+            <AppUpdateButton />
           </div>
         </div>
       )}

@@ -29,14 +29,15 @@ export interface AppUpdaterState {
   releaseNotes: string | null;
   progress: number | null;
   error: string | null;
-  dismissed: boolean;
   checkForUpdates: (options?: { silent?: boolean }) => Promise<void>;
   downloadAndInstall: () => Promise<void>;
   relaunchApp: () => Promise<void>;
-  dismissBanner: () => void;
 }
 
 const AppUpdaterContext = createContext<AppUpdaterState | null>(null);
+
+const STARTUP_CHECK_DELAY_MS = 4_000;
+const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1_000;
 
 function isMobileUserAgent(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -57,7 +58,6 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
   const [releaseNotes, setReleaseNotes] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState(false);
 
   const pendingUpdateRef = useRef<Update | null>(null);
   const busyRef = useRef(false);
@@ -101,7 +101,6 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
           setReleaseNotes(update.body?.trim() ? update.body.trim() : null);
           setProgress(null);
           setError(null);
-          setDismissed(false);
           setStatus("available");
         } else {
           setAvailableVersion(null);
@@ -127,6 +126,7 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     let startupTimer: number | undefined;
+    let periodicTimer: number | undefined;
 
     (async () => {
       try {
@@ -144,7 +144,12 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
             if (!cancelled) {
               void checkForUpdates({ silent: true });
             }
-          }, 4000);
+          }, STARTUP_CHECK_DELAY_MS);
+          periodicTimer = window.setInterval(() => {
+            if (!cancelled) {
+              void checkForUpdates({ silent: true });
+            }
+          }, PERIODIC_CHECK_INTERVAL_MS);
         }
       } catch {
         if (!cancelled) {
@@ -157,6 +162,9 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       if (startupTimer !== undefined) {
         window.clearTimeout(startupTimer);
+      }
+      if (periodicTimer !== undefined) {
+        window.clearInterval(periodicTimer);
       }
     };
   }, [checkForUpdates]);
@@ -211,10 +219,6 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
     }
   }, [relaunchApp]);
 
-  const dismissBanner = useCallback(() => {
-    setDismissed(true);
-  }, []);
-
   const value = useMemo<AppUpdaterState>(
     () => ({
       supported,
@@ -224,11 +228,9 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
       releaseNotes,
       progress,
       error,
-      dismissed,
       checkForUpdates,
       downloadAndInstall,
       relaunchApp,
-      dismissBanner,
     }),
     [
       supported,
@@ -238,11 +240,9 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
       releaseNotes,
       progress,
       error,
-      dismissed,
       checkForUpdates,
       downloadAndInstall,
       relaunchApp,
-      dismissBanner,
     ],
   );
 

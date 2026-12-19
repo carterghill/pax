@@ -3,7 +3,6 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ThemeProvider } from "./theme/ThemeContext";
 import { AppUpdaterProvider } from "./context/AppUpdaterContext";
-import AppUpdateBanner from "./components/AppUpdateBanner";
 
 if (import.meta.env.DEV) {
   // React's development build adds User Timing measures on commits. WebKit keeps
@@ -17,7 +16,6 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <ThemeProvider>
       <AppUpdaterProvider>
         <App />
-        <AppUpdateBanner />
       </AppUpdaterProvider>
     </ThemeProvider>
   </React.StrictMode>,

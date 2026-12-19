@@ -170,8 +170,15 @@ async function promptVersion(rl, currentVersion) {
       continue;
     }
     if (!isHigherVersion(normalized, currentVersion)) {
-      console.log(`Version ${normalized} must be higher than current version ${currentVersion}.`);
-      continue;
+      const relation = compareSemver(normalized, currentVersion) === 0 ? "the same as" : "lower than";
+      console.log(
+        `Warning: ${normalized} is ${relation} current version ${currentVersion}. ` +
+          "Existing installs will not auto-update unless the release version is strictly higher.",
+      );
+      const confirm = await rl.question(`Use version ${normalized} anyway? [y/N] `);
+      if (!/^(y|yes)$/i.test(confirm.trim())) {
+        continue;
+      }
     }
     return normalized;
   }
@@ -270,7 +277,12 @@ async function main() {
   console.log(`\nUpdated version to ${nextVersion} in: ${updatedFiles.join(", ")}`);
 
   git(["add", "--", ...updatedFiles], { stdio: "inherit" });
-  git(["commit", "-m", `release v${nextVersion}`, "-m", description], { stdio: "inherit" });
+  const hasStagedChanges =
+    git(["diff", "--cached", "--quiet"], { allowFailure: true }).status !== 0;
+  const commitArgs = ["commit"];
+  if (!hasStagedChanges) commitArgs.push("--allow-empty");
+  commitArgs.push("-m", `release v${nextVersion}`, "-m", description);
+  git(commitArgs, { stdio: "inherit" });
 
   // Fetch origin/release if it already exists on the remote.
   git(["fetch", "origin", "release"], { allowFailure: true, stdio: "inherit" });

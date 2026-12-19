@@ -10,6 +10,7 @@ import MemberName from "./MemberName";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import { useTheme } from "../theme/ThemeContext";
 import type { Message, Room } from "../types/matrix";
+import AppUpdateButton from "./AppUpdateButton";
 import "./RoomSearch.css";
 
 interface Props {
@@ -207,6 +208,7 @@ export default function RoomSearch({ room, userId, loaded, historyCursor, onSele
       <input ref={input} type="text" role="searchbox" enterKeyHint="search" aria-label="Search this room" placeholder="Search this room"
         value={text} onChange={e => setText(e.target.value)} />
       <button type="button" aria-label="Close search" title="Close search (Esc)" onClick={onClose}><X size={18} /></button>
+      <AppUpdateButton />
     </div>
     <div className="room-search-panel">
       <div className="room-search-filters">
