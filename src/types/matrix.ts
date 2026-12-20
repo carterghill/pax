@@ -51,6 +51,7 @@ export interface Room {
   isDirect?: boolean;
   /** The account's single mapped peer, even if other people share the chat. */
   directTargetUserId?: string;
+  groupAvatarUserIds?: string[];
   /** In a one-to-one chat, `name` and `avatarUrl` describe this peer. */
   dmPeerUserId?: string | null;
   dmPeerPresence?: string | null;

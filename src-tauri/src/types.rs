@@ -59,6 +59,8 @@ pub struct RoomInfo {
     pub direct_target_user_id: Option<String>,
     /// Other participant in a 1:1 DM (for presence / display).
     pub dm_peer_user_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_avatar_user_ids: Vec<String>,
     /// The per-user `m.favourite` room tag ("Room Tagging" in the spec).
     /// Fed by the sync loop; drives the favourites-first Home sidebar order.
     pub is_favorite: bool,

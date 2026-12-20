@@ -86,3 +86,14 @@ test("a confirmed unlink wins over an optimistic hint while preserving names and
   assert.equal(result.inviteSeen, true);
   assert.deepEqual(result.parentSpaceIds, []);
 });
+
+test("an incomplete first sync keeps a newly created group in Direct Messages", () => {
+  const group = { ...unlinked, isDirect: true, roomType: "chat.pax.group_dm", groupAvatarUserIds: ["@a:test", "@b:test"] };
+  const snapshot = [{ ...unlinked, roomType: null, name: "Unnamed", isDirect: false }];
+  const first = mergeRoomSnapshot([], snapshot, [group]);
+  const [next] = mergeRoomSnapshot(first, snapshot, []);
+  assert.equal(next.isDirect, true);
+  assert.equal(next.dmPeerUserId, null);
+  assert.equal(next.name, group.name);
+  assert.deepEqual(next.groupAvatarUserIds, group.groupAvatarUserIds);
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareHomeRoomOrder, withLiveActivity } from "./homeRoomOrdering.ts";
+import { compareHomeRoomOrder, homeSections, withLiveActivity } from "./homeRoomOrdering.ts";
 
 test("Home keeps the latest activity across overlapping snapshots and favourite changes", () => {
   const rooms = [
@@ -16,4 +16,19 @@ test("Home keeps the latest activity across overlapping snapshots and favourite 
   ]);
   rooms[2].isFavorite = false;
   assert.deepEqual(ordered().map((r) => r.id), ["a", "b", "d", "c"]);
+});
+
+test("Home separates chats and rooms without duplicating favorites, and searches by peer ID", () => {
+  const pair = { id: "!pair", isDirect: true, name: "Jane", dmPeerUserId: "@jsmith:example.org" };
+  const group = { id: "!group", isDirect: true, name: "Friends" };
+  const favorite = { id: "!favorite", isDirect: true, name: "Family", isFavorite: true };
+  const room = { id: "!room", name: "Projects" };
+  const rooms = [favorite, group, room, pair];
+  assert.deepEqual(homeSections(rooms, ""), {
+    favorites: [favorite], messages: [group, pair], standalone: [room],
+  });
+  assert.deepEqual(homeSections(rooms, " JSmith "), {
+    favorites: [], messages: [pair], standalone: [],
+  });
+  assert.deepEqual(homeSections(rooms, "frien").messages, [group]);
 });

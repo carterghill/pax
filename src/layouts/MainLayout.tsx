@@ -1,5 +1,8 @@
 import { useRoomCallPermissions, type CallPermissions } from "../hooks/useRoomCallPermissions";
 import SpaceSidebar from "../components/SpaceSidebar";
+import { MessagesSquare, SquarePen } from "lucide-react";
+import NewMessageDialog, { type Recipient } from "../components/NewMessageDialog";
+import CreateRoomDialog from "../components/CreateRoomDialog";
 import RoomSidebar from "../components/RoomSidebar";
 import type { RemoteCallBarProps } from "../components/ActiveCallBar";
 import DiscoverView from "../components/DiscoverView";
@@ -32,6 +35,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../theme/ThemeContext";
 import SettingsDialog from "../components/SettingsDialog";
 import {
+  GROUP_DM_TYPE,
   VOICE_ROOM_TYPE,
   compareByDisplayThenKey,
   pendingDmRoomId,
@@ -292,6 +296,13 @@ export default function MainLayout({
   const selectedRoomId = activeRoomBySpace[spaceKey] ?? null;
   const activeRoomId = selectedRoomId ? getRoom(selectedRoomId)?.id ?? selectedRoomId : null;
 
+  const [messagePicker, setMessagePicker] = useState<{ query?: string; peer?: Recipient } | null>(null);
+  const createGroupWith = (room: Room) => {
+    if (room.dmPeerUserId) setMessagePicker({
+      peer: { userId: room.dmPeerUserId, displayName: room.name, avatarUrl: room.avatarUrl },
+    });
+  };
+  const [roomTab, setRoomTab] = useState<"create" | "join" | null>(null);
   const [openingDm, setOpeningDm] = useState<string | null>(null);
   const dmLookup = useRef(0);
   const latestGetRoom = useRef(getRoom);
@@ -1437,8 +1448,15 @@ export default function MainLayout({
         onLeftRoom={handleLeftRoom}
         activeSpaceId={activeSpaceId}
         activeSpaceRoomIds={activeSpaceRoomIds}
-        showHomeAddRoom={activeSpaceId === null}
-        onRoomsChanged={handleSpacesChanged}
+        onCreateGroup={createGroupWith}
+        homeActions={activeSpaceId === null ? {
+          onMessage: query => setMessagePicker({ query }),
+          onRoom: setRoomTab,
+          onBrowse: () => {
+            handleOpenDiscover();
+            if (isMobile) setMobileNavDrawerOpen(false);
+          },
+        } : undefined}
         parentSpace={parentSpaceNav}
         onNavigateToParentSpace={handleNavigateToParentSpace}
         canManageActiveSpaceChildren={canManageActiveSpace}
@@ -1673,6 +1691,7 @@ export default function MainLayout({
                 }}
                 onStartDirectMessage={handleStartDirectMessage}
                 onCallMember={callUnavailable || !callPermissions?.member ? undefined : (user) => placeDirectCall(activeRoom.id, user, { memberCall: true })}
+                onCreateGroup={activeDmPeer ? () => createGroupWith(activeRoom) : undefined}
                 onStartCall={headerCallUnavailable || !activeRoom.isDirect ? undefined : (video) => {
                   if (activeDmPeer) placeDirectCall(activeRoom.id, activeDmPeer, { video });
                   else { abandonVoiceChannel(); startGroupCall(activeRoom.id, userId, video); }
@@ -1707,7 +1726,15 @@ export default function MainLayout({
                 color: palette.textSecondary,
                 gap: isMobile ? spacing.unit * 2 : 0,
               }}>
-                Select a room
+                <div className="inbox-empty">
+                  <MessagesSquare size={42} strokeWidth={1.5} />
+                  <h2 style={{ color: palette.textHeading }}>Start a conversation</h2>
+                  <p>Message someone or bring a few people together.</p>
+                  <button className="primary" style={{ background: palette.accent }} onClick={() => setMessagePicker({})}>
+                    <SquarePen size={17} /> New message
+                  </button>
+                  <button onClick={() => setRoomTab("join")}>Create or join a room</button>
+                </div>
                 {isMobile ? (
                   <NavBackButton onClick={openMobileNavDrawer} palette={palette} />
                 ) : null}
@@ -1715,6 +1742,38 @@ export default function MainLayout({
             )}
           </div>
         </main>
+        {roomTab && (
+          <CreateRoomDialog spaceId={null} initialTab={roomTab} onClose={() => setRoomTab(null)}
+            onCreated={async payload => {
+              await handleSpacesChanged(payload);
+              setRoomTab(null);
+            }} />
+        )}
+        {messagePicker && (
+          <NewMessageDialog userId={userId} rooms={homeRooms}
+            initialQuery={messagePicker.query} peer={messagePicker.peer}
+            onClose={() => setMessagePicker(null)}
+            onStart={async (people, name) => {
+              if (people.length === 1) {
+                const [peer] = people;
+                await handleStartDirectMessage(peer.userId, peer.displayName || peer.userId);
+                return;
+              }
+              const recipients = people.map(p => p.userId);
+              const id = await invoke<string>("create_group_dm", { recipients, name: name || null });
+              await handleSpacesChanged({
+                openRoomId: id,
+                optimisticRoom: {
+                  id, name: name || people.map(p => p.displayName || p.userId).join(", "),
+                  hasExplicitName: !!name, avatarUrl: null, isSpace: false, parentSpaceIds: [],
+                  roomType: GROUP_DM_TYPE, membership: "joined", isDirect: true, isEncrypted: true,
+                  groupAvatarUserIds: recipients.slice(0, 2), latestEventTs: Date.now(),
+                },
+              });
+              setComposerFocusRoomId(id);
+            }}
+          />
+        )}
         {settingsOpen && (
           <SettingsDialog
             onClose={handleCloseSettings}

@@ -6,7 +6,7 @@ import PresenceBadge from "./PresenceBadge";
 import { useDmPeerPresence } from "../context/DmPresenceContext";
 import {
   Hash,
-  MessageCircle,
+  SquarePen,
   Rss,
   House,
   ArrowLeft,
@@ -16,7 +16,6 @@ import {
   Headphones,
   Slash,
   UserPlus,
-  Plus,
   ChevronRight,
   ChevronDown,
   ExternalLink,
@@ -37,8 +36,7 @@ import RssFeedsDialog from "./RssFeedsDialog";
 import InviteDialog from "./InviteDialog";
 import LeaveConfirmDialog from "./LeaveConfirmDialog";
 import ParentSpacesDialog from "./ParentSpacesDialog";
-import CreateRoomDialog from "./CreateRoomDialog";
-import type { RoomsChangedPayload } from "../types/roomsChanged";
+import HomeInbox, { GroupAvatar, type HomeActions } from "./HomeInbox";
 import { useUserVolume } from "../hooks/useUserVolume";
 import type { AudioControls } from "../hooks/useAudioControls";
 import { effectiveDmTitle, isDmChatUi, isOneToOneChatUi } from "../utils/dmDisplay";
@@ -210,9 +208,8 @@ interface RoomSidebarProps {
   /** Active space (for moderation scope in room settings when the room is in its tree). */
   activeSpaceId: string | null;
   activeSpaceRoomIds: ReadonlySet<string>;
-  /** Global home list (no space): show add/join room above DMs and rooms. */
-  showHomeAddRoom?: boolean;
-  onRoomsChanged?: (payload?: RoomsChangedPayload) => void | Promise<void>;
+  onCreateGroup: (peer: Room) => void;
+  homeActions?: HomeActions;
   /** When the active space is a sub-space, show back navigation above Home. */
   parentSpace?: { id: string; name: string } | null;
   onNavigateToParentSpace?: () => void;
@@ -489,7 +486,7 @@ function ChannelBlock({
               )}
             </div>
           ) : isDirectChat ? (
-            <MessageCircle size={16} color={labelColor} />
+            <GroupAvatar room={room} hideImage={hideInviteAvatar} />
           ) : (
             <Hash
               size={16}
@@ -655,8 +652,8 @@ export default function RoomSidebar({
   onLeftRoom,
   activeSpaceId,
   activeSpaceRoomIds,
-  showHomeAddRoom = false,
-  onRoomsChanged,
+  homeActions,
+  onCreateGroup,
   parentSpace = null,
   onNavigateToParentSpace,
   isUnread,
@@ -718,12 +715,7 @@ export default function RoomSidebar({
   const [leaveRoomError, setLeaveRoomError] = useState<string | null>(null);
   const [leaveRoomSubmitting, setLeaveRoomSubmitting] = useState(false);
   const [parentSpacesRoom, setParentSpacesRoom] = useState<{ id: string; name: string } | null>(null);
-  const [showAddRoomDialog, setShowAddRoomDialog] = useState(false);
   const settingsRoom = settingsRoomId ? getRoom(settingsRoomId, true) : null;
-
-  useEffect(() => {
-    if (!showHomeAddRoom) setShowAddRoomDialog(false);
-  }, [showHomeAddRoom]);
 
   const moderationSpaceRootId = settingsRoom && !isOneToOneChatUi(settingsRoom) && activeSpaceRoomIds.has(settingsRoom.id)
     ? activeSpaceId : null;
@@ -1048,7 +1040,34 @@ export default function RoomSidebar({
   const activeSpaceChildIds = useMemo(() => rooms.map((r) => r.id), [rooms]);
 
   const hasChannelList = rooms.length > 0;
-  const showHomeFavorites = !discoverMode && activeSpaceId === null && rooms[0]?.isFavorite === true;
+  const menuRoom = roomContextMenu ? getRoom(roomContextMenu.roomId, true) : null;
+  const groupPeer = menuRoom?.dmPeerUserId && isOneToOneChatUi(menuRoom) ? menuRoom : null;
+  const renderRoom = (item: Room) => (
+    <ChannelBlock key={item.id}
+      room={item}
+      activeRoomId={activeRoomId}
+      userId={userId}
+      onSelectRoom={onSelectRoom}
+      onRoomContextMenu={openRoomContextMenu}
+      voiceParticipants={voiceParticipants}
+      connectedVoiceRoomId={connectedVoiceRoomId}
+      screenSharingOwners={screenSharingOwners}
+      voiceParticipantStatesByRoom={voiceParticipantStatesByRoom}
+      onParticipantContextMenu={(e, identity, displayName) => {
+        setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          identity,
+          displayName,
+        });
+      }}
+      palette={palette}
+      spacing={spacing}
+      typography={typography}
+      isUnread={isUnread}
+      roomBadgeCount={roomBadgeCount}
+    />
+  );
 
   // Extract local part of userId for display (e.g. @carter:matrix.org → carter)
   const displayName = userId.startsWith("@")
@@ -1111,6 +1130,12 @@ export default function RoomSidebar({
         >
           {discoverMode ? "Discover" : spaceName}
         </h2>
+        {!discoverMode && homeActions && (
+          <button className="inbox-icon" title="New message" aria-label="New message"
+            style={{ color: palette.textSecondary }} onClick={() => homeActions.onMessage()}>
+            <SquarePen size={20} />
+          </button>
+        )}
         {!discoverMode && spaceInviteId ? (
           <button
             type="button"
@@ -1325,43 +1350,9 @@ export default function RoomSidebar({
             </div>
           </div>
         )}
-        {!discoverMode && showHomeAddRoom && (
-          <div style={{ marginBottom: spacing.unit * 2 }}>
-            <button
-              type="button"
-              title="Join a room or browse the public directory"
-              aria-label="Add or join a room"
-              onClick={() => setShowAddRoomDialog(true)}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: spacing.unit * 1.5,
-                width: "100%",
-                margin: 0,
-                padding: `${spacing.unit * 2.25}px ${spacing.unit * 4}px`,
-                border: "none",
-                borderRadius: 9999,
-                backgroundColor: palette.accent,
-                color: "#fff",
-                fontSize: typography.fontSizeSmall,
-                fontWeight: typography.fontWeightMedium,
-                fontFamily: typography.fontFamily,
-                cursor: "pointer",
-                boxSizing: "border-box",
-                transition: "background-color 0.15s ease",
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLButtonElement).style.backgroundColor = palette.accentHover;
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLButtonElement).style.backgroundColor = palette.accent;
-              }}
-            >
-              <Plus size={18} strokeWidth={2} aria-hidden />
-              Add or join room
-            </button>
-          </div>
+        {!discoverMode && homeActions && (
+          <HomeInbox {...homeActions} rooms={rooms} renderRoom={renderRoom}
+            isUnread={isUnread} roomBadgeCount={roomBadgeCount} />
         )}
         {!discoverMode && showSpaceHomeNav && (
           <div style={{ marginBottom: spacing.unit }}>
@@ -1447,26 +1438,8 @@ export default function RoomSidebar({
             </div>
           </div>
         )}
-        {showHomeFavorites && (
-          <h2 style={{
-            margin: 0,
-            padding: `0 ${spacing.unit * 3}px ${spacing.unit}px`,
-            color: palette.textSecondary,
-            fontSize: typography.fontSizeSmall,
-            fontWeight: typography.fontWeightMedium,
-          }}>
-            Favorites
-          </h2>
-        )}
-        {/* Active-space children — sub-space headers and direct rooms
-            interleaved by Matrix's `m.space.child` order, plus Home rooms
-            when no space is active.  Each item dispatches at render time:
-            sub-space headers get a chevron + expandable interior; regular
-            rooms get a `ChannelBlock`.  All top-level items share a single
-            "activeSpaceChild" drag scope so the user can freely reorder
-            sub-spaces among rooms.  Sub-space INTERIOR rooms are a
-            separate "subSpaceRoom" scope (different parent in Matrix). */}
-        {!discoverMode && rooms.map((item, itemIdx) => {
+        {/* Active space children in Matrix order. */}
+        {!discoverMode && !homeActions && rooms.map((item, itemIdx) => {
           const isLast = itemIdx === rooms.length - 1;
           const isPending = !!pendingReorderIds && pendingReorderIds.has(item.id);
 
@@ -1686,11 +1659,6 @@ export default function RoomSidebar({
             );
           }
 
-          // Regular channel row (direct child of active space, OR a Home
-          // room when no active space is selected).  Drag is gated on
-          // `canManageActiveSpaceChildren` AND on having an active space —
-          // Home rooms are not part of any `m.space.child` and so aren't
-          // reorderable through this scope.
           return (
             <DraggableRow
               key={item.id}
@@ -1716,44 +1684,11 @@ export default function RoomSidebar({
                 transition: "opacity 0.12s linear",
               }}
             >
-              {showHomeFavorites && !item.isFavorite && rooms[itemIdx - 1]?.isFavorite && (
-                <hr
-                  aria-label="Recent rooms"
-                  style={{
-                    margin: `${spacing.unit}px ${spacing.unit * 3}px`,
-                    border: 0,
-                    borderTop: `1px solid ${palette.border}`,
-                  }}
-                />
-              )}
-              <ChannelBlock
-                room={item}
-                activeRoomId={activeRoomId}
-                userId={userId}
-                onSelectRoom={onSelectRoom}
-                onRoomContextMenu={openRoomContextMenu}
-                voiceParticipants={voiceParticipants}
-                connectedVoiceRoomId={connectedVoiceRoomId}
-                screenSharingOwners={screenSharingOwners}
-                voiceParticipantStatesByRoom={voiceParticipantStatesByRoom}
-                onParticipantContextMenu={(e, identity, displayName) => {
-                  setContextMenu({
-                    x: e.clientX,
-                    y: e.clientY,
-                    identity,
-                    displayName,
-                  });
-                }}
-                palette={palette}
-                spacing={spacing}
-                typography={typography}
-                isUnread={isUnread}
-                roomBadgeCount={roomBadgeCount}
-              />
+              {renderRoom(item)}
             </DraggableRow>
           );
         })}
-        {!discoverMode && !hasChannelList && (
+        {!discoverMode && !homeActions && !hasChannelList && (
           <div style={{
             color: palette.textSecondary,
             padding: `${spacing.unit * 2}px ${spacing.unit * 3}px`,
@@ -1811,7 +1746,12 @@ export default function RoomSidebar({
               favorite: !roomContextMenu.isFavorite,
             });
           }}
+          inviteLabel={groupPeer ? "Create group chat" : "Invite people"}
           onInvite={() => {
+            if (groupPeer) {
+              onCreateGroup(groupPeer);
+              return;
+            }
             const t = roomContextMenu;
             setInviteRoom({ id: t.roomId, name: t.roomName });
           }}
@@ -1896,16 +1836,6 @@ export default function RoomSidebar({
         />
       )}
 
-      {showAddRoomDialog && showHomeAddRoom && (
-        <CreateRoomDialog
-          spaceId={null}
-          onClose={() => setShowAddRoomDialog(false)}
-          onCreated={async (payload) => {
-            await onRoomsChanged?.(payload);
-            setShowAddRoomDialog(false);
-          }}
-        />
-      )}
     </div>
   );
 }

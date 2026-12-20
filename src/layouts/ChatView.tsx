@@ -6,7 +6,7 @@ import { useRoomPinnedEventIds } from "../hooks/useRoomPinnedEventIds";
 import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Hash, MessageCircle, Rss, Search, Users } from "lucide-react";
+import { ArrowLeft, Hash, Rss, Search, UserPlus, Users } from "lucide-react";
 import DmCallButtons from "../components/DmCallButtons";
 import { RssFeedStatusPanel, RssFeedStatusToggle, useRssFeedStatus } from "../components/RssFeedStatus";
 import NavBackButton from "../components/NavBackButton";
@@ -29,6 +29,7 @@ import { useTheme } from "../theme/ThemeContext";
 import { RoomMediaScope } from "../context/MediaPreviewContext";
 import { Message, Room } from "../types/matrix";
 import { useResizeHandle } from "../hooks/useResizeHandle";
+import { GroupAvatar } from "../components/HomeInbox";
 import { effectiveDmTitle, isDmChatUi, isOneToOneChatUi } from "../utils/dmDisplay";
 import { useUnavailableMessages } from "../hooks/useUnavailableMessages";
 import UnavailableMessagesNotice from "../components/UnavailableMessagesNotice";
@@ -63,6 +64,7 @@ interface ChatViewProps {
   onUserMenuWidthChange: (width: number) => void;
   onStartDirectMessage: (peerUserId: string, displayNameHint: string) => void;
   onComposerAutoFocus?: () => void;
+  onCreateGroup?: () => void;
   onStartCall?: (video: boolean) => void;
   onCallMember?: (userId: string) => void;
   callUnavailable?: string;
@@ -184,6 +186,7 @@ export default function ChatView({
   onUserMenuWidthChange,
   onStartDirectMessage,
   onComposerAutoFocus,
+  onCreateGroup,
   onStartCall,
   onCallMember,
   callUnavailable,
@@ -678,7 +681,7 @@ export default function ChatView({
     ? (isOneToOne ? "Encrypted chat" : isGroupChat ? "Encrypted group chat" : "Encrypted room")
     : undefined;
   const caption = topic || encryptionLabel || (isOneToOne ? "Direct message" : isGroupChat ? "Group chat" : undefined);
-  const RoomIcon = activeRoom.isRss ? Rss : isGroupChat ? MessageCircle : Hash;
+  const RoomIcon = activeRoom.isRss ? Rss : Hash;
   const searchToggle = <button ref={searchButton} type="button" title="Search this room (Ctrl/Cmd+F)"
     aria-label="Search this room" onClick={() => { setPinnedMenuOpen(false); setSearchRoom(activeRoom.id); }}
     style={{ display: "flex", padding: spacing.unit, border: 0, background: "none", cursor: "pointer", color: palette.textSecondary }}>
@@ -740,6 +743,12 @@ export default function ChatView({
           </RoomHeaderIcon>
           {roomHeading}
           <div style={{ display: "flex", alignItems: "center", gap: spacing.unit * 0.5, flexShrink: 0 }}>
+            {onCreateGroup && (
+              <button className="inbox-icon" title="Create group chat" aria-label="Create group chat"
+                style={{ color: palette.textSecondary, padding: spacing.unit }} onClick={onCreateGroup}>
+                <UserPlus size={20} />
+              </button>
+            )}
             {searchToggle}
             <PinnedMessagesMenu
               roomId={activeRoom.id}
@@ -766,8 +775,8 @@ export default function ChatView({
           {isMobile && onOpenNavigation && (
             <NavBackButton onClick={onOpenNavigation} palette={palette} />
           )}
-          <RoomHeaderIcon encryptionLabel={encryptionLabel} announceEncryption={Boolean(topic)}>
-            <RoomIcon size={20} color={palette.textSecondary} style={{ flexShrink: 0 }} />
+          <RoomHeaderIcon avatar={isGroupChat} encryptionLabel={encryptionLabel} announceEncryption={Boolean(topic)}>
+            {isGroupChat ? <GroupAvatar room={activeRoom} /> : <RoomIcon size={20} color={palette.textSecondary} style={{ flexShrink: 0 }} />}
           </RoomHeaderIcon>
           {roomHeading}
           <div style={{

@@ -119,6 +119,7 @@ interface CreateRoomDialogProps {
    * Permission to create in a space (e.g. `can_manage_space_children`). When `spaceId` is null,
    * this is ignored — the dialog uses `can_create_rooms` from the server instead.
    */
+  initialTab?: "join" | "create";
   canCreate?: boolean;
 }
 
@@ -126,20 +127,24 @@ export default function CreateRoomDialog({
   spaceId,
   onClose,
   onCreated,
+  initialTab = "join",
   canCreate = true,
 }: CreateRoomDialogProps) {
   const [canCreateGlobally, setCanCreateGlobally] = useState(true);
   useEffect(() => {
     if (spaceId !== null) return;
     invoke<boolean>("can_create_rooms")
-      .then(setCanCreateGlobally)
+      .then(allowed => {
+        setCanCreateGlobally(allowed);
+        if (!allowed) setActiveTab("join");
+      })
       .catch(() => setCanCreateGlobally(true));
   }, [spaceId]);
 
   const isStandaloneHome = spaceId === null;
   const { palette, typography, resolvedColorScheme } = useTheme();
 
-  const [activeTab, setActiveTab] = useState<"join" | "create">("join");
+  const [activeTab, setActiveTab] = useState<"join" | "create">(initialTab);
 
   const [name, setName] = useState("");
   const [topic, setTopic] = useState("");
@@ -612,7 +617,7 @@ export default function CreateRoomDialog({
                       }}
                       placeholder="Search public rooms..."
                       style={{ ...inputStyle, paddingRight: 36 }}
-                      autoFocus
+                      autoFocus={!isStandaloneHome}
                     />
                     <Search
                       size={16}
@@ -783,6 +788,7 @@ export default function CreateRoomDialog({
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     type="text"
+                    autoFocus={isStandaloneHome}
                     value={joinAddress}
                     onChange={(e) => setJoinAddress(e.target.value)}
                     onKeyDown={(e) => {

@@ -7,6 +7,7 @@ interface RoomContextMenuProps {
   x: number;
   y: number;
   roomName: string;
+  inviteLabel: string;
   onInvite: () => void;
   onOpenSettings: () => void;
   onOpenRssFeeds?: () => void;
@@ -23,6 +24,7 @@ export default function RoomContextMenu({
   x,
   y,
   roomName,
+  inviteLabel,
   onInvite,
   onOpenSettings,
   onOpenRssFeeds,
@@ -221,7 +223,7 @@ export default function RoomContextMenu({
         }}
       >
         <UserPlus size={14} color={palette.textSecondary} />
-        Invite people
+        {inviteLabel}
       </button>
 
       <button

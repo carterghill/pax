@@ -541,7 +541,7 @@ pub struct InviteUserCandidate {
 #[tauri::command]
 pub async fn search_user_directory(
     state: State<'_, Arc<AppState>>,
-    room_id: String,
+    room_id: Option<String>,
     search_term: String,
     limit: u32,
 ) -> Result<Vec<InviteUserCandidate>, String> {
@@ -553,14 +553,17 @@ pub async fn search_user_directory(
 
     let ac = get_authed_client(&state).await?;
 
-    let target_room = resolve_room(&ac.client, &room_id)?;
-    let target_members: HashSet<String> = target_room
-        .members(matrix_sdk::RoomMemberships::JOIN)
-        .await
-        .map_err(|e| format!("Failed to get room members: {}", fmt_error_chain(&e)))?
-        .iter()
-        .map(|m| m.user_id().to_string())
-        .collect();
+    let target_members: HashSet<String> = if let Some(id) = room_id {
+        resolve_room(&ac.client, &id)?
+            .members(matrix_sdk::RoomMemberships::JOIN)
+            .await
+            .map_err(|e| format!("Failed to get room members: {}", fmt_error_chain(&e)))?
+            .iter()
+            .map(|m| m.user_id().to_string())
+            .collect()
+    } else {
+        HashSet::new()
+    };
 
     let self_id = ac.client.user_id().ok_or("Not logged in")?.to_string();
 

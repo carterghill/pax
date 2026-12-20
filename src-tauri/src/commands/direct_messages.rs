@@ -6,7 +6,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
-        api::client::membership::get_member_events,
+        api::client::{membership::get_member_events, room::create_room::v3 as create_room},
         events::room::member::{MembershipState, SyncRoomMemberEvent},
         OwnedUserId, UserId,
     },
@@ -20,9 +20,65 @@ use crate::AppState;
 const UNVERIFIED: &str =
     "Couldn't verify who's in this conversation. Nothing was sent. Please try again.";
 
+// Keep group identity even when only the creator and one other user remain.
+pub(super) const GROUP_DM_TYPE: &str = "chat.pax.group_dm";
+
+pub(super) fn is_group_dm(room: &Room) -> bool {
+    room.room_type().is_some_and(|t| t.as_str() == GROUP_DM_TYPE)
+}
+
+#[tauri::command]
+pub async fn create_group_dm(
+    state: State<'_, Arc<AppState>>,
+    recipients: Vec<OwnedUserId>,
+    name: Option<String>,
+) -> Result<String, String> {
+    let client = get_client(&state).await?;
+    let me = client.user_id().ok_or("Not logged in")?;
+    let request = group_request(me, recipients, name)?;
+    client
+        .create_room(request)
+        .await
+        .map(|room| room.room_id().to_string())
+        .map_err(|e| format!("Failed to create group chat: {}", fmt_error_chain(&e)))
+}
+
+fn group_request(
+    me: &UserId,
+    recipients: Vec<OwnedUserId>,
+    name: Option<String>,
+) -> Result<create_room::Request, String> {
+    use matrix_sdk::ruma::{
+        events::{room::encryption::RoomEncryptionEventContent, InitialStateEvent},
+        serde::Raw,
+    };
+
+    if recipients.len() < 2
+        || recipients.iter().any(|id| id == me)
+        || recipients.iter().collect::<HashSet<_>>().len() != recipients.len()
+    {
+        return Err("Select at least two different people besides yourself.".into());
+    }
+
+    let mut content = create_room::CreationContent::new();
+    content.room_type = Some(GROUP_DM_TYPE.into());
+    let mut request = create_room::Request::new();
+    request.creation_content = Some(Raw::new(&content).map_err(|e| e.to_string())?);
+    request.name = name.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    request.is_direct = true;
+    request.invite = recipients;
+    request.preset = Some(create_room::RoomPreset::PrivateChat);
+    request.initial_state = vec![InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    )
+    .to_raw_any()];
+    Ok(request)
+}
+
 fn eligible_room(room: &Room) -> bool {
     room.state() == RoomState::Joined
         && !room.is_space()
+        && !is_group_dm(room)
         && !room.is_tombstoned()
         && !room
             .room_type()
@@ -204,6 +260,44 @@ mod tests {
             ),
             (200, json!({"chunk": events})),
         );
+    }
+
+    #[test]
+    fn group_requests_require_distinct_peers_and_enable_encryption() {
+        let me = UserId::parse(USER).unwrap();
+        let bob = UserId::parse(BOB).unwrap();
+        let eve = UserId::parse(EVE).unwrap();
+        for invalid in [
+            vec![bob.clone()],
+            vec![bob.clone(), bob.clone()],
+            vec![bob.clone(), me.clone()],
+        ] {
+            assert!(group_request(&me, invalid, None).is_err());
+        }
+        let peers = vec![bob, eve];
+        let request = group_request(&me, peers.clone(), Some(" Friends ".into())).unwrap();
+        assert!(request.is_direct);
+        assert_eq!(request.invite, peers);
+        assert_eq!(request.name.as_deref(), Some("Friends"));
+        assert_eq!(request.preset, Some(create_room::RoomPreset::PrivateChat));
+        let encryption: Value = request.initial_state[0].deserialize_as().unwrap();
+        assert_eq!(encryption["type"], "m.room.encryption");
+        assert_eq!(encryption["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+        let creation: Value = request.creation_content.unwrap().deserialize_as().unwrap();
+        assert_eq!(creation["type"], GROUP_DM_TYPE);
+    }
+
+    #[tokio::test]
+    async fn group_with_only_two_remaining_members_is_never_reused_as_a_pair() {
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let mut group = joined_room(&[(USER, "Alice"), (BOB, "Bob")]);
+        group["state"]["events"][0]["content"]["type"] = json!(GROUP_DM_TYPE);
+        let sdk = setup(&server, &dir, json!({ OLD: group })).await;
+        roster(&server, OLD, &[(USER, "join"), (BOB, "join")]);
+        let bob = UserId::parse(BOB).unwrap();
+        assert!(is_group_dm(&sdk.joined_rooms()[0]));
+        assert!(find_existing(&sdk, &bob).await.unwrap().is_none());
     }
 
     #[tokio::test]

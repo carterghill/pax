@@ -163,6 +163,24 @@ async fn build_room_info(
         upgrade_pending: !room.is_space() && room.is_tombstoned(),
         is_direct,
         direct_target_user_id,
+        group_avatar_user_ids: if is_direct
+            && dm_peer_user_id.is_none()
+            && room.state() == matrix_sdk::RoomState::Joined
+        {
+            let mut ids: Vec<_> = room
+                .members_no_sync(RoomMemberships::JOIN | RoomMemberships::INVITE)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m.user_id() != room.own_user_id())
+                .map(|m| m.user_id().to_string())
+                .collect();
+            ids.sort();
+            ids.truncate(2);
+            ids
+        } else {
+            Vec::new()
+        },
         dm_peer_user_id,
         dm_peer_presence,
         dm_peer_status_msg,
@@ -178,6 +196,9 @@ pub(super) async fn direct_chat_summary(
     avatars: &Arc<crate::avatars::AvatarService>,
     presence: &PresenceCache,
 ) -> (bool, Option<DmPeerSummary>) {
+    if super::direct_messages::is_group_dm(room) {
+        return (true, None);
+    }
     if room.is_space() || !room.is_direct().await.unwrap_or(false) {
         return (false, None);
     }

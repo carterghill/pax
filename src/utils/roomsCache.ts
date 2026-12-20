@@ -1,4 +1,5 @@
 import type { Room } from "../types/matrix";
+import { GROUP_DM_TYPE } from "./matrix.ts";
 
 const STORAGE_KEY = "pax_rooms_list_v2";
 const LEGACY_STORAGE_KEY_V1 = "pax_rooms_list_v1";
@@ -35,6 +36,14 @@ export function mergeRoomSnapshot(previous: Room[], incoming: FetchedRoom[], opt
     const cached = previousById.get(row.id);
     const pending = optimisticById.get(row.id);
     const room = withStableRoomName(cached, withStableRoomName(pending, row));
+    // create_room returns before the SDK has synced the immutable m.room.create type.
+    const known = pending ?? cached;
+    if (known?.roomType === GROUP_DM_TYPE && !room.roomType) {
+      room.roomType = known.roomType;
+      room.isDirect = true;
+      room.dmPeerUserId = null;
+      room.groupAvatarUserIds = known.groupAvatarUserIds;
+    }
     if (room.membership === "invited" && cached?.membership === "invited" && cached.inviteSeen) {
       room.inviteSeen = true;
     }
