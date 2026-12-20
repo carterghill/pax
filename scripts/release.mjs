@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
@@ -184,22 +185,24 @@ async function promptVersion(rl, currentVersion) {
   }
 }
 
-async function promptDescription(rl) {
-  console.log("Release description (enter one or more lines; submit an empty line to finish):");
-  while (true) {
-    const lines = [];
-    while (true) {
-      const prompt = lines.length === 0 ? "> " : "  ";
-      const line = await rl.question(prompt);
-      if (line.trim() === "") {
-        if (lines.length > 0) break;
-        console.log("Release description cannot be empty.");
-        continue;
-      }
-      lines.push(line);
-    }
-    const description = lines.join("\n").trim();
-    if (description) return description;
+export function editDescription(spawn = spawnSync) {
+  const dir = mkdtempSync(join(tmpdir(), "pax-release-"));
+  const file = join(dir, "release.md");
+  try {
+    writeFileSync(file, "");
+    const { error, status } = spawn("vim", [
+      "-n", "-i", "NONE", "--cmd", "set encoding=utf-8",
+      "-c", "set paste showmode", "-c", "startinsert", file,
+    ], { stdio: "inherit" });
+    if (error?.code === "ENOENT") throw new Error("Install Vim and make sure vim is on PATH.");
+    if (error) throw error;
+    if (status !== 0) throw new Error("Release cancelled. Vim exited without confirming the description.");
+
+    const description = readFileSync(file, "utf8").replace(/\r\n/g, "\n").trimEnd();
+    if (!description) throw new Error("Release cancelled. A release description is required.");
+    return description;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -233,9 +236,12 @@ async function main() {
     throw new Error("npm run release must be run in an interactive terminal.");
   }
 
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: process.platform === "win32" ? false : undefined,
+  });
   let nextVersion;
-  let description;
   try {
     if (tauriConf.plugins?.updater?.pubkey === PLACEHOLDER_PUBKEY) {
       console.log(
@@ -252,25 +258,31 @@ async function main() {
     }
 
     nextVersion = await promptVersion(rl, currentVersion);
-    description = await promptDescription(rl);
+  } finally {
+    rl.close();
+  }
 
-    console.log("\nRelease summary:");
-    console.log(`  Version:     ${currentVersion} -> ${nextVersion}`);
-    console.log(`  Commit:      release v${nextVersion}`);
-    console.log(`  From branch: ${sourceBranch}`);
-    console.log("  Target:      merge into release and push origin/release");
-    console.log("  Description:");
-    for (const line of description.split("\n")) {
-      console.log(`    ${line}`);
-    }
+  console.log("Write or paste the release description in Vim. Press Esc, then :wq to review or :cq to cancel.");
+  const description = editDescription();
+  console.log("\nRelease summary:");
+  console.log(`  Version:     ${currentVersion} -> ${nextVersion}`);
+  console.log(`  Commit:      release v${nextVersion}`);
+  console.log(`  From branch: ${sourceBranch}`);
+  console.log("  Target:      merge into release and push origin/release");
+  console.log("  Description:");
+  for (const line of description.split("\n")) {
+    console.log(`    ${line}`);
+  }
 
-    const confirm = await rl.question("\nProceed? [y/N] ");
+  const review = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const confirm = await review.question("\nProceed? [y/N] ");
     if (!/^(y|yes)$/i.test(confirm.trim())) {
       console.log("Release cancelled.");
       return;
     }
   } finally {
-    rl.close();
+    review.close();
   }
 
   const updatedFiles = updateVersionFiles(rootDir, nextVersion);

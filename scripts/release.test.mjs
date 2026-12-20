@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   compareSemver,
+  editDescription,
   isHigherVersion,
   normalizeVersionInput,
   parseSemver,
@@ -13,6 +14,36 @@ import {
   updateCargoTomlVersion,
   updateVersionFiles,
 } from "./release.mjs";
+
+test("editDescription preserves pasted Markdown and removes the temporary file", () => {
+  let file;
+  const description = editDescription((command, args, options) => {
+    assert.equal(command, "vim");
+    assert.equal(options.stdio, "inherit");
+    assert.ok(args.includes("set paste showmode"));
+    assert.ok(args.includes("startinsert"));
+    file = args.at(-1);
+    writeFileSync(file, "    code\r\n\r\n- Café\r\n  - Nested\r\n");
+    return { status: 0 };
+  });
+  assert.equal(description, "    code\n\n- Café\n  - Nested");
+  assert.equal(existsSync(file), false);
+});
+
+test("editDescription cancels on an empty description or a failed Vim exit", () => {
+  assert.throws(() => editDescription(() => ({ status: 0 })), /description is required/);
+  let file;
+  assert.throws(() => editDescription((_, args) => {
+    file = args.at(-1);
+    writeFileSync(file, "Draft");
+    return { status: 1 };
+  }), /Release cancelled/);
+  assert.equal(existsSync(file), false);
+});
+
+test("editDescription explains how to resolve a missing Vim executable", () => {
+  assert.throws(() => editDescription(() => ({ error: { code: "ENOENT" } })), /vim is on PATH/);
+});
 
 test("parseSemver and normalizeVersionInput handle standard and prerelease versions", () => {
   assert.equal(normalizeVersionInput(" v1.2.3 "), "1.2.3");
