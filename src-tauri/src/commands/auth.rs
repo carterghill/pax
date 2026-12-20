@@ -1482,7 +1482,7 @@ pub async fn login(
     install_session(&state, client, mode, rel).await
 }
 
-async fn saved_session_mode(
+pub(super) async fn saved_session_mode(
     http: &reqwest::Client,
     home: &str,
     user: &str,

@@ -16,12 +16,14 @@ import {
   Bell,
   LogOut,
   Monitor,
+  MonitorSmartphone,
   ShieldCheck,
   Download,
   RefreshCw,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { VoiceCall } from "../hooks/useVoiceCall";
+import { useIsMobile } from "../hooks/useIsMobile";
 import VoiceAudioSettingsSection from "./VoiceAudioSettingsSection";
 import UserAvatar from "./UserAvatar";
 import {
@@ -31,6 +33,7 @@ import {
 import NotificationSettingsPanel from "./NotificationSettingsPanel";
 import EncryptionSettingsPanel from "./EncryptionSettingsPanel";
 import AccountSignInPanel from "./AccountSignInPanel";
+import SessionsSettingsPanel from "./SessionsSettingsPanel";
 import IgnoredUsersSettings from "./IgnoredUsersSettings";
 import { useAppUpdater } from "../context/AppUpdaterContext";
 
@@ -49,6 +52,7 @@ type SettingsSection =
   | "notifications"
   | "system"
   | "encryption"
+  | "sessions"
   | "account";
 
 interface SettingsNavItem {
@@ -68,6 +72,7 @@ export default function SettingsMenu({
   voiceCall,
 }: SettingsMenuProps) {
   const { palette, typography, spacing } = useTheme();
+  const isMobile = useIsMobile();
   const updater = useAppUpdater();
   const [activeSection, setActiveSection] = useState<SettingsSection>("user");
   const [tokenCopyStatus, setTokenCopyStatus] = useState<
@@ -338,10 +343,18 @@ export default function SettingsMenu({
     {
       id: "account",
       label: "Account",
-      description: "Session and sign out",
+      description: "Sign-in method and sign out",
       title: "Account",
       blurb: "Manage your current session and access token.",
       icon: LogOut,
+    },
+    {
+      id: "sessions",
+      label: "Sessions",
+      description: "Signed-in devices",
+      title: "Sessions",
+      blurb: "Rename your devices or sign out of a session you no longer use.",
+      icon: MonitorSmartphone,
     },
     {
       id: "encryption",
@@ -416,10 +429,20 @@ export default function SettingsMenu({
         width: "100%",
         minHeight: 0,
         display: "flex",
+        flexDirection: isMobile ? "column" : "row",
         backgroundColor: palette.bgPrimary,
       }}
     >
-      <aside
+      {isMobile ? (
+        <select
+          aria-label="Settings section"
+          value={activeSection}
+          onChange={(event) => setActiveSection(event.target.value as SettingsSection)}
+          style={{ ...textInputStyle, width: "auto", margin: "12px 56px 0 12px" }}
+        >
+          {navItems.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+        </select>
+      ) : <aside
         style={{
           width: 232,
           flexShrink: 0,
@@ -584,11 +607,11 @@ export default function SettingsMenu({
             );
           })}
         </nav>
-      </aside>
+      </aside>}
 
       <div
         style={{
-          flex: 1,
+          flex: isMobile ? "1 1 auto" : 1,
           minWidth: 0,
           minHeight: 0,
           overflowY: "auto",
@@ -598,7 +621,7 @@ export default function SettingsMenu({
           style={{
             maxWidth: 760,
             margin: "0 auto",
-            padding: spacing.unit * 6,
+            padding: spacing.unit * (isMobile ? 3 : 6),
             display: "flex",
             flexDirection: "column",
             gap: spacing.unit * 4,
@@ -1268,6 +1291,12 @@ export default function SettingsMenu({
           {activeSection === "encryption" && (
             <section style={panelStyle}>
               <EncryptionSettingsPanel />
+            </section>
+          )}
+
+          {activeSection === "sessions" && (
+            <section style={panelStyle}>
+              <SessionsSettingsPanel key={userId} userId={userId} />
             </section>
           )}
 
