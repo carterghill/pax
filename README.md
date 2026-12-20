@@ -66,6 +66,12 @@ Build AppImages on Ubuntu with the GStreamer packages installed so Tauri can inc
 
 Verified HTTPS links that open an installed app require a domain associated with the app. The Pax link uses the native URL scheme and works independently of the recipient's homeserver.
 
+## Room encryption
+
+In **Add a Room → Create**, choose private access and a members-only history setting, then select **End-to-end encryption**. The button changes to **Create Encrypted Room**. This works for standalone rooms and rooms inside a space. Choosing **Public** switches encryption off for creation.
+
+For an existing room, open **Room Settings → General → Enable encryption**. Pax checks your room permissions and asks for confirmation. This change is permanent and applies to new messages and files. It leaves earlier history, the room name, topic, and join rules unchanged. A public room stays public. If a bot participates, check that it supports encryption first.
+
 ## Unavailable encrypted messages
 
 Encrypted events that cannot currently be decrypted remain in the timeline as **Message unavailable on this device**, with their sender and timestamp. Opening a chat with such messages shows a notice rather than silently hiding a reply.

@@ -14,7 +14,7 @@ use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, RoomMessageEventContent};
 use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedUserId, UInt, UserId};
-use matrix_sdk::{Client, EncryptionState, Room};
+use matrix_sdk::{Client, Room};
 use matrix_sdk_crypto::AttachmentEncryptor;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Version;
@@ -435,43 +435,10 @@ enum AttachmentMode {
 
 impl AttachmentMode {
     async fn for_room(room: &Room) -> Result<Self, String> {
-        use matrix_sdk::ruma::{
-            api::{error::ErrorKind, client::state::get_state_event_for_key::v3::Request},
-            events::StateEventType,
-        };
-
-        // latest_encryption_state only queries the server when the SDK state is unknown.
-        // A cached plain room may have enabled encryption since our last sync.
-        if matches!(room.encryption_state(), EncryptionState::NotEncrypted) {
-            let request = Request::new(
-                room.room_id().to_owned(),
-                StateEventType::RoomEncryption,
-                String::new(),
-            );
-            match room.client().send(request).await {
-                Err(e) if matches!(e.client_api_error_kind(), Some(ErrorKind::NotFound)) => {}
-                Ok(_) => {
-                    return Err(
-                        "Room encryption changed. Wait for sync and reattach the file.".into(),
-                    )
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "Could not check room encryption: {}",
-                        fmt_error_chain(&e)
-                    ))
-                }
-            }
-        }
-
-        let state = room
-            .latest_encryption_state()
-            .await
-            .map_err(|e| format!("Could not check room encryption: {}", fmt_error_chain(&e)))?;
-        match state {
-            EncryptionState::NotEncrypted => Ok(Self::Plain),
-            state if state.is_encrypted() => Ok(Self::Encrypted),
-            _ => Err("Room encryption is unknown. Try again after syncing.".into()),
+        if super::room_encryption::checked_encryption(room).await? {
+            Ok(Self::Encrypted)
+        } else {
+            Ok(Self::Plain)
         }
     }
 

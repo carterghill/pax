@@ -11,6 +11,7 @@ import PowerLevelsSettingsPanel from "./PowerLevelsSettingsPanel";
 import NotificationSettingsPanel from "./NotificationSettingsPanel";
 import RssBotSettingsPanel from "./RssBotSettingsPanel";
 import RoomUpgradeSettings from "./RoomUpgradeSettings";
+import RoomEncryptionSettings from "./RoomEncryptionSettings";
 import type { RoomManagementMembersResponse } from "../types/matrix";
 
 type HistoryVisibility = "joined" | "shared" | "invited" | "world_readable";
@@ -73,6 +74,7 @@ interface RoomGeneralSettings {
 export interface RoomSettingsDialogProps {
   roomId: string;
   roomName: string;
+  isEncrypted?: boolean;
   isRss?: boolean;
   onClose: () => void;
   onUpgraded: (roomId: string) => void;
@@ -85,6 +87,7 @@ export interface RoomSettingsDialogProps {
 export default function RoomSettingsDialog({
   roomId,
   roomName,
+  isEncrypted,
   isRss = false,
   onClose,
   onUpgraded,
@@ -94,6 +97,9 @@ export default function RoomSettingsDialog({
   const { palette, typography, spacing } = useTheme();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [encryptionConfirmed, setEncryptionConfirmed] = useState(false);
+  const encrypted = encryptionConfirmed || isEncrypted === true;
+  const confirmEncrypted = useCallback(() => setEncryptionConfirmed(true), []);
 
   const [currentVisibility, setCurrentVisibility] =
     useState<HistoryVisibility | null>(null);
@@ -518,6 +524,9 @@ export default function RoomSettingsDialog({
                         )}
                       </div>
                     )}
+                    <RoomEncryptionSettings roomId={roomId} roomName={roomName}
+                      encrypted={encrypted} onConfirmed={confirmEncrypted}
+                      isPublic={roomSnap?.joinRule === "public"} isRss={isRss} />
                     {!roomGeneralLoading && roomSnap && (
                       <div style={{ marginBottom: spacing.unit * 4 }}>
                         <h3
@@ -676,6 +685,11 @@ export default function RoomSettingsDialog({
                     >
                       Who can read history?
                     </h3>
+                    {encrypted && (
+                      <p style={{ fontSize: typography.fontSizeSmall, color: palette.textSecondary }}>
+                        These settings control access to history. Reading encrypted messages also requires the message keys.
+                      </p>
+                    )}
 
                     {visibilityLoading ? (
                       <div
@@ -774,7 +788,9 @@ export default function RoomSettingsDialog({
                                     lineHeight: 1.4,
                                   }}
                                 >
-                                  {opt.description}
+                                  {encrypted && opt.value === "shared" ? "Members can access history from before they joined."
+                                    : encrypted && opt.value === "world_readable" ? "Anyone can access events sent while this setting is active. Encrypted content still requires keys."
+                                    : opt.description}
                                 </div>
                               </div>
                             </label>

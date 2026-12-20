@@ -9,6 +9,31 @@ const child = "!created:example.org";
 beforeEach(() => { globalThis.window = {}; });
 afterEach(() => { delete globalThis.window; });
 
+for (const parentSpaceId of [null, parent]) {
+  for (const isEncrypted of [true, false]) {
+    test(`${parentSpaceId ? "space" : "standalone"} creation keeps encryption ${isEncrypted ? "on" : "off"} through linking`, async () => {
+      const draft = { name: "Design", isSpace: false, membership: "joined", roomType: null, isEncrypted };
+      const options = parentSpaceId ? { spaceRoomAccess: "space_members" } : { roomAccess: "invite" };
+      const calls = [];
+      mockIPC((command, args) => {
+        calls.push(command);
+        if (command === "retry_created_space_child_link") {
+          assert.deepEqual(args, { parentSpaceId, childRoomId: child });
+          return;
+        }
+        assert.equal(args.encrypted, isEncrypted);
+        assert.equal(command, parentSpaceId ? "create_room_in_space" : "create_standalone_room");
+        return parentSpaceId ? { roomId: child, linkError: "Timed out" } : child;
+      });
+      const created = await submitRoomCreation(null, parentSpaceId, draft, options);
+      assert.equal(created.room.isEncrypted, isEncrypted);
+      const finished = await submitRoomCreation(created, parentSpaceId, { ...draft, isEncrypted: !isEncrypted }, {});
+      assert.equal(finished.room.isEncrypted, isEncrypted);
+      assert.equal(calls.length, parentSpaceId ? 2 : 1);
+    });
+  }
+}
+
 for (const [kind, nested, standalone] of [
   ["room", "create_room_in_space", "create_standalone_room"],
   ["space", "create_sub_space", "create_space"],
@@ -57,8 +82,10 @@ for (const [kind, nested, standalone] of [
   });
 
   test(`a standalone ${kind} needs only its original creation request`, async () => {
-    mockIPC((command) => {
+    mockIPC((command, args) => {
       assert.equal(command, standalone);
+      if (isSpace) assert.ok(!("encrypted" in args));
+      else assert.equal(args.encrypted, false);
       return child;
     });
     const result = await submitRoomCreation(null, null, draft, {});

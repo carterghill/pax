@@ -10,6 +10,7 @@ import {
   Users,
   Globe,
   Lock,
+  LockKeyhole,
   Search,
   LogIn,
 } from "lucide-react";
@@ -157,6 +158,13 @@ export default function CreateRoomDialog({
   const [roomAccess, setRoomAccess] = useState<SpaceRoomAccess>("space_members");
   const [historyVisibility, setHistoryVisibility] =
     useState<HistoryVisibility>("shared");
+  const [encryptPrivateRoom, setEncryptPrivateRoom] = useState(false);
+  const encryptionUnavailable = roomAccess === "public"
+    ? "This room will be created without encryption. Choose private access to enable it."
+    : historyVisibility === "world_readable"
+      ? "Choose a members-only history setting to enable encryption."
+      : null;
+  const encrypted = encryptPrivateRoom && !encryptionUnavailable;
   const [roomAlias, setRoomAlias] = useState("");
   const [federate, setFederate] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -270,7 +278,7 @@ export default function CreateRoomDialog({
       const rssFeed = roomKind === "rss" ? { url: new URL(feedUrl.trim()).href, botUserId: feedBot.trim() } : null;
       created = await submitRoomCreation(pendingRoom, spaceId, {
         name: name.trim(), topic: topic.trim() || null, avatarUrl: null, isSpace: false,
-        roomType, isRss: roomKind === "rss",
+        roomType, isRss: roomKind === "rss", isEncrypted: encrypted,
         rssProvider: rssFeed ? { botUserId: rssFeed.botUserId } : undefined,
         membership: "joined",
       }, {
@@ -302,6 +310,7 @@ export default function CreateRoomDialog({
     feedBot,
     pendingRoom,
     roomAccess,
+    encrypted,
     historyVisibility,
     roomAlias,
     federate,
@@ -969,18 +978,44 @@ export default function CreateRoomDialog({
                     typography={typography}
                     fullWidth
                   />
-                  <KindButton
-                    icon={<Lock size={18} />}
-                    label="Invite only"
-                    description="Not in the public directory. Only people you invite can join."
-                    selected={roomAccess === "invite"}
-                    onClick={() => setRoomAccess("invite")}
-                    palette={palette}
-                    typography={typography}
-                    fullWidth
-                  />
+                  {!isStandaloneHome && (
+                    <KindButton
+                      icon={<Lock size={18} />}
+                      label="Invite only"
+                      description="Not in the public directory. Only people you invite can join."
+                      selected={roomAccess === "invite"}
+                      onClick={() => setRoomAccess("invite")}
+                      palette={palette}
+                      typography={typography}
+                      fullWidth
+                    />
+                  )}
                 </div>
               </div>
+
+              <label style={{
+                display: "flex", alignItems: "flex-start", gap: 10, padding: 12, marginBottom: 16,
+                background: encrypted ? palette.bgActive : palette.bgTertiary,
+                border: `1px solid ${encrypted ? palette.accent : palette.border}`, borderRadius: 8,
+                cursor: encryptionUnavailable ? "default" : "pointer",
+              }}>
+                <LockKeyhole size={18} aria-hidden style={{ flexShrink: 0, color: encrypted ? palette.accent : palette.textSecondary }} />
+                <span style={{ flex: 1 }}>
+                  <span style={{ display: "block", fontWeight: typography.fontWeightMedium, fontSize: typography.fontSizeBase }}>
+                    End-to-end encryption
+                  </span>
+                  <span id="room-encryption-description" style={{
+                    display: "block", marginTop: 4, lineHeight: 1.4, color: palette.textSecondary, fontSize: typography.fontSizeSmall,
+                  }}>
+                    {encryptionUnavailable ?? "Protect messages and files from the start. Once the room is created, encryption can’t be turned off."}
+                    {encrypted && roomKind === "rss" && " Your feed bot must support encryption. Feed URLs remain visible in room settings."}
+                  </span>
+                </span>
+                <input type="checkbox" checked={encrypted} disabled={!!encryptionUnavailable}
+                  aria-label="End-to-end encryption" aria-describedby="room-encryption-description"
+                  onChange={(e) => setEncryptPrivateRoom(e.target.checked)}
+                  style={{ accentColor: palette.accent, width: 18, height: 18, margin: 0, cursor: "inherit" }} />
+              </label>
 
               <div style={{ marginBottom: 12 }}>
                 <label style={labelStyle}>History Visibility</label>
@@ -1001,10 +1036,10 @@ export default function CreateRoomDialog({
                     paddingRight: 32,
                   }}
                 >
-                  <option value="shared">Members only (full history)</option>
+                  <option value="shared">{encrypted ? "Members only (with available keys)" : "Members only (full history)"}</option>
                   <option value="joined">Members only (since they joined)</option>
                   <option value="invited">Members only (since they were invited)</option>
-                  <option value="world_readable">Anyone</option>
+                  <option value="world_readable" disabled={encrypted}>Anyone</option>
                 </select>
               </div>
 
@@ -1220,8 +1255,10 @@ export default function CreateRoomDialog({
                 </>
               ) : (
                 <>
-                  <Plus size={16} />
-                  {pendingRoom?.pendingLink ? "Retry linking" : pendingRoom ? "Open Room" : "Create Room"}
+                  {encrypted && !pendingRoom ? <LockKeyhole size={16} /> : <Plus size={16} />}
+                  {pendingRoom?.pendingLink ? "Retry linking" : pendingRoom ? "Open Room"
+                    : encrypted ? "Create Encrypted Room"
+                    : encryptPrivateRoom ? "Create Without Encryption" : "Create Room"}
                 </>
               )}
             </button>

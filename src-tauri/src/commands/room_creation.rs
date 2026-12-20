@@ -491,6 +491,46 @@ pub async fn create_sub_space(
     .await
 }
 
+/// Include encryption in createRoom itself so there is no plaintext window
+/// between creation and the first sync (or a failed space link).
+fn chat_room_body(
+    name: &str,
+    access: &str,
+    history_visibility: Option<&str>,
+    encrypted: bool,
+    mut initial_state: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    use matrix_sdk::ruma::events::{room::encryption::RoomEncryptionEventContent, InitialStateEvent};
+    use serde_json::json;
+
+    let (preset, visibility) = match access {
+        "public" if encrypted => return Err("Choose a private room to enable encryption.".into()),
+        "public" => ("public_chat", "public"),
+        _ => ("private_chat", "private"),
+    };
+    if let Some(hv @ ("joined" | "shared" | "invited" | "world_readable")) = history_visibility {
+        if encrypted && hv == "world_readable" {
+            return Err("Choose a members-only history setting for an encrypted room.".into());
+        }
+        initial_state.push(json!({
+            "type": "m.room.history_visibility",
+            "state_key": "",
+            "content": { "history_visibility": hv }
+        }));
+    }
+    if encrypted {
+        initial_state.push(json!(InitialStateEvent::with_empty_state_key(
+            RoomEncryptionEventContent::with_recommended_defaults(),
+        )));
+    }
+    Ok(json!({
+        "name": name,
+        "preset": preset,
+        "visibility": visibility,
+        "initial_state": initial_state,
+    }))
+}
+
 /// Check whether the logged-in user has permission to add/remove children
 /// in a space (i.e. can send `m.space.child` state events).
 ///
@@ -540,6 +580,7 @@ pub async fn create_room_in_space(
     name: String,
     topic: Option<String>,
     space_room_access: String,
+    encrypted: bool,
     room_type: Option<String>,
     room_alias: Option<String>,
     history_visibility: Option<String>,
@@ -595,32 +636,9 @@ pub async fn create_room_in_space(
         }));
     }
 
-    // History visibility
-    if let Some(hv) = &history_visibility {
-        let valid = ["joined", "shared", "invited", "world_readable"];
-        if valid.contains(&hv.as_str()) {
-            initial_state.push(serde_json::json!({
-                "type": "m.room.history_visibility",
-                "state_key": "",
-                "content": {
-                    "history_visibility": hv,
-                }
-            }));
-        }
-    }
-
-    // Build createRoom body
-    let (preset, visibility) = match access {
-        "public" => ("public_chat", "public"),
-        _ => ("private_chat", "private"),
-    };
-
-    let mut body = serde_json::json!({
-        "name": name,
-        "preset": preset,
-        "visibility": visibility,
-        "initial_state": initial_state,
-    });
+    let mut body = chat_room_body(
+        &name, access, history_visibility.as_deref(), encrypted, initial_state,
+    )?;
 
     // Only override room_version for restricted join rules if the homeserver's
     // default version does not already support them.
@@ -676,6 +694,7 @@ pub async fn create_standalone_room(
     name: String,
     topic: Option<String>,
     room_access: String,
+    encrypted: bool,
     room_type: Option<String>,
     room_alias: Option<String>,
     history_visibility: Option<String>,
@@ -684,8 +703,6 @@ pub async fn create_standalone_room(
 ) -> Result<String, String> {
     let ac = get_authed_client(&state).await?;
 
-    let mut initial_state: Vec<serde_json::Value> = Vec::new();
-
     let access = room_access.trim().to_ascii_lowercase();
     let access = match access.as_str() {
         "public" => "public",
@@ -693,30 +710,9 @@ pub async fn create_standalone_room(
         _ => "private", // space_members or unknown: private chat, not in public directory
     };
 
-    let (preset, visibility) = match access {
-        "public" => ("public_chat", "public"),
-        _ => ("private_chat", "private"),
-    };
-
-    if let Some(hv) = &history_visibility {
-        let valid = ["joined", "shared", "invited", "world_readable"];
-        if valid.contains(&hv.as_str()) {
-            initial_state.push(serde_json::json!({
-                "type": "m.room.history_visibility",
-                "state_key": "",
-                "content": {
-                    "history_visibility": hv,
-                }
-            }));
-        }
-    }
-
-    let mut body = serde_json::json!({
-        "name": name,
-        "preset": preset,
-        "visibility": visibility,
-        "initial_state": initial_state,
-    });
+    let mut body = chat_room_body(
+        &name, access, history_visibility.as_deref(), encrypted, Vec::new(),
+    )?;
 
     if let Some(t) = &topic {
         if !t.is_empty() {
@@ -1004,6 +1000,30 @@ mod creation_tests {
     use super::*;
     use crate::commands::pax_auth::tests::Server;
     use serde_json::json;
+
+    #[test]
+    fn room_encryption_is_part_of_private_initial_state_only() {
+        for access in ["private", "invite", "space_members"] {
+            let parent = json!({"type":"m.space.parent","state_key":"!parent:example.org"});
+            let body = chat_room_body("Design", access, Some("joined"), true, vec![parent.clone()]).unwrap();
+            assert_eq!(body["preset"], "private_chat");
+            assert_eq!(body["visibility"], "private");
+            let events = body["initial_state"].as_array().unwrap();
+            assert_eq!(events.len(), 3);
+            assert_eq!(events[0], parent);
+            assert_eq!(events[1]["content"]["history_visibility"], "joined");
+            assert_eq!(events[2]["type"], "m.room.encryption");
+            assert_eq!(events[2]["state_key"], "");
+            assert_eq!(events[2]["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+            let plain = chat_room_body("Design", access, None, false, vec![]).unwrap();
+            assert_eq!(plain["initial_state"], json!([]));
+        }
+        assert!(chat_room_body("Design", "public", None, true, vec![]).is_err());
+        assert!(chat_room_body("Design", "invite", Some("world_readable"), true, vec![]).is_err());
+        let public = chat_room_body("News", "public", Some("world_readable"), false, vec![]).unwrap();
+        assert_eq!(public["preset"], "public_chat");
+        assert_eq!(public["initial_state"][0]["content"]["history_visibility"], "world_readable");
+    }
 
     #[tokio::test]
     async fn failed_child_link_retries_with_one_create_and_preserves_an_acknowledged_link() {

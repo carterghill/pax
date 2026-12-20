@@ -29,7 +29,10 @@ export async function submitRoomCreation(
     return { room: { ...previous.room, parentSpaceIds: [link.parentSpaceId] }, pendingLink: null };
   }
 
-  const args = { ...options, name: draft.name, topic: draft.topic ?? null };
+  const args = {
+    ...options, name: draft.name, topic: draft.topic ?? null,
+    ...(!draft.isSpace && { encrypted: draft.isEncrypted === true }),
+  };
   if (!parentSpaceId) {
     const id = await invoke<string>(draft.isSpace ? "create_space" : "create_standalone_room", args);
     return { room: { ...draft, id, parentSpaceIds: [] }, pendingLink: null };

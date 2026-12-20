@@ -37,6 +37,7 @@ pub mod push_rules;
 pub mod reconciler;
 pub mod room_creation;
 pub mod room_discovery;
+pub mod room_encryption;
 pub mod room_listing;
 pub mod room_membership;
 pub mod room_recency;

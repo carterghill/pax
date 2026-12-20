@@ -555,6 +555,8 @@ pub fn run() {
             commands::room_settings::get_history_visibility,
             commands::room_settings::set_history_visibility,
             commands::room_settings::get_room_general_settings,
+            commands::room_encryption::get_room_encryption,
+            commands::room_encryption::enable_room_encryption,
             commands::room_settings::apply_room_general_settings,
             commands::room_tags::get_room_favorite,
             commands::room_tags::set_room_favorite,

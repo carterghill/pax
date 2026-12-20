@@ -1780,8 +1780,10 @@ export default function RoomSidebar({
       {/* Room settings modal */}
       {settingsRoom && (
         <RoomSettingsDialog
+          key={settingsRoom.id}
           roomId={settingsRoom.id}
           roomName={settingsRoom.name}
+          isEncrypted={settingsRoom.isEncrypted}
           isRss={settingsRoom.isRss}
           moderationSpaceName={moderationSpaceName}
           moderationSpaceRootId={moderationSpaceRootId}
