@@ -314,7 +314,11 @@ pub async fn get_linked_room_preview(
                 result.allowed_room_ids = summary.allowed_room_ids;
             }
         }
-        if let Some(avatar) = preview.avatar_url.as_deref() {
+        if let Some(avatar) = preview
+            .avatar_url
+            .as_deref()
+            .filter(|_| result.membership != Some("invited"))
+        {
             result.avatar_url = tokio::time::timeout(
                 Duration::from_secs(2),
                 state.avatars.session().load(&client, avatar),

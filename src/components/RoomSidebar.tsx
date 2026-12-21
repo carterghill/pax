@@ -706,7 +706,8 @@ export default function RoomSidebar({
       });
   }, []);
   const [settingsRoomId, setSettingsRoomId] = useState<string | null>(null);
-  const [rssFeedsRoom, setRssFeedsRoom] = useState<{ id: string; name: string } | null>(null);
+  const [rssFeedsRoomId, setRssFeedsRoomId] = useState<string | null>(null);
+  const rssFeedsRoom = rssFeedsRoomId ? getRoom(rssFeedsRoomId, true) : null;
   const [inviteRoom, setInviteRoom] = useState<{ id: string; name: string } | null>(null);
   const [inviteSpaceFromHeader, setInviteSpaceFromHeader] = useState<{ id: string; name: string } | null>(
     null
@@ -1757,7 +1758,7 @@ export default function RoomSidebar({
           }}
           onOpenSettings={() => setSettingsRoomId(roomContextMenu.roomId)}
           onOpenRssFeeds={getRoom(roomContextMenu.roomId, true)?.isRss ? () => {
-            setRssFeedsRoom({ id: roomContextMenu.roomId, name: roomContextMenu.roomName });
+            setRssFeedsRoomId(roomContextMenu.roomId);
           } : undefined}
           onViewParentSpaces={() => {
             const t = roomContextMenu;
@@ -1773,8 +1774,7 @@ export default function RoomSidebar({
       )}
 
       {rssFeedsRoom && (
-        <RssFeedsDialog key={rssFeedsRoom.id} roomId={rssFeedsRoom.id} roomName={rssFeedsRoom.name}
-          onClose={() => setRssFeedsRoom(null)} />
+        <RssFeedsDialog key={rssFeedsRoom.id} room={rssFeedsRoom} onClose={() => setRssFeedsRoomId(null)} />
       )}
 
       {/* Room settings modal */}

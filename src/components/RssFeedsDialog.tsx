@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, Image as ImageIcon, Loader2, Plus, RefreshCw, Rss, Search, X } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useMediaPreviewConfig } from "../context/MediaPreviewContext";
+import type { Room } from "../types/matrix";
 import {
   listRssSubscriptions,
   searchRssFeeds,
@@ -59,7 +61,7 @@ function FeedArtwork({ imageUrl, iconUrl }: Pick<FeedSearchResult, "imageUrl" | 
     const element = ref.current;
     if (!element) return;
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
+      if (!active || !entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
       void load();
     });
@@ -79,11 +81,13 @@ function FeedArtwork({ imageUrl, iconUrl }: Pick<FeedSearchResult, "imageUrl" | 
 
 type SearchRequest = { query: string; subject: string | null };
 
-export default function RssFeedsDialog({ roomId, roomName, onClose }: {
-  roomId: string;
-  roomName: string;
+export default function RssFeedsDialog({ room, onClose }: {
+  room: Room;
   onClose: () => void;
 }) {
+  const { id: roomId, name: roomName } = room;
+  const { isExternalPreviewAllowed } = useMediaPreviewConfig();
+  const showArtwork = isExternalPreviewAllowed(roomId, room.joinRule, room.isEncrypted !== false, `rss-feeds:${roomId}`);
   const { palette, typography } = useTheme();
   const [feeds, setFeeds] = useState<RoomFeedSubscriptions | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -289,7 +293,9 @@ export default function RssFeedsDialog({ roomId, roomName, onClose }: {
                     const adding = pending?.kind === "subscribe" && pending.url === feed.url;
                     return (
                       <li key={`${feed.url}-${index}`} className="rss-feeds-result">
-                        <FeedArtwork imageUrl={feed.imageUrl} iconUrl={feed.iconUrl} />
+                        {showArtwork
+                          ? <FeedArtwork imageUrl={feed.imageUrl} iconUrl={feed.iconUrl} />
+                          : <div aria-hidden="true" className="rss-feeds-artwork"><Rss size={24} /></div>}
                         <div className="rss-feeds-result-details">
                           <h4 title={feed.title}>{feed.title}</h4>
                           <span className="rss-feeds-result-host" title={feed.url}>{displayHost(feed.website || feed.url)}</span>

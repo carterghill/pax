@@ -33,28 +33,33 @@ fn extract_content(raw_json: &str) -> Option<Value> {
     content.is_object().then(|| content.clone())
 }
 
-pub(super) async fn read_snapshot(client: &Client) -> MediaPreviewConfigSnapshot {
+// A failed store read must not look like a missing setting (which permits previews).
+pub(super) async fn read_snapshot(client: &Client) -> Result<MediaPreviewConfigSnapshot, String> {
     let global = client
         .account()
         .account_data_raw(GlobalAccountDataEventType::from(
             MEDIA_PREVIEW_CONFIG_EVENT_TYPE,
         ))
         .await
-        .ok()
-        .flatten()
-        .and_then(|raw| extract_content(raw.json().get()));
+        .map_err(|e| fmt_error_chain(&e))?
+        .map(|raw| extract_content(raw.json().get()).ok_or("Invalid global media preview config"))
+        .transpose()?;
 
     let mut rooms = HashMap::new();
     let room_event_type = RoomAccountDataEventType::from(MEDIA_PREVIEW_CONFIG_EVENT_TYPE);
     for room in client.rooms() {
-        if let Ok(Some(raw)) = room.account_data(room_event_type.clone()).await {
-            if let Some(content) = extract_content(raw.json().get()) {
-                rooms.insert(room.room_id().to_string(), content);
-            }
+        if let Some(raw) = room
+            .account_data(room_event_type.clone())
+            .await
+            .map_err(|e| fmt_error_chain(&e))?
+        {
+            let content =
+                extract_content(raw.json().get()).ok_or("Invalid room media preview config")?;
+            rooms.insert(room.room_id().to_string(), content);
         }
     }
 
-    MediaPreviewConfigSnapshot { global, rooms }
+    Ok(MediaPreviewConfigSnapshot { global, rooms })
 }
 
 fn apply_field(map: &mut Map<String, Value>, key: &str, update: Option<Option<String>>) {
@@ -73,8 +78,12 @@ fn apply_field(map: &mut Map<String, Value>, key: &str, update: Option<Option<St
 pub async fn get_media_preview_config(
     state: State<'_, Arc<AppState>>,
 ) -> Result<MediaPreviewConfigSnapshot, String> {
+    // Before the first sync, an empty store doesn't confirm Matrix's permissive defaults.
+    if !state.sync_ready.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Waiting for initial Matrix sync".into());
+    }
     let client = get_client(&state).await?;
-    Ok(read_snapshot(&client).await)
+    read_snapshot(&client).await
 }
 
 /// Update global or per-room `m.media_preview_config` account data.
@@ -103,7 +112,7 @@ pub async fn set_media_preview_config(
     }
 
     let client = get_client(&state).await?;
-    let mut snapshot = read_snapshot(&client).await;
+    let mut snapshot = read_snapshot(&client).await?;
 
     if let Some(rid) = room_id {
         let room = resolve_room(&client, &rid)?;
@@ -208,7 +217,7 @@ mod tests {
         );
         sdk.sync_once(Default::default()).await.unwrap();
 
-        let snap = read_snapshot(&sdk).await;
+        let snap = read_snapshot(&sdk).await.unwrap();
         assert_eq!(
             snap.global,
             Some(json!({ "media_previews": "private", "invite_avatars": "off" }))

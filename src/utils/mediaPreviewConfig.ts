@@ -18,6 +18,12 @@ export const EMPTY_MEDIA_PREVIEW_CONFIG: MediaPreviewConfigSnapshot = {
   rooms: {},
 };
 
+// Until the store confirms which fields are absent, don't apply Matrix's "on" defaults.
+export const PENDING_MEDIA_PREVIEW_CONFIG: MediaPreviewConfigSnapshot = {
+  global: { media_previews: "off", invite_avatars: "off" },
+  rooms: {},
+};
+
 const PRIVATE_JOIN_RULES = new Set([
   "invite",
   "knock",

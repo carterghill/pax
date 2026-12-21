@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EMPTY_MEDIA_PREVIEW_CONFIG,
+  PENDING_MEDIA_PREVIEW_CONFIG,
   isMediaItemVisible,
   resolveInviteAvatarPolicy,
   resolveMediaPreviewPolicy,
@@ -9,6 +10,16 @@ import {
   shouldShowInviteAvatars,
   shouldShowMediaPreviews,
 } from "./mediaPreviewConfig.ts";
+
+test("unreadable or pending settings block automatic previews until absence is confirmed", () => {
+  const roomId = "!space:example.org";
+  for (const [snapshot, allowed] of [[PENDING_MEDIA_PREVIEW_CONFIG, false], [EMPTY_MEDIA_PREVIEW_CONFIG, true]]) {
+    assert.equal(shouldShowInviteAvatars(snapshot, roomId), allowed);
+    for (const joinRule of ["invite", "public", undefined]) {
+      assert.equal(shouldAutoFetchExternalPreview({ snapshot, roomId, joinRule, isEncryptedRoom: false }), allowed);
+    }
+  }
+});
 
 test("defaults absent fields to on and resolves unknown values to off", () => {
   assert.equal(resolveMediaPreviewPolicy(EMPTY_MEDIA_PREVIEW_CONFIG, "!r:example.org"), "on");

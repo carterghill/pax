@@ -913,8 +913,6 @@ export default function ChatView({
             onOpenSenderProfile={setMessageSenderProfileUserId}
             onSenderContextMenu={openSenderMenu}
           />
-          </RoomMediaScope>
-
           <div
             style={{
               position: "relative",
@@ -985,6 +983,7 @@ export default function ChatView({
               privateReadOnly={unavailable.privateOnly}
             />
           )}
+          </RoomMediaScope>
         </div>
 
         {/* User menu: inline on desktop, right drawer on mobile */}

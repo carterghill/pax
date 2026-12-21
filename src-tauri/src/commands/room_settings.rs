@@ -181,8 +181,8 @@ pub async fn get_space_info(
             }
             .to_string();
 
-            // Avatar: use cache for joined rooms, convert MXC thumbnail URL for others
-            let mut avatar_url = if membership == "joined" {
+            // Invite avatars are fetched by the UI only after checking account data.
+            let mut avatar_url = if matches!(membership.as_str(), "joined" | "invited") {
                 if let Ok(rid) = matrix_sdk::ruma::RoomId::parse(&child_id) {
                     if let Some(r) = ac.client.get_room(&rid) {
                         avatars.cached(r.avatar_url().as_deref()).await

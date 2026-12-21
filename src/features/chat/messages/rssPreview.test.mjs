@@ -17,8 +17,7 @@ const article = {
 const thumbnail = "https://example.org/thumbnail.png";
 const bylinePhoto = "https://example.org/author.png";
 
-function mockPreviews(t) {
-  const requests = new Map();
+function mockPreviews(t, requests = new Map()) {
   globalThis.window = {
     __TAURI_INTERNALS__: {
       invoke: (command, args) => new Promise((resolve) => {
@@ -52,6 +51,18 @@ test("article details publish immediately and images fill in as they arrive", as
     { article: illustrated, images: { image: "thumbnail data" } },
     { article: illustrated, images: { image: "thumbnail data", authorImage: "author data" } },
   ]);
+});
+
+test("hiding a pending preview prevents all follow-up image requests", async (t) => {
+  const requests = new Map();
+  const respond = mockPreviews(t, requests);
+  const url = "https://example.org/hidden";
+  const publish = t.mock.fn();
+  const cancel = loadRssArticlePreview(url, feedUrl, url, publish);
+  cancel();
+  await respond(url, { ...article, image: thumbnail, authorImage: bylinePhoto, siteImage: "https://example.org/site.png" });
+  assert.deepEqual([...requests.keys()], [url]);
+  assert.equal(publish.mock.callCount(), 0);
 });
 
 test("leaving a row drops late image results", async (t) => {

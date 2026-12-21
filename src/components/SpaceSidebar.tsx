@@ -174,6 +174,7 @@ function SpaceAvatar({ space }: { space: Room }) {
       >
         <RoomAvatar
           roomId={space.id}
+          membership={space.membership}
           avatarUrlHint={space.avatarUrl}
           fallback={initials}
           alt={space.name}

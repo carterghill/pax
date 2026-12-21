@@ -1,13 +1,21 @@
 import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { ExternalLink, Rss } from "lucide-react";
 import { useTheme } from "../../../theme/ThemeContext";
+import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
 import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
 
-export function useRssArticlePreview(candidate: RssArticleCandidate | null) {
+export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
-  const feedUrl = candidate?.previewFeedUrl ?? null;
-  const articleUrl = candidate?.url;
+  const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
+  const { isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
+  // A manual reveal belongs only to this article, even if the message is edited.
+  const itemKey = candidate && roomId
+    ? JSON.stringify(["rss", roomId, eventId, candidate.previewFeedUrl, candidate.url])
+    : null;
+  const allowed = !!itemKey && isExternalPreviewAllowed(roomId, joinRule, isEncrypted !== false, itemKey);
+  const feedUrl = allowed ? candidate?.previewFeedUrl ?? null : null;
+  const articleUrl = allowed ? candidate?.url : undefined;
   const key = articleUrl ? JSON.stringify([feedUrl, articleUrl]) : null;
   const cached = useMemo(() => key ? cachedRssArticlePreview(key) : null, [key]);
   const [result, setResult] = useState<{ articleUrl: string; preview: RssArticlePreview } | null>(null);
@@ -48,7 +56,11 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null) {
 
   // A subscription lookup may refine the feed URL for the same article.
   // Keep the displayed article while that lookup's preview is loading.
-  return { rowRef, preview: result && result.articleUrl === articleUrl ? result.preview : cached };
+  return {
+    rowRef,
+    preview: result && result.articleUrl === articleUrl ? result.preview : cached,
+    reveal: itemKey && !allowed ? () => setOverride(itemKey, true) : undefined,
+  };
 }
 
 const headlineLines = 2;
@@ -59,11 +71,13 @@ const thumbnailHeight = 80;
 export const RssArticleCard = memo(function RssArticleCard({
   candidate,
   preview,
+  onReveal,
   sender,
   postedAt,
 }: {
   candidate: RssArticleCandidate;
   preview: RssArticlePreview | null;
+  onReveal?: () => void;
   sender: string;
   postedAt: string;
 }) {
@@ -196,6 +210,19 @@ export const RssArticleCard = memo(function RssArticleCard({
           >
             {title} <ExternalLink size={12} aria-hidden style={{ verticalAlign: "baseline", color: palette.textSecondary }} />
           </a>
+          {onReveal && (
+            <button
+              type="button"
+              onClick={onReveal}
+              style={{
+                marginTop: spacing.unit, padding: "4px 8px", borderRadius: spacing.unit,
+                border: `1px solid ${palette.border}`, background: palette.bgSecondary,
+                font: "inherit", fontSize: typography.fontSizeSmall, color: palette.textPrimary, cursor: "pointer",
+              }}
+            >
+              Load external preview
+            </button>
+          )}
           {description && (
             <p style={{
               margin: `${spacing.unit}px 0 0`,
@@ -212,7 +239,7 @@ export const RssArticleCard = memo(function RssArticleCard({
             </p>
           )}
         </div>
-        <div
+        {!onReveal && <div
           aria-hidden
           style={{
             position: "relative",
@@ -231,7 +258,7 @@ export const RssArticleCard = memo(function RssArticleCard({
               style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
             />
           )}
-        </div>
+        </div>}
       </div>
     </article>
   );

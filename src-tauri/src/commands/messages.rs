@@ -2611,7 +2611,8 @@ pub async fn start_sync(
             let changed = recency.record_sync(&response).await;
             recency.publish(&app, changed);
 
-            let mut media_preview_config_changed = false;
+            // Publish even an empty snapshot after the first successful sync.
+            let mut media_preview_config_changed = !first_sync_done;
             for event in &response.account_data {
                 if let Ok(value) = event.deserialize_as::<serde_json::Value>() {
                     match value.get("type").and_then(|t| t.as_str()) {
@@ -2638,11 +2639,6 @@ pub async fn start_sync(
                     })
                 });
             }
-            if media_preview_config_changed {
-                let snapshot = super::media_preview::read_snapshot(&client).await;
-                let _ = app.emit("media-preview-config-changed", &snapshot);
-            }
-
             super::direct_calls::receive_signals(&reconcile_state_arc, &client, &app, &response)
                 .await;
             super::group_calls::receive_signals(&reconcile_state_arc, &client, &app, &response).await;
@@ -2673,6 +2669,12 @@ pub async fn start_sync(
                     &app,
                     super::reconciler::ReconcileScope::all(),
                 );
+            }
+
+            if media_preview_config_changed {
+                // Null invalidates the previous policy and asks the UI to retry.
+                let snapshot = super::media_preview::read_snapshot(&client).await.ok();
+                let _ = app.emit("media-preview-config-changed", &snapshot);
             }
 
             if let Some(Ok(attempts)) = room_upgrade_tasks.try_join_next() {

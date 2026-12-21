@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Search, Users, Check, Loader2 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useRoomAvatar } from "../context/UserAvatarStore";
+import { avatarSrc } from "../utils/avatarSrc";
 import type { PublicSpaceResult } from "./CreateSpaceDialog";
 import { spaceInitialAvatarBackground } from "../utils/userAvatarColor";
 
@@ -24,6 +26,7 @@ function DiscoverCard({
   const [imageFailed, setImageFailed] = useState(false);
   const [hovered, setHovered] = useState(false);
   const isJoined = entry.membership === "joined" || joinSuccess === entry.room_id;
+  const avatar = useRoomAvatar(entry.membership === "invited" ? entry.room_id : null, entry.avatar_url, entry.membership);
   const isKnocked = entry.membership === "knocked";
   const isJoining = joiningId === entry.room_id;
   const isKnock = entry.join_rule === "knock";
@@ -47,9 +50,9 @@ function DiscoverCard({
       }}
     >
       {/* Avatar */}
-      {entry.avatar_url && !imageFailed ? (
+      {avatar && !imageFailed ? (
         <img
-          src={entry.avatar_url}
+          src={avatarSrc(avatar)}
           alt={entry.name || entry.room_id}
           onError={() => setImageFailed(true)}
           style={{

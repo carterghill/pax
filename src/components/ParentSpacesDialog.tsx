@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { X, Loader2, Users, Crown } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { paletteDialogShellBorderStyle } from "../theme/paletteBorder";
-import { avatarSrc } from "../utils/avatarSrc";
+import RoomAvatar from "./RoomAvatar";
 import Dialog from "./Dialog";
 
 interface ParentSpaceInfo {
@@ -262,23 +262,24 @@ export default function ParentSpacesDialog({
                         justifyContent: "center",
                       }}
                     >
-                      {space.avatarUrl ? (
-                        <img
-                          src={avatarSrc(space.avatarUrl)}
-                          alt=""
-                          style={{ width: 40, height: 40, objectFit: "cover" }}
-                        />
-                      ) : (
-                        <span
-                          style={{
-                            fontSize: 16,
-                            fontWeight: typography.fontWeightBold,
-                            color: palette.textSecondary,
-                          }}
-                        >
-                          {space.name.charAt(0).toUpperCase()}
-                        </span>
-                      )}
+                      <RoomAvatar
+                        roomId={invited ? space.id : null}
+                        membership={space.membership}
+                        avatarUrlHint={space.avatarUrl}
+                        alt=""
+                        style={{ width: 40, height: 40, objectFit: "cover" }}
+                        fallback={
+                          <span
+                            style={{
+                              fontSize: 16,
+                              fontWeight: typography.fontWeightBold,
+                              color: palette.textSecondary,
+                            }}
+                          >
+                            {space.name.charAt(0).toUpperCase()}
+                          </span>
+                        }
+                      />
                     </div>
 
                     {/* Info */}

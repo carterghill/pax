@@ -121,6 +121,11 @@ fn enrich_public_rooms_with_membership(
             "none"
         };
         entry["membership"] = serde_json::json!(membership);
+        // Never resolve a remote thumbnail for an invitation. The UI can
+        // request the synced avatar through the SDK if invite_avatars allows it.
+        if membership == "invited" {
+            entry["avatar_url"] = serde_json::Value::Null;
+        }
         enriched.push(entry);
     }
 
@@ -130,8 +135,10 @@ fn enrich_public_rooms_with_membership(
 
 async fn normalize_public_room_avatar_urls(
     http_client: &reqwest::Client,
-    mut result: serde_json::Value,
+    client: &Client,
+    result: serde_json::Value,
 ) -> serde_json::Value {
+    let mut result = enrich_public_rooms_with_membership(client, result);
     let Some(chunk) = result["chunk"].as_array().cloned() else {
         return result;
     };
@@ -523,9 +530,8 @@ async fn search_public_filtered(
             match result {
                 Ok(result) => {
                     let result =
-                        normalize_public_room_avatar_urls(&state.http_client, result).await;
-                    let result = apply_post_filter(result);
-                    return Ok(enrich_public_rooms_with_membership(client, result));
+                        normalize_public_room_avatar_urls(&state.http_client, client, result).await;
+                    return Ok(apply_post_filter(result));
                 }
                 Err(err) => {
                     log::warn!(
@@ -559,8 +565,7 @@ async fn search_public_filtered(
         .await
         {
             Ok(result) => {
-                let result = normalize_public_room_avatar_urls(&state.http_client, result).await;
-                Ok(enrich_public_rooms_with_membership(client, result))
+                Ok(normalize_public_room_avatar_urls(&state.http_client, client, result).await)
             }
             Err(fallback_err) => Err(format!(
                 "{} | Direct lookup fallback failed: {}",
@@ -589,9 +594,8 @@ async fn search_public_filtered(
             )),
         }?;
 
-        let result = normalize_public_room_avatar_urls(&state.http_client, result).await;
-        let result = apply_post_filter(result);
-        Ok(enrich_public_rooms_with_membership(client, result))
+        let result = normalize_public_room_avatar_urls(&state.http_client, client, result).await;
+        Ok(apply_post_filter(result))
     }
 }
 
@@ -753,6 +757,7 @@ pub async fn get_room_parent_spaces(
             let name = room.name().unwrap_or_else(|| space_id.clone());
             let topic = room.topic();
             let avatar_url = match room.avatar_url() {
+                Some(_) if membership == "invited" => None,
                 Some(mxc) => avatar_request.load(&ac.client, &mxc).await.ok(),
                 None => None,
             };
@@ -879,6 +884,51 @@ mod tests {
         canonicalize_homeserver_base_url, discover_federation_server_names,
         discovery_hosts_for_server_input, normalize_server_name, public_room_matches_search,
     };
+
+    #[tokio::test]
+    async fn media_preview_defers_invited_space_avatars_to_the_viewer() {
+        use crate::commands::{
+            auth::SavedSession,
+            pax_auth::tests::{client_without_sync, Server, TestDir, USER},
+        };
+        use serde_json::json;
+
+        const SPACE: &str = "!space:example.org";
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        let client = client_without_sync(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "DEV".into(),
+                access_token: "token".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        let sync = json!({
+            "next_batch": "s1",
+            "rooms": {"invite": {SPACE: {"invite_state": {"events": [
+                {"type":"m.room.create", "state_key":"", "sender":"@bob:example.org",
+                 "content":{"type":"m.space","creator":"@bob:example.org"}},
+                {"type":"m.room.member", "state_key":USER, "sender":"@bob:example.org",
+                 "content":{"membership":"invite"}}
+            ]}}}}
+        });
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (200, sync),
+        );
+        client.sync_once(Default::default()).await.unwrap();
+        let result = super::enrich_public_rooms_with_membership(&client, json!({"chunk": [
+            {"room_id":SPACE, "avatar_url":"mxc://example.org/invite"},
+            {"room_id":"!other:example.org", "avatar_url":"mxc://example.org/public"}
+        ]}));
+        assert_eq!(result["chunk"][0]["membership"], "invited");
+        assert!(result["chunk"][0]["avatar_url"].is_null());
+        assert_eq!(result["chunk"][1]["avatar_url"], "mxc://example.org/public");
+    }
 
     #[test]
     fn normalizes_server_name_from_plain_host_or_url() {

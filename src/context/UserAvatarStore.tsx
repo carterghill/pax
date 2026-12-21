@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AvatarStore } from "../data/AvatarStore";
 import { avatarSrc } from "../utils/avatarSrc";
+import { useMediaPreviewConfig } from "./MediaPreviewContext";
 
 const UserAvatarStoreContext = createContext<AvatarStore | null>(null);
 
@@ -62,15 +63,20 @@ export function useUserAvatar(id: string): string | null | undefined {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-export function useRoomAvatar(roomId: string | null, hint?: string | null): string | null {
+export function useRoomAvatar(roomId: string | null, hint?: string | null, membership?: string | null): string | null {
+  const { canShowInviteAvatar } = useMediaPreviewConfig();
+  const hidden = membership === "invited" && !canShowInviteAvatar(roomId);
+  // Suppress the subscription as well as cached paths, hints and downloads.
+  const id = hidden ? null : roomId;
   const store = useUserAvatarStore();
-  const value = useUserAvatar(roomId ?? "");
+  const value = useUserAvatar(id ?? "");
   useEffect(() => {
-    if (roomId && hint) store.primeHint(roomId, hint);
-  }, [roomId, hint, store]);
+    if (id && hint) store.primeHint(id, hint);
+  }, [id, hint, store]);
   useEffect(() => {
-    if (roomId && value === undefined) store.requestFetch([roomId]);
-  }, [roomId, value, store]);
+    if (id && value === undefined) store.requestFetch([id]);
+  }, [id, value, store]);
+  if (hidden) return null;
   return value === undefined ? hint ?? null : value;
 }
 

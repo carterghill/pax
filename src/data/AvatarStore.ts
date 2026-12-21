@@ -38,7 +38,8 @@ export class AvatarStore {
           // Do not persist absent/error results across sessions.
           if (typeof path === "string" && path) {
             this.entries.set(keyFor(id), path);
-            options.preload?.(path);
+            // Membership and invite preferences aren't known until a room is rendered.
+            if (!keyFor(id).startsWith("!")) options.preload?.(path);
           }
         }
       }

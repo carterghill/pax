@@ -698,6 +698,7 @@ export default function SpaceHomeView({
         }}>
           <RoomAvatar
             roomId={space.id}
+            membership={space.membership}
             avatarUrlHint={info.avatarUrl}
             fallback={<div style={{
               width: 72,
@@ -1577,7 +1578,11 @@ function RoomRow({
   const { presence } = useDmPeerPresence(room);
   const dmTitle = effectiveDmTitle({ name: room.name, dmPeerUserId: room.dmPeerUserId ?? null });
 
-  const roomAvatar = useRoomAvatar(!peerUserId && isJoined ? room.id : null, !peerUserId ? room.avatarUrl : null);
+  const roomAvatar = useRoomAvatar(
+    !peerUserId && (isJoined || isInvited) ? room.id : null,
+    !peerUserId ? room.avatarUrl : null,
+    room.membership,
+  );
   useEffect(() => {
     setImageFailed(false);
   }, [room.id, roomAvatar]);

@@ -134,6 +134,17 @@ test("user IDs differing only in server case remain distinct", (t) => {
   assert.equal(store.lookup("@ann:dev.example"), "/lower-user.png");
 });
 
+test("hydrating cached room paths waits for the viewer to allow an avatar before loading it", (t) => {
+  const stored = { "!space:server": "https://example.org/space.png", "@peer:server": "/peer.png" };
+  const preloaded = [];
+  const store = storeFor(t, async () => ({}), {
+    storage: { getItem: () => JSON.stringify(stored) },
+    preload: (path) => preloaded.push(path),
+  });
+  assert.equal(store.lookup("!space:server"), stored["!space:server"]);
+  assert.deepEqual(preloaded, ["/peer.png"]);
+});
+
 test("storage is scoped and runtime absence is not restored as permanent absence", (t) => {
   const storage = new Map([
     ["alice", JSON.stringify({ "@peer:server": "/alice-peer.png", "@absent:server": null })],

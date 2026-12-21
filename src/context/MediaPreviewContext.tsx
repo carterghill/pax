@@ -10,7 +10,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  EMPTY_MEDIA_PREVIEW_CONFIG,
+  PENDING_MEDIA_PREVIEW_CONFIG,
   isMediaItemVisible,
   shouldAutoFetchExternalPreview,
   shouldShowInviteAvatars,
@@ -29,24 +29,15 @@ interface MediaPreviewContextValue {
     itemKey: string,
   ) => boolean;
   canShowInviteAvatar: (roomId?: string | null) => boolean;
-  refresh: () => Promise<void>;
 }
 
 const DEFAULT_VALUE: MediaPreviewContextValue = {
-  config: EMPTY_MEDIA_PREVIEW_CONFIG,
+  config: PENDING_MEDIA_PREVIEW_CONFIG,
   getOverride: () => undefined,
   setOverride: () => {},
-  isMediaVisible: (roomId, joinRule) =>
-    isMediaItemVisible({ snapshot: EMPTY_MEDIA_PREVIEW_CONFIG, roomId, joinRule }),
-  isExternalPreviewAllowed: (roomId, joinRule, isEncryptedRoom) =>
-    shouldAutoFetchExternalPreview({
-      snapshot: EMPTY_MEDIA_PREVIEW_CONFIG,
-      roomId,
-      joinRule,
-      isEncryptedRoom,
-    }),
-  canShowInviteAvatar: (roomId) => shouldShowInviteAvatars(EMPTY_MEDIA_PREVIEW_CONFIG, roomId),
-  refresh: async () => {},
+  isMediaVisible: () => false,
+  isExternalPreviewAllowed: () => false,
+  canShowInviteAvatar: () => false,
 };
 
 const MediaPreviewContext = createContext<MediaPreviewContextValue>(DEFAULT_VALUE);
@@ -58,35 +49,53 @@ export function MediaPreviewProvider({
   userId: string;
   children: ReactNode;
 }) {
-  const [config, setConfig] = useState<MediaPreviewConfigSnapshot>(EMPTY_MEDIA_PREVIEW_CONFIG);
+  const [config, setConfig] = useState<MediaPreviewConfigSnapshot>(PENDING_MEDIA_PREVIEW_CONFIG);
   const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
 
-  const refresh = useCallback(async () => {
-    try {
-      const next = await invoke<MediaPreviewConfigSnapshot>("get_media_preview_config");
-      setConfig(next ?? EMPTY_MEDIA_PREVIEW_CONFIG);
-    } catch {
-      // Fall back to existing/default config if the client isn't ready yet.
-    }
-  }, []);
-
   useEffect(() => {
+    let active = true;
+    let revision = 0;
+    let retry: number | undefined;
+    let unlisten: (() => void) | undefined;
+    setConfig(PENDING_MEDIA_PREVIEW_CONFIG);
     setOverrides(new Map());
-    void refresh();
-    const unlistenPromise = listen<MediaPreviewConfigSnapshot>(
-      "media-preview-config-changed",
-      (event) => {
-        if (event.payload) {
-          setConfig(event.payload);
-        } else {
-          void refresh();
-        }
-      },
-    );
+
+    async function refresh() {
+      const request = ++revision;
+      const next = await invoke<MediaPreviewConfigSnapshot>("get_media_preview_config").catch(() => null);
+      if (!active || request !== revision) return;
+      setConfig(next ?? PENDING_MEDIA_PREVIEW_CONFIG);
+      if (!next) retry = window.setTimeout(refresh, 10_000);
+    }
+
+    // Subscribe before reading so a slow startup snapshot can't undo a sync update.
+    async function subscribe() {
+      try {
+        const stop = await listen<MediaPreviewConfigSnapshot | null>(
+          "media-preview-config-changed",
+          ({ payload }) => {
+            if (!active) return;
+            ++revision;
+            window.clearTimeout(retry);
+            setConfig(payload ?? PENDING_MEDIA_PREVIEW_CONFIG);
+            if (!payload) void refresh();
+          },
+        );
+        if (!active) return stop();
+        unlisten = stop;
+        if (revision === 0) void refresh();
+      } catch {
+        if (active) retry = window.setTimeout(subscribe, 10_000);
+      }
+    }
+
+    void subscribe();
     return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
+      active = false;
+      window.clearTimeout(retry);
+      unlisten?.();
     };
-  }, [userId, refresh]);
+  }, [userId]);
 
   const getOverride = useCallback(
     (itemKey: string) => overrides.get(itemKey),
@@ -143,7 +152,6 @@ export function MediaPreviewProvider({
       isMediaVisible,
       isExternalPreviewAllowed,
       canShowInviteAvatar,
-      refresh,
     }),
     [
       config,
@@ -152,7 +160,6 @@ export function MediaPreviewProvider({
       isMediaVisible,
       isExternalPreviewAllowed,
       canShowInviteAvatar,
-      refresh,
     ],
   );
 

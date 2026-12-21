@@ -132,7 +132,7 @@ const MessageRow = memo(function MessageRow({
     (url: string, title: string) => onOpenDirectImage(url, title, msg.sender),
     [onOpenDirectImage, msg.sender],
   );
-  const { rowRef, preview } = useRssArticlePreview(rssArticle);
+  const { rowRef, preview, reveal } = useRssArticlePreview(rssArticle, msg.eventId);
   const article = rssArticle;
   const openArticleThread = article && onOpenRssThread
     ? () => onOpenRssThread(msg, { ...article, headline: preview?.article.title || article.headline })
@@ -315,6 +315,7 @@ const MessageRow = memo(function MessageRow({
             <RssArticleCard
               candidate={article}
               preview={preview}
+              onReveal={reveal}
               sender={msg.sender}
               postedAt={formatMessageTime(msg.timestamp)}
             />

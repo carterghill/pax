@@ -161,7 +161,7 @@ function RoomLinkCard({ url, target, source, allowUnknownJoin }: {
           display: "grid", placeItems: "center", background: palette.bgTertiary, color: palette.textSecondary,
         }}>
           {room || (roomId && (membership === "invited" || membership === "joined")) ? (
-            <RoomAvatar roomId={roomId ?? null} avatarUrlHint={room?.avatarUrl ?? resolved?.avatarUrl}
+            <RoomAvatar roomId={roomId ?? null} membership={membership} avatarUrlHint={room?.avatarUrl ?? resolved?.avatarUrl}
               alt="" loading="lazy" fallback={icon} style={avatarStyle} />
           ) : remoteAvatar && remoteAvatar !== failedAvatar ? (
             <img src={remoteAvatar} alt="" loading="lazy" style={avatarStyle} onError={() => setFailedAvatar(remoteAvatar)} />

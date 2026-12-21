@@ -17,6 +17,8 @@ import {
   Check,
 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import { useRoomAvatar } from "../context/UserAvatarStore";
+import { avatarSrc } from "../utils/avatarSrc";
 import { paletteDialogShellBorderStyle } from "../theme/paletteBorder";
 import Dialog from "./Dialog";
 import type { ResolvedColorScheme } from "../theme/types";
@@ -1283,6 +1285,7 @@ export function SpaceSearchRow({
   const [hovered, setHovered] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const isJoined = space.membership === "joined" || joinSuccess === space.room_id;
+  const avatar = useRoomAvatar(space.membership === "invited" ? space.room_id : null, space.avatar_url, space.membership);
   const isKnocked = space.membership === "knocked" || (joinSuccess === space.room_id && space.join_rule === "knock");
   const isJoining = joiningId === space.room_id;
   const isKnock = space.join_rule === "knock";
@@ -1302,9 +1305,9 @@ export function SpaceSearchRow({
       }}
     >
       {/* Icon */}
-      {space.avatar_url && !imageFailed ? (
+      {avatar && !imageFailed ? (
         <img
-          src={space.avatar_url}
+          src={avatarSrc(avatar)}
           alt={space.name || space.room_id}
           onError={() => setImageFailed(true)}
           style={{
