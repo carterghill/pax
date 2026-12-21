@@ -106,6 +106,10 @@ export function loadPersistedRooms(userId: string): Room[] | null {
       .filter((room) => room.isSpace && room.membership === "joined")
       .map((room) => room.id));
     return stripForPersistence(parsed.rooms).map((room) => {
+      // Wait for current Matrix state before a cached private join rule or
+      // unencrypted flag can authorize automatic previews on startup.
+      room.joinRule = undefined;
+      if (room.isEncrypted !== true) room.isEncrypted = undefined;
       const parents = room.parentSpaceIds.filter((id) => joinedSpaces.has(id));
       if (parents.length === room.parentSpaceIds.length) return room;
       const orders = { ...room.spaceChildOrders };

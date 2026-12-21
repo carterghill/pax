@@ -2,13 +2,14 @@ import { Eye, EyeOff, LockKeyhole, Video } from "lucide-react";
 import type { Message } from "../../../types/matrix";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { MediaViewerOpenPayload } from "../../../components/MediaViewerModal";
-import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
+import { HistoryMediaScope, useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import MessageMarkdown from "../../../components/MessageMarkdown";
 import MessageMatrixImage from "../../../components/MessageMatrixImage";
 import MessageMatrixVideo from "../../../components/MessageMatrixVideo";
 import MessageMatrixAudio from "../../../components/MessageMatrixAudio";
 import MessageFileAttachment from "../../../components/MessageFileAttachment";
 import CircularUploadRing from "../../../components/CircularUploadRing";
+import { attachmentPreviewItem } from "../../../utils/mediaPreviewChoices";
 import { inferMediaViewerKind } from "../../../utils/mediaViewer";
 import { inlineMediaAspectBoxStyle } from "../../../utils/inlineMediaLayout";
 
@@ -44,7 +45,13 @@ interface MessageContentProps {
   resolveMemberLabel?: (userId: string) => string;
 }
 
-export default function MessageContent({
+export default function MessageContent(props: MessageContentProps) {
+  const source = props.msg.historyRoomId;
+  const body = <MessageBody {...props} />;
+  return source ? <HistoryMediaScope roomId={source}>{body}</HistoryMediaScope> : body;
+}
+
+function MessageBody({
   msg,
   selfUserId,
   spacingUnit,
@@ -57,8 +64,9 @@ export default function MessageContent({
 }: MessageContentProps) {
   const { isMediaVisible, setOverride } = useMediaPreviewConfig();
   const { roomId, joinRule } = useRoomMediaScope();
-  const mediaItemKey = `${msg.eventId}:media`;
-  const showMediaPreview = isMediaVisible(roomId, joinRule, mediaItemKey);
+  const request = msg.imageMediaRequest ?? msg.videoMediaRequest ?? msg.fileMediaRequest;
+  const mediaItemKey = request == null ? "" : attachmentPreviewItem(msg.eventId, request);
+  const showMediaPreview = request != null && isMediaVisible(roomId, joinRule, mediaItemKey);
 
   const previewButtonStyle = {
     display: "inline-flex",
@@ -79,7 +87,7 @@ export default function MessageContent({
   const hideButton = (
     <button
       type="button"
-      onClick={() => setOverride(mediaItemKey, false)}
+      onClick={() => setOverride(roomId, mediaItemKey, false)}
       style={{
         display: "inline-flex",
         alignItems: "center",
@@ -174,7 +182,7 @@ export default function MessageContent({
     ) : (
       <button
         type="button"
-        onClick={() => setOverride(mediaItemKey, true)}
+        onClick={() => setOverride(roomId, mediaItemKey, true)}
         style={previewButtonStyle}
       >
         <Eye size={15} aria-hidden />
@@ -251,7 +259,7 @@ export default function MessageContent({
     ) : (
       <button
         type="button"
-        onClick={() => setOverride(mediaItemKey, true)}
+        onClick={() => setOverride(roomId, mediaItemKey, true)}
         style={previewButtonStyle}
       >
         <Eye size={15} aria-hidden />
@@ -340,7 +348,7 @@ export default function MessageContent({
         ) : (
           <button
             type="button"
-            onClick={() => setOverride(mediaItemKey, true)}
+            onClick={() => setOverride(roomId, mediaItemKey, true)}
             style={previewButtonStyle}
           >
             <Eye size={15} aria-hidden />

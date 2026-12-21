@@ -25,6 +25,7 @@ import RoomHeaderTitle, { RoomHeaderIcon } from "../components/RoomHeaderTitle";
 import SideDrawer from "../components/SideDrawer";
 import { useMessageProjection, useMessages } from "../hooks/useMessages";
 import { useRoomUpgradeHistory } from "../hooks/useRoomUpgradeHistory";
+import type { RoomsForLayout } from "../hooks/useRooms";
 import { useMatrixUserProfile } from "../hooks/useMatrixUserProfile";
 import { useTheme } from "../theme/ThemeContext";
 import { RoomMediaScope } from "../context/MediaPreviewContext";
@@ -80,6 +81,7 @@ interface ChatViewProps {
   moderationSpaceRootId?: string | null;
   moderationSpaceName?: string | null;
   room?: Room;
+  getRoom?: RoomsForLayout["getRoom"];
   expectedDmPeerUserId?: string;
   draftDm?: { peerUserId: string; displayNameHint: string } | null;
   onDraftDmResolved?: (roomId: string) => void | Promise<void>;
@@ -182,6 +184,7 @@ function TypingIndicator({
 
 export default function ChatView({
   room,
+  getRoom,
   draftDm,
   expectedDmPeerUserId,
   userId,
@@ -936,6 +939,7 @@ export default function ChatView({
             roomId={activeRoom.id}
             joinRule={activeRoom.joinRule}
             isEncrypted={activeRoom.isEncrypted}
+            getRoom={activeRoom.historyRoomIds?.length ? getRoom : undefined}
           >
           <MessageList
             ref={messageListRef}

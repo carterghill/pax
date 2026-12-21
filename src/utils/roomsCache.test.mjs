@@ -97,3 +97,14 @@ test("an incomplete first sync keeps a newly created group in Direct Messages", 
   assert.equal(next.name, group.name);
   assert.deepEqual(next.groupAvatarUserIds, group.groupAvatarUserIds);
 });
+
+test("cached room metadata cannot authorize previews before current state arrives", (t) => {
+  installCache(t);
+  const [room, encrypted] = reopen([
+    { ...unlinked, joinRule: "invite", isEncrypted: false },
+    { ...unlinked, id: "other", isEncrypted: true },
+  ]);
+  assert.equal(room.joinRule, undefined);
+  assert.equal(room.isEncrypted, undefined);
+  assert.equal(encrypted.isEncrypted, true);
+});

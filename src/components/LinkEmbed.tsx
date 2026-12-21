@@ -604,7 +604,7 @@ export default function LinkEmbed({ embed, href, itemKey }: LinkEmbedProps) {
     return (
       <button
         type="button"
-        onClick={() => setOverride(key, true)}
+        onClick={() => setOverride(roomId, key, true)}
         style={{
           display: "inline-flex",
           alignItems: "center",
@@ -637,7 +637,7 @@ export default function LinkEmbed({ embed, href, itemKey }: LinkEmbedProps) {
       )}
       <button
         type="button"
-        onClick={() => setOverride(key, false)}
+        onClick={() => setOverride(roomId, key, false)}
         style={{
           display: "inline-flex",
           alignItems: "center",

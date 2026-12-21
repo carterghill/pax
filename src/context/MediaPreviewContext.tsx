@@ -9,6 +9,8 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { RoomsForLayout } from "../hooks/useRooms";
+import { previewChoiceKey, readPreviewChoice, savePreviewChoice } from "../utils/mediaPreviewChoices";
 import {
   PENDING_MEDIA_PREVIEW_CONFIG,
   isMediaItemVisible,
@@ -19,8 +21,7 @@ import {
 
 interface MediaPreviewContextValue {
   config: MediaPreviewConfigSnapshot;
-  getOverride: (itemKey: string) => boolean | undefined;
-  setOverride: (itemKey: string, visible: boolean) => void;
+  setOverride: (roomId: string | undefined, itemKey: string, visible: boolean) => void;
   isMediaVisible: (roomId: string | undefined, joinRule: string | null | undefined, itemKey: string) => boolean;
   isExternalPreviewAllowed: (
     roomId: string | undefined,
@@ -33,7 +34,6 @@ interface MediaPreviewContextValue {
 
 const DEFAULT_VALUE: MediaPreviewContextValue = {
   config: PENDING_MEDIA_PREVIEW_CONFIG,
-  getOverride: () => undefined,
   setOverride: () => {},
   isMediaVisible: () => false,
   isExternalPreviewAllowed: () => false,
@@ -50,7 +50,6 @@ export function MediaPreviewProvider({
   children: ReactNode;
 }) {
   const [config, setConfig] = useState<MediaPreviewConfigSnapshot>(PENDING_MEDIA_PREVIEW_CONFIG);
-  const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
 
   useEffect(() => {
     let active = true;
@@ -58,7 +57,6 @@ export function MediaPreviewProvider({
     let retry: number | undefined;
     let unlisten: (() => void) | undefined;
     setConfig(PENDING_MEDIA_PREVIEW_CONFIG);
-    setOverrides(new Map());
 
     async function refresh() {
       const request = ++revision;
@@ -97,19 +95,42 @@ export function MediaPreviewProvider({
     };
   }, [userId]);
 
-  const getOverride = useCallback(
-    (itemKey: string) => overrides.get(itemKey),
-    [overrides],
+  return (
+    <MediaPreviewPreferences key={userId} userId={userId} config={config}>
+      {children}
+    </MediaPreviewPreferences>
   );
+}
 
-  const setOverride = useCallback((itemKey: string, visible: boolean) => {
+/** Combine the current Matrix account data with this installation's item choices. */
+export function MediaPreviewPreferences({ userId, config, children }: {
+  userId: string;
+  config: MediaPreviewConfigSnapshot;
+  children: ReactNode;
+}) {
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
+
+  const getOverride = useCallback((roomId: string | undefined, itemKey: string, allowSavedReveal: boolean) => {
+    const key = previewChoiceKey(userId, roomId, itemKey);
+    const current = overrides.get(key);
+    if (current !== undefined || !roomId) return current;
+    const saved = readPreviewChoice(key);
+    // A previous click must not initiate an external request in an encrypted
+    // room or while its state is unknown. A saved hide always applies.
+    if (saved && (!allowSavedReveal || config === PENDING_MEDIA_PREVIEW_CONFIG)) return undefined;
+    return saved;
+  }, [config, overrides, userId]);
+
+  const setOverride = useCallback((roomId: string | undefined, itemKey: string, visible: boolean) => {
+    const key = previewChoiceKey(userId, roomId, itemKey);
+    if (roomId) savePreviewChoice(key, visible);
     setOverrides((prev) => {
-      if (prev.get(itemKey) === visible) return prev;
+      if (prev.get(key) === visible) return prev;
       const next = new Map(prev);
-      next.set(itemKey, visible);
+      next.set(key, visible);
       return next;
     });
-  }, []);
+  }, [userId]);
 
   const isMediaVisible = useCallback(
     (roomId: string | undefined, joinRule: string | null | undefined, itemKey: string) =>
@@ -117,9 +138,9 @@ export function MediaPreviewProvider({
         snapshot: config,
         roomId,
         joinRule,
-        override: overrides.get(itemKey),
+        override: getOverride(roomId, itemKey, true),
       }),
-    [config, overrides],
+    [config, getOverride],
   );
 
   const isExternalPreviewAllowed = useCallback(
@@ -134,9 +155,9 @@ export function MediaPreviewProvider({
         roomId,
         joinRule,
         isEncryptedRoom,
-        override: overrides.get(itemKey),
+        override: getOverride(roomId, itemKey, isEncryptedRoom === false),
       }),
-    [config, overrides],
+    [config, getOverride],
   );
 
   const canShowInviteAvatar = useCallback(
@@ -147,7 +168,6 @@ export function MediaPreviewProvider({
   const value = useMemo<MediaPreviewContextValue>(
     () => ({
       config,
-      getOverride,
       setOverride,
       isMediaVisible,
       isExternalPreviewAllowed,
@@ -155,7 +175,6 @@ export function MediaPreviewProvider({
     }),
     [
       config,
-      getOverride,
       setOverride,
       isMediaVisible,
       isExternalPreviewAllowed,
@@ -174,6 +193,7 @@ interface RoomMediaScopeValue {
   roomId?: string;
   joinRule?: string | null;
   isEncrypted?: boolean;
+  getRoom?: RoomsForLayout["getRoom"];
 }
 
 const RoomMediaScopeContext = createContext<RoomMediaScopeValue>({});
@@ -182,16 +202,31 @@ export function RoomMediaScope({
   roomId,
   joinRule,
   isEncrypted,
+  getRoom,
   children,
 }: RoomMediaScopeValue & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ roomId, joinRule, isEncrypted }),
-    [roomId, joinRule, isEncrypted],
+    () => ({ roomId, joinRule, isEncrypted, getRoom }),
+    [roomId, joinRule, isEncrypted, getRoom],
   );
   return (
     <RoomMediaScopeContext.Provider value={value}>
       {children}
     </RoomMediaScopeContext.Provider>
+  );
+}
+
+/** Resolve the original room without following its upgrade link back to the active room. */
+export function HistoryMediaScope({ roomId, children }: { roomId: string; children: ReactNode }) {
+  const current = useRoomMediaScope();
+  if (current.roomId === roomId) return children;
+  const room = current.getRoom?.(roomId, true);
+  // Missing metadata must never inherit the replacement's privacy settings.
+  const source = room?.id === roomId ? room : null;
+  return (
+    <RoomMediaScope roomId={roomId} joinRule={source?.joinRule} isEncrypted={source?.isEncrypted}>
+      {children}
+    </RoomMediaScope>
   );
 }
 

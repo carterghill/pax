@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
+import { attachmentPreviewItem } from "../utils/mediaPreviewChoices.ts";
 import { shouldAutoFetchExternalPreview } from "../utils/mediaPreviewConfig.ts";
 
 // Load the TSX through the app's bundler without opening any network listeners.
@@ -14,8 +15,10 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { default: MessageMarkdown } = await vite.ssrLoadModule("/src/components/MessageMarkdown.tsx");
-const { ThemeProvider } = await vite.ssrLoadModule("/src/theme/ThemeContext.tsx");
-const { MediaPreviewContext, RoomMediaScope } = await vite.ssrLoadModule("/src/context/MediaPreviewContext.tsx");
+const { default: MessageContent } = await vite.ssrLoadModule("/src/features/chat/messages/MessageContent.tsx");
+const { RssArticleCard, useRssArticlePreview } = await vite.ssrLoadModule("/src/features/chat/messages/RssArticleCard.tsx");
+const { ThemeProvider, useTheme } = await vite.ssrLoadModule("/src/theme/ThemeContext.tsx");
+const { MediaPreviewContext, MediaPreviewPreferences, RoomMediaScope, useMediaPreviewConfig } = await vite.ssrLoadModule("/src/context/MediaPreviewContext.tsx");
 
 const url = "https://example.org/picture.png";
 const roomId = "!room:example.org";
@@ -70,4 +73,162 @@ test("revealing one image leaves other images in the message hidden", () => {
   assert.ok(html.includes(`src="${url}"`));
   assert.ok(!html.includes(`src="${other}"`));
   assert.match(html, /Load external image/);
+});
+
+const oldId = "!before:example.org";
+const olderId = "!original:example.org";
+const user = "@reader:example.org";
+const current = { id: roomId, joinRule: "invite", isEncrypted: false };
+const old = { id: oldId, joinRule: "public", isEncrypted: false };
+const attachment = { source: { url: "mxc://example.org/file" }, format: "File" };
+
+function installStorage(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const stored = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k) => stored.get(k) ?? null,
+      setItem: (k, v) => stored.set(k, v),
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+  return stored;
+}
+
+// Exercise the same component that renders attachments and their Markdown captions.
+// Each render starts with an empty session, like reopening the app.
+function renderMessage({
+  account = user, source = oldId, metadata = [old], policies = {}, global = "on", message = {},
+} = {}) {
+  const config = {
+    global: { media_previews: global },
+    rooms: Object.fromEntries(Object.entries(policies).map(([id, media_previews]) => [id, { media_previews }])),
+  };
+  let choices;
+  function Body() {
+    const { spacing, palette, typography } = useTheme();
+    choices = useMediaPreviewConfig();
+    return h(MessageContent, {
+      msg: { historyRoomId: source, eventId: messageId, body: url, imageMediaRequest: attachment, ...message },
+      selfUserId: account, spacingUnit: spacing.unit, palette, typography,
+      onOpenMediaViewer: () => {}, onOpenDirectImage: () => {},
+    });
+  }
+  const html = renderToStaticMarkup(h(ThemeProvider, null,
+    h(MediaPreviewPreferences, { userId: account, config },
+      h(RoomMediaScope, {
+        roomId, joinRule: current.joinRule, isEncrypted: current.isEncrypted,
+        getRoom: (id, includeHistory) => includeHistory ? metadata.find(r => r.id === id) : current,
+      }, h(Body)))));
+  return { html, choices };
+}
+
+test("upgraded history checks each original room for attachments, captions and embeds", (t) => {
+  installStorage(t);
+  const options = {
+    policies: { [roomId]: "on", [oldId]: "off", [olderId]: "on" },
+    metadata: [old, { ...old, id: olderId }],
+  };
+  const hidden = renderMessage(options).html;
+  assert.match(hidden, /Show image preview/);
+  assert.match(hidden, /Load external image/);
+  assert.doesNotMatch(hidden, /<img\b|rel="preload"|data-pax-open-image-viewer|Hide preview/);
+  const link = renderMessage({ ...options, message: { body: "https://youtu.be/abcdefghijk" } }).html;
+  assert.match(link, /Show link preview/);
+  assert.doesNotMatch(link, /<iframe/);
+
+  for (const source of [olderId, null]) {
+    const visible = renderMessage({ ...options, source }).html;
+    assert.match(visible, /Hide preview/);
+    assert.match(visible, /Hide image preview/);
+    assert.ok(visible.includes(`src="${url}"`));
+  }
+  const opposite = { policies: { [roomId]: "off", [oldId]: "on" } };
+  assert.match(renderMessage(opposite).html, /Hide preview/);
+  assert.ok(renderMessage(opposite).html.includes(`src="${url}"`));
+  assert.match(renderMessage({ ...opposite, source: null }).html, /Show image preview/);
+});
+
+test("history uses the original join rule and requires known unencrypted state for web images", (t) => {
+  installStorage(t);
+  const policies = { [roomId]: "on", [oldId]: "private" };
+  for (const metadata of [[old], [], [{ id: oldId }]]) {
+    const { html } = renderMessage({ policies, metadata });
+    assert.match(html, /Show image preview/);
+    assert.match(html, /Load external image/);
+    assert.doesNotMatch(html, /<img\b|rel="preload"/);
+  }
+  for (const isEncrypted of [true, undefined, false]) {
+    const { html } = renderMessage({ policies, metadata: [{ id: oldId, joinRule: "invite", isEncrypted }] });
+    assert.match(html, /Hide preview/);
+    assert.equal(html.includes(`src="${url}"`), isEncrypted === false);
+  }
+});
+
+test("hidden items stay hidden after reopening, scoped to the account, source, event and media", (t) => {
+  const stored = installStorage(t);
+  const { choices } = renderMessage();
+  const item = attachmentPreviewItem(messageId, attachment);
+  choices.setOverride(oldId, item, false);
+  choices.setOverride(oldId, `${messageId}:img:${url}`, false);
+  const hidden = renderMessage().html;
+  assert.match(hidden, /Show image preview/);
+  assert.match(hidden, /Load external image/);
+  assert.doesNotMatch(hidden, /<img\b|rel="preload"/);
+  assert.equal(stored.size, 2);
+  assert.doesNotMatch(JSON.stringify([...stored]), /example\.org|picture\.png|mxc:|\$message/);
+  for (const options of [
+    { source: null },
+    { account: "@other:example.org" },
+    { message: { eventId: "$other" } },
+    { message: { imageMediaRequest: { source: { file: { url: "mxc://example.org/different" } } } } },
+  ]) {
+    assert.match(renderMessage(options).html, /Hide preview/);
+  }
+  choices.setOverride(oldId, item, true);
+  assert.match(renderMessage({ global: "off" }).html, /Hide preview/);
+  assert.match(renderMessage({ global: "off" }).html, /Load external image/);
+});
+
+test("a saved external reveal cannot cause an automatic request with unknown or encrypted history", (t) => {
+  installStorage(t);
+  const { choices } = renderMessage();
+  choices.setOverride(oldId, `${messageId}:img:${url}`, true);
+  for (const metadata of [[], [{ ...old, isEncrypted: true }], [{ ...old, isEncrypted: undefined }]]) {
+    const { html } = renderMessage({ metadata });
+    assert.match(html, /Load external image/);
+    assert.doesNotMatch(html, /<img\b|rel="preload"/);
+  }
+});
+
+test("a hidden feed preview stays hidden when the subscription resolves after restart", (t) => {
+  installStorage(t);
+  function renderArticle(previewFeedUrl) {
+    const candidate = { url: "https://example.org/article", headline: "Story", hostname: "example.org", previewFeedUrl };
+    let actions;
+    function Article() {
+      actions = useRssArticlePreview(candidate, messageId);
+      return h(RssArticleCard, {
+        candidate, preview: actions.preview, onReveal: actions.reveal, onHide: actions.hide,
+        sender: "Feed", postedAt: "Yesterday",
+      });
+    }
+    const html = renderToStaticMarkup(h(ThemeProvider, null,
+      h(MediaPreviewPreferences, { userId: user, config: { global: null, rooms: {} } },
+        h(RoomMediaScope, { roomId, isEncrypted: false }, h(Article)))));
+    return { html, actions };
+  }
+
+  const first = renderArticle();
+  assert.match(first.html, /aria-label="Hide preview"/);
+  first.actions.hide();
+  const reopened = renderArticle("https://example.org/feed");
+  assert.match(reopened.html, /Load external preview/);
+  assert.doesNotMatch(reopened.html, /<img\b|rel="preload"/);
+  reopened.actions.reveal();
+  assert.match(renderArticle().html, /aria-label="Hide preview"/);
 });

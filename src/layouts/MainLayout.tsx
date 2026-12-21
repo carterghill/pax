@@ -1679,6 +1679,7 @@ export default function MainLayout({
             ) : activeRoom ? (
               <ChatView
                 room={activeRoom}
+                getRoom={getRoom}
                 expectedDmPeerUserId={directIntent?.roomId === selectedRoomId ? directIntent.peerUserId : undefined}
                 onComposerAutoFocus={onComposerAutoFocus}
                 userId={userId}

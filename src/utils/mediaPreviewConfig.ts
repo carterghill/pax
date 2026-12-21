@@ -113,7 +113,7 @@ export function shouldShowInviteAvatars(
 
 /**
  * Decide whether an individual Matrix media preview should be shown, taking into
- * account any per-item reveal/hide override remembered during the session.
+ * account any per-item reveal/hide override.
  */
 export function isMediaItemVisible(options: {
   snapshot: MediaPreviewConfigSnapshot;

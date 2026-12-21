@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { ExternalLink, Rss } from "lucide-react";
+import { ExternalLink, EyeOff, Rss } from "lucide-react";
 import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
@@ -9,9 +9,9 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null, even
   const rowRef = useRef<HTMLDivElement>(null);
   const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
   const { isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
-  // A manual reveal belongs only to this article, even if the message is edited.
+  // The subscription lookup can refine the feed URL without changing the article.
   const itemKey = candidate && roomId
-    ? JSON.stringify(["rss", roomId, eventId, candidate.previewFeedUrl, candidate.url])
+    ? JSON.stringify(["rss", eventId, candidate.url])
     : null;
   const allowed = !!itemKey && isExternalPreviewAllowed(roomId, joinRule, isEncrypted !== false, itemKey);
   const feedUrl = allowed ? candidate?.previewFeedUrl ?? null : null;
@@ -59,7 +59,8 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null, even
   return {
     rowRef,
     preview: result && result.articleUrl === articleUrl ? result.preview : cached,
-    reveal: itemKey && !allowed ? () => setOverride(itemKey, true) : undefined,
+    reveal: itemKey && !allowed ? () => setOverride(roomId, itemKey, true) : undefined,
+    hide: itemKey && allowed ? () => setOverride(roomId, itemKey, false) : undefined,
   };
 }
 
@@ -72,12 +73,14 @@ export const RssArticleCard = memo(function RssArticleCard({
   candidate,
   preview,
   onReveal,
+  onHide,
   sender,
   postedAt,
 }: {
   candidate: RssArticleCandidate;
   preview: RssArticlePreview | null;
   onReveal?: () => void;
+  onHide?: () => void;
   sender: string;
   postedAt: string;
 }) {
@@ -185,6 +188,17 @@ export const RssArticleCard = memo(function RssArticleCard({
           )}
           {via && <span style={{ fontSize: "0.85em", whiteSpace: "nowrap" }}> · via {via}</span>}
         </span>
+        {onHide && (
+          <button
+            type="button"
+            title="Hide preview"
+            aria-label="Hide preview"
+            onClick={onHide}
+            style={{ marginLeft: "auto", padding: 4, color: "inherit", background: "transparent", border: 0, cursor: "pointer" }}
+          >
+            <EyeOff size={15} aria-hidden />
+          </button>
+        )}
       </header>
       {/* Keep the card's height independent of when its metadata and images arrive. */}
       <div style={{ display: "flex", alignItems: "flex-start", gap: spacing.unit * 3, height: bodyHeight }}>

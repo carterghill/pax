@@ -17,6 +17,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  EyeOff,
   Heading1,
   Heading2,
   Heading3,
@@ -131,13 +132,26 @@ function MessageImage({
     : isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey);
   if (!allowed) {
     return (
-      <button type="button" onClick={() => setOverride(itemKey, true)} style={gateButtonStyle}>
+      <button type="button" onClick={() => setOverride(roomId, itemKey, true)} style={gateButtonStyle}>
         {matrix ? "Show image" : "Load external image"}{alt ? ` (${alt})` : ""}
       </button>
     );
   }
+  const withHide = (image: ReactNode) => (
+    <>
+      {image}
+      <button
+        type="button"
+        onClick={() => setOverride(roomId, itemKey, false)}
+        style={{ ...gateButtonStyle, padding: "2px 6px", background: "transparent", color: palette.textSecondary }}
+      >
+        <EyeOff size={12} aria-hidden />
+        Hide image preview
+      </button>
+    </>
+  );
   if (matrix) {
-    return (
+    return withHide(
       <MessageMatrixImage
         key={source}
         request={{ source: { url: source }, format: "File" }}
@@ -156,7 +170,7 @@ function MessageImage({
     marginBottom: spacing.unit,
   };
   if (linkHref) {
-    return (
+    return withHide(
       <a
         href={linkHref}
         target="_blank"
@@ -185,7 +199,7 @@ function MessageImage({
   }
   if (onOpenDirectImage && /^https?:\/\//i.test(source)) {
     const title = (alt ?? "").trim() || fileNameFromImageUrl(source);
-    return (
+    return withHide(
       <span
         role="button"
         tabIndex={0}
@@ -222,7 +236,7 @@ function MessageImage({
       </span>
     );
   }
-  return (
+  return withHide(
     <DirectImagePreview src={source} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
   );
 }

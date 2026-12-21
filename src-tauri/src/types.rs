@@ -23,7 +23,9 @@ pub struct RoomInfo {
     pub has_explicit_name: bool,
     pub avatar_url: Option<String>,
     pub is_space: bool,
-    pub is_encrypted: bool,
+    /// Only a confirmed unencrypted room may automatically fetch external previews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_encrypted: Option<bool>,
     /// Matrix `m.room.join_rules` value ("public", "invite", "knock", "restricted", "knock_restricted", "private"), if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub join_rule: Option<String>,

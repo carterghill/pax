@@ -49,6 +49,10 @@ async fn read_joined_space_children(
     (children, incomplete)
 }
 
+fn known_encryption(state: matrix_sdk::EncryptionState) -> Option<bool> {
+    (!state.is_unknown()).then(|| state.is_encrypted())
+}
+
 async fn build_room_info(
     room: &matrix_sdk::Room,
     parents: &ParentSpaces,
@@ -148,7 +152,7 @@ async fn build_room_info(
         has_explicit_name,
         avatar_url,
         is_space: room.is_space(),
-        is_encrypted: room.encryption_state().is_encrypted(),
+        is_encrypted: known_encryption(room.encryption_state()),
         join_rule,
         parent_space_ids,
         space_children_incomplete: false,
@@ -416,6 +420,14 @@ pub(super) mod tests {
     };
     use matrix_sdk::ruma::RoomId;
     use serde_json::{json, Value};
+
+    #[test]
+    fn unknown_room_encryption_does_not_authorize_external_previews() {
+        use matrix_sdk::EncryptionState;
+        assert_eq!(known_encryption(EncryptionState::Unknown), None);
+        assert_eq!(known_encryption(EncryptionState::Encrypted), Some(true));
+        assert_eq!(known_encryption(EncryptionState::NotEncrypted), Some(false));
+    }
 
     pub(crate) fn joined_room(members: &[(&str, &str)]) -> Value {
         let mut state = vec![json!({
