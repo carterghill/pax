@@ -123,6 +123,15 @@ pub async fn sign_out_session(
     let _operation = state.encryption.operation.lock().await;
     let client = account_client(&state, &expected_user_id).await?;
     let mode = *state.account_mode.lock().await;
+    let prompt = auth::interaction::ask(
+        &app,
+        "passwordMode",
+        serde_json::json!({
+            "userId": expected_user_id,
+            "homeserver": client.homeserver().as_str(),
+            "signOutDeviceId": device_id,
+        }),
+    );
     sign_out(
         &client,
         device_id,
@@ -130,6 +139,7 @@ pub async fn sign_out_session(
         mode,
         &state.http_client,
         &state.auth_config,
+        prompt,
         |url| auth::browser::open(&app, url),
     )
     .await
@@ -142,6 +152,7 @@ async fn sign_out(
     mode: AccountMode,
     http: &reqwest::Client,
     config: &AuthConfig,
+    prompt: impl std::future::Future<Output = Result<String, String>>,
     open: impl FnOnce(&reqwest::Url) -> Result<(), String>,
 ) -> Result<SignOutResult, String> {
     let meta = client.session_meta().ok_or("Missing current session.")?;
@@ -180,17 +191,20 @@ async fn sign_out(
         let user = &meta.user_id;
         // A different device may have converted the account since we logged in.
         // Never fall back to sending a Pax password as a Matrix credential.
-        let mode = auth::saved_session_mode(
+        let (mode, _) = auth::password_mode(
             http,
             client.homeserver().as_str(),
             user.as_str(),
-            config,
             mode == AccountMode::Pax,
             auth::ProfileUse::PasswordVerification,
+            prompt,
         )
         .await?;
         let credential = match mode {
-            AccountMode::Pax => pax_auth::derive(user.as_str(), &password).await?.credential,
+            AccountMode::Pax => {
+                pax_auth::ensure_trusted(client.homeserver().as_str(), config)?;
+                pax_auth::derive(user.as_str(), &password).await?.credential
+            }
             AccountMode::Matrix => password,
         };
         let mut auth = Password::new(

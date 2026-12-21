@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::pax_auth::{
-    tests::{Server, USER},
+    tests::{unexpected_prompt, Server, USER},
     Descriptor, PROFILE_FIELD,
 };
 use auth::browser::BrowserSession;
@@ -75,6 +75,7 @@ async fn management_page(client: &Client, device: &str) -> Result<reqwest::Url, 
         AccountMode::Matrix,
         &reqwest::Client::new(),
         &AuthConfig::default(),
+        unexpected_prompt(),
         |url| {
             // Apply the same check as browser::open, even on our HTTP test server.
             opened = Some(auth::discovery::https(url.as_str())?);
@@ -216,6 +217,7 @@ async fn refuses_local_sign_out_and_revokes_only_the_selected_device() {
         AccountMode::Matrix,
         &http,
         &config,
+        unexpected_prompt(),
         unexpected_browser,
     )
     .await
@@ -228,6 +230,7 @@ async fn refuses_local_sign_out_and_revokes_only_the_selected_device() {
             AccountMode::Matrix,
             &http,
             &config,
+            unexpected_prompt(),
             unexpected_browser,
         )
         .await
@@ -259,6 +262,82 @@ async fn restricted_profile_does_not_authorize_sending_a_password_for_device_del
             AccountMode::Matrix,
             &reqwest::Client::new(),
             &AuthConfig::default(),
+            unexpected_prompt(),
+            unexpected_browser,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_no_deletion(&server);
+    }
+}
+
+#[tokio::test]
+async fn unmarked_profile_requires_a_fresh_choice_for_device_deletion() {
+    let (server, client) = setup(None).await;
+    let http = reqwest::Client::new();
+    let config = AuthConfig::default();
+    let password = "private password";
+    let verification = || {
+        Some(PasswordResponse {
+            session: Some("proof".into()),
+            password: password.into(),
+        })
+    };
+    {
+        let mut state = server.state.lock().unwrap();
+        state.profile = json!({"displayname": "Alice"});
+        state
+            .route_overrides
+            .insert(("POST".into(), DELETE.into()), (200, json!({})));
+    }
+
+    for (answer, expected) in [
+        ("send-matrix-password", password.to_owned()),
+        (
+            "pax-password",
+            pax_auth::derive(USER, password)
+                .await
+                .unwrap()
+                .credential
+                .to_string(),
+        ),
+    ] {
+        server.state.lock().unwrap().requests.clear();
+        let result = sign_out(
+            &client,
+            "PHONE".into(),
+            verification(),
+            AccountMode::Matrix,
+            &http,
+            &config,
+            async {
+                assert_no_deletion(&server);
+                Ok(answer.into())
+            },
+            unexpected_browser,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, SignOutResult::SignedOut);
+        let state = server.state.lock().unwrap();
+        let mut calls = state.requests.iter().filter(|(_, path, _)| path == DELETE);
+        let body = &calls.next().unwrap().2;
+        assert_eq!(body["devices"], json!(["PHONE"]));
+        assert_eq!(body["auth"]["session"], "proof");
+        assert_eq!(body["auth"]["password"], expected);
+        assert!(calls.next().is_none());
+    }
+
+    server.state.lock().unwrap().requests.clear();
+    for answer in [Err("cancelled".into()), Ok("matrix-password".into())] {
+        let result = sign_out(
+            &client,
+            "PHONE".into(),
+            verification(),
+            AccountMode::Matrix,
+            &http,
+            &config,
+            async { answer },
             unexpected_browser,
         )
         .await;
@@ -289,6 +368,7 @@ async fn continues_password_challenge_with_the_accounts_current_sign_in_method()
         AccountMode::Matrix,
         &http,
         &config,
+        unexpected_prompt(),
         unexpected_browser,
     )
     .await
@@ -321,6 +401,7 @@ async fn continues_password_challenge_with_the_accounts_current_sign_in_method()
             AccountMode::Matrix,
             &http,
             &config,
+            unexpected_prompt(),
             unexpected_browser,
         )
         .await

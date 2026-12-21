@@ -7,7 +7,7 @@ import Dialog from "./Dialog";
 type Policy = { name: string; version: string; url: string };
 export type Prompt = { reply: string } & (
   | { kind: "browser"; details: null }
-  | { kind: "passwordMode"; details: { userId: string; homeserver: string } }
+  | { kind: "passwordMode"; details: { userId: string; homeserver: string; signOutDeviceId?: string } }
   | { kind: "token" | "email"; details: boolean }
   | { kind: "verify" | "fallback"; details: string }
   | { kind: "terms"; details: Policy[] }
@@ -20,9 +20,10 @@ export default function AuthPrompt({ prompt, onDone }: { prompt: Prompt; onDone:
   const [opened, setOpened] = useState(false);
   const [matrixConfirmed, setMatrixConfirmed] = useState(false);
   const { kind, details } = prompt;
+  const signingOut = kind === "passwordMode" && details.signOutDeviceId !== undefined;
   const title = {
     browser: "Continue in your browser",
-    passwordMode: "Choose how to sign in",
+    passwordMode: signingOut ? "Verify your password to sign out" : "Choose how to sign in",
     token: "Registration token",
     email: "Verify your email",
     verify: "Check your inbox",
@@ -52,6 +53,7 @@ export default function AuthPrompt({ prompt, onDone }: { prompt: Prompt; onDone:
         <h2 id="auth-step" style={{ margin: 0, fontSize: 20, color: palette.textPrimary }}>{title}</h2>
         {kind === "passwordMode" && <>
           <span style={{ overflowWrap: "anywhere" }}>
+            {signingOut && <>You’re signing out device <code><bdi>{details.signOutDeviceId}</bdi></code>. </>}
             Pax couldn’t find a sign-in method in the public profile for <strong>{details.userId}</strong>.
             Your password hasn’t been sent.
           </span>
@@ -70,18 +72,18 @@ export default function AuthPrompt({ prompt, onDone }: { prompt: Prompt; onDone:
           </div>
           {answer === "matrix-password" ? <>
             <span role="alert" style={{ color: palette.textPrimary }}>
-              If you entered a Pax password, the server could unlock your encrypted history even if sign-in fails.
+              If you entered a Pax password, the server could unlock your encrypted history even if {signingOut ? "verification" : "sign-in"} fails.
             </span>
             <label style={{ display: "flex", alignItems: "start", gap: 10, cursor: "pointer", overflowWrap: "anywhere" }}>
               <input type="checkbox" required checked={matrixConfirmed} onChange={e => setMatrixConfirmed(e.target.checked)} style={{ marginTop: 5 }} />
-              <span>I agree to send my password to <strong>{details.homeserver}</strong> for this sign-in.</span>
+              <span>I agree to send my password to <strong>{details.homeserver}</strong> for this {signingOut ? "device sign-out" : "sign-in"}.</span>
             </label>
             <details>
               <summary style={{ cursor: "pointer" }}>What if I shared the wrong password?</summary>
               <p style={{ marginTop: 8 }}>For Standard Matrix, change an exposed password with your homeserver. If you also shared your recovery key, replace it in Settings → Encryption on a verified device.</p>
               <p style={{ marginTop: 8 }}>For Pax sign-in, stay signed in on a trusted device, back up your history and contact your server administrator. A server password reset can break Pax sign-in.</p>
             </details>
-          </> : <span>Unsure? Check Settings → Account on a signed-in device or try Pax first. Pax won’t switch methods if sign-in fails.</span>}
+          </> : <span>Unsure? Check Settings → Account on a signed-in device or try Pax first. Pax won’t switch methods if {signingOut ? "verification" : "sign-in"} fails.</span>}
         </>}
         {kind === "browser" && <span>Finish signing in on the homeserver’s website. Pax will continue automatically.</span>}
         {(kind === "email" || kind === "token") && <>
@@ -104,7 +106,7 @@ export default function AuthPrompt({ prompt, onDone }: { prompt: Prompt; onDone:
           <button type="button" onClick={() => void reply(null)} style={{ ...button, background: "transparent", color: palette.textSecondary }}>Cancel</button>
           {kind !== "browser" && <button type="submit" disabled={!canSubmit}
             style={{ ...button, background: palette.accent, color: "#fff", opacity: canSubmit ? 1 : 0.5 }}>
-            {kind === "passwordMode" ? "Sign in" : kind === "email" ? "Send link" : kind === "verify" || kind === "fallback" ? "I’ve verified" : "Continue"}
+            {signingOut ? "Sign out device" : kind === "passwordMode" ? "Sign in" : kind === "email" ? "Send link" : kind === "verify" || kind === "fallback" ? "I’ve verified" : "Continue"}
           </button>}
         </div>
       </form>
