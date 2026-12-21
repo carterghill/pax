@@ -4,6 +4,7 @@ import { androidMessageNotifications } from "../../utils/androidMessageNotificat
 import type {
   MessageBatch,
   Message,
+  MessageReactionPayload,
   PinnedMessagePreview,
   RoomPinPermission,
   RoomRedactionPolicy,
@@ -216,12 +217,16 @@ export function redactMessage(request: MessageEventRequest): Promise<void> {
   return invoke("redact_message", invokeArgs(request));
 }
 
-export function sendRoomReaction(request: SendReactionRequest): Promise<void> {
-  return invoke("send_room_reaction", invokeArgs(request));
+export async function sendRoomReaction(request: SendReactionRequest): Promise<void> {
+  const cache = sessionCache;
+  const reaction = await invoke<MessageReactionPayload>("send_room_reaction", invokeArgs(request));
+  cache.react(reaction);
 }
 
-export function removeRoomReaction(request: RemoveReactionRequest): Promise<void> {
-  return invoke("remove_room_reaction", invokeArgs(request));
+export async function removeRoomReaction(request: RemoveReactionRequest): Promise<void> {
+  const cache = sessionCache;
+  const removed = await invoke<string[]>("remove_room_reaction", invokeArgs(request));
+  for (const id of removed) cache.redact(request.roomId, id);
 }
 
 export function getRoomRedactionPolicy(roomId: string): Promise<RoomRedactionPolicy> {

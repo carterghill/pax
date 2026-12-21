@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { clearMessageCache, MessageCache, sessionCache } from "./messageCache.ts";
-import { getMessages, getMessagesAroundEvent, getRoomMessage, getThreadReplies, searchRoomMessages } from "../api.ts";
+import {
+  getMessages, getMessagesAroundEvent, getRoomMessage, getThreadReplies, removeRoomReaction, searchRoomMessages, sendRoomReaction,
+} from "../api.ts";
+import { projectMessages } from "./ignoredUsers.ts";
 
 const roomA = "!a:example.org";
 const roomB = "!b:example.org";
@@ -86,6 +89,116 @@ test("reading a snapshot still protects it from eviction and isolates mutable re
   cache.put(roomB, snapshot(kept));
   assert.equal(cache.get("0"), undefined);
   assert.equal(cache.get(roomA).messages[0].reactions[0].count, 1);
+});
+
+const alice = "@alice:example.org";
+const bob = "@bob:example.org";
+const reaction = (reactionEventId, sender = alice, extra = {}) => ({
+  roomId: roomA, reactionEventId, targetEventId: kept.eventId, key: "👍", sender, isOwn: sender === alice, ...extra,
+});
+
+test("live reactions count each sender once and retain the sender until their last copy is redacted", () => {
+  const cache = new MessageCache();
+  const chips = () => cache.project(roomA, [kept])[0].reactions;
+  cache.react(reaction("$first"));
+  const revision = cache.revision(roomA);
+  cache.react(reaction("$first"));
+  assert.equal(cache.revision(roomA), revision);
+  cache.react(reaction("$duplicate"));
+  assert.deepEqual(chips(), [{ key: "👍", count: 1, reactedBy: [alice], reactedByMe: true }]);
+  cache.react(reaction("$bob", bob));
+  cache.redact(roomA, "$first");
+  cache.redact(roomA, "$first");
+  cache.redact(roomA, "$unknown");
+  assert.deepEqual(chips(), [{ key: "👍", count: 2, reactedBy: [alice, bob], reactedByMe: true }]);
+  cache.redact(roomA, "$duplicate");
+  assert.deepEqual(chips(), [{ key: "👍", count: 1, reactedBy: [bob], reactedByMe: false }]);
+  cache.react(reaction("$first"));
+  cache.redact(roomA, "$bob");
+  assert.equal(chips(), undefined);
+});
+
+test("history, threads, and snapshots share reaction IDs across pages and out-of-order redactions", () => {
+  for (const targetFirst of [true, false]) {
+    const cache = new MessageCache();
+    const target = () => cache.ingest(roomA, { messages: [kept], prevBatch: null }).messages;
+    const early = targetFirst ? target() : null;
+    const page = {
+      messages: [], prevBatch: "older",
+      reactionEvents: [reaction("$one"), reaction("$two"), reaction("$one"), reaction("$gone", bob)],
+    };
+    cache.redact(roomA, "$gone");
+    cache.ingest(roomA, page);
+    cache.react(reaction("$one"));
+    const rows = cache.project(roomA, early ?? target());
+    assert.deepEqual(rows[0].reactions, [{ key: "👍", count: 1, reactedBy: [alice], reactedByMe: true }]);
+    cache.put(roomA, snapshot(...rows));
+    cache.get(roomA).messages[0].reactions[0].reactedBy.push(bob);
+    cache.ingest(roomA, { messages: [], redactedEventIds: ["$one"], prevBatch: null });
+    assert.deepEqual(cache.get(roomA).messages[0].reactions[0].reactedBy, [alice]);
+    cache.redact(roomA, "$two");
+    cache.ingest(roomA, page);
+    cache.put(roomA, snapshot(...rows));
+    assert.equal(cache.get(roomA).messages[0].reactions, undefined);
+    assert.equal(cache.project(roomA, rows)[0].reactions, undefined);
+    assert.equal(target()[0].reactions, undefined);
+    cache.react(reaction("$new"));
+    assert.equal(target()[0].reactions[0].count, 1);
+  }
+});
+
+test("emoji variants coalesce while senders, keys, targets and rooms stay distinct", () => {
+  const cache = new MessageCache();
+  const heart = (id, sender, key) => reaction(id, sender, { key });
+  cache.ingest(roomA, { messages: [], prevBatch: null, reactionEvents: [
+    heart("$a", alice, "❤️"), heart("$b", alice, "❤"), heart("$c", bob, "❤︎"),
+    reaction("$other"), reaction("$different", bob, { targetEventId: "$other" }),
+    reaction("$foreign", bob, { roomId: roomB }),
+  ] });
+  const rows = cache.project(roomA, [kept, { ...kept, eventId: "$other" }]);
+  const [hearts, thumbs] = rows[0].reactions;
+  assert.deepEqual(hearts.reactedBy, [alice, bob]);
+  assert.equal(hearts.count, 2);
+  assert.deepEqual(thumbs.reactedBy, [alice]);
+  assert.deepEqual(rows[1].reactions[0].reactedBy, [bob]);
+  assert.deepEqual(cache.project(roomB, [kept]), [kept]);
+  assert.equal(projectMessages(rows, new Set([bob]))[0].reactions[0].count, 1);
+  assert.equal(hearts.count, 2);
+  cache.redact(roomA, kept.eventId);
+  assert.deepEqual(cache.project(roomA, [kept]), []);
+});
+
+test("local reaction acknowledgements and sync echoes are idempotent in either order", async (t) => {
+  t.after(() => { delete globalThis.window; clearMessageCache(); });
+  const request = { roomId: roomA, targetEventId: kept.eventId };
+  for (const syncFirst of [true, false]) {
+    clearMessageCache();
+    const sent = reaction("$sent");
+    globalThis.window = { __TAURI_INTERNALS__: {
+      invoke: async (command) => {
+        if (command === "send_room_reaction") return sent;
+        assert.equal(command, "remove_room_reaction");
+        return ["$sent", "$duplicate"];
+      },
+    } };
+    const chips = () => sessionCache.project(roomA, [kept])[0].reactions;
+    const send = sendRoomReaction({ ...request, emoji: sent.key });
+    if (syncFirst) sessionCache.react(sent);
+    await send;
+    if (!syncFirst) sessionCache.react(sent);
+    sessionCache.react(reaction("$duplicate"));
+    assert.equal(chips()[0].count, 1);
+    const remove = removeRoomReaction({ ...request, key: sent.key });
+    if (syncFirst) sessionCache.redact(roomA, "$sent");
+    await remove;
+    assert.equal(chips(), undefined);
+    sessionCache.react(reaction("$again"));
+    sessionCache.redact(roomA, "$sent");
+    sessionCache.react(sent);
+    assert.equal(chips()[0].count, 1);
+    sessionCache.redact(roomA, "$again");
+    assert.equal(chips(), undefined);
+  }
 });
 
 const original = {

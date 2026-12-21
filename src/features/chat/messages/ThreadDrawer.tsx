@@ -3,12 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ExternalLink, MessageSquare, X } from "lucide-react";
 import MessageInput, { type ComposerPermission, type EditingMessageRef, type MessageFileSendBridge } from "../../../components/MessageInput";
 import MessageList, { type MessageListHandle } from "../../../components/MessageList";
-import {
-  useMessageProjection,
-  applyReactionDelta,
-  type RoomMessagePayload,
-  type RoomMessageReactionPayload,
-} from "../../../hooks/useMessages";
+import { useMessageProjection, type RoomMessagePayload } from "../../../hooks/useMessages";
 import { useTheme } from "../../../theme/ThemeContext";
 import type { Message, RoomRedactionPolicy } from "../../../types/matrix";
 import { useIgnoredUsers } from "../../../context/IgnoredUsersContext";
@@ -79,7 +74,6 @@ export default function ThreadDrawer({
   const [fetched, setFetched] = useState<Message[]>([]);
   const [live, setLive] = useState<Message[]>([]);
   const project = useMessageProjection(roomId);
-  const [reactions, setReactions] = useState<RoomMessageReactionPayload[]>([]);
   const [nextPage, setNextPage] = useState<string | null | undefined>();
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -119,35 +113,23 @@ export default function ThreadDrawer({
   }, [load]);
 
   useEffect(() => {
-    const subscriptions = [
-      listen<RoomMessagePayload>("room-message", ({ payload }) => {
-        if (payload.roomId !== roomId) return;
-        const msg = payload.message;
-        if (msg.threadRootId === rootId || (includeArticleReplies && !msg.threadRootId && msg.replyTo?.eventId === rootId)) {
-          setLive((previous) => mergeThreadReplies(previous, [msg]));
-        }
-      }),
-      listen<RoomMessageReactionPayload>("room-message-reaction", ({ payload }) => {
-        if (payload.roomId === roomId) setReactions((previous) => [...previous, payload]);
-      }),
-    ];
-    return () => {
-      for (const sub of subscriptions) void sub.then((stop) => stop(), () => {});
-    };
+    const subscription = listen<RoomMessagePayload>("room-message", ({ payload }) => {
+      if (payload.roomId !== roomId) return;
+      const msg = payload.message;
+      if (msg.threadRootId === rootId || (includeArticleReplies && !msg.threadRootId && msg.replyTo?.eventId === rootId)) {
+        setLive((previous) => mergeThreadReplies(previous, [msg]));
+      }
+    });
+    return () => { void subscription.then((stop) => stop(), () => {}); };
   }, [roomId, rootId, includeArticleReplies]);
 
   const replies = useMemo(() => {
     // A synced attachment can arrive before the upload row has been reconciled.
     const confirmedIds = new Set([...fetched, ...live].map((message) => message.eventId));
     const window = windowReplies.filter((message) => !message.localFileUpload || !confirmedIds.has(message.eventId));
-    let next = project(mergeThreadReplies(fetched, live, window));
-    // The room timeline has already applied reaction sync for replies in its window.
-    const windowIds = new Set(windowReplies.map((message) => message.eventId));
-    for (const reaction of reactions) {
-      if (!windowIds.has(reaction.targetEventId)) next = applyReactionDelta(next, reaction, userId, null);
-    }
+    const next = project(mergeThreadReplies(fetched, live, window));
     return projectMessages(next, ignoredUsers, ignoreListRevision);
-  }, [project, fetched, ignoredUsers, ignoreListRevision, live, reactions, userId, windowReplies]);
+  }, [project, fetched, ignoredUsers, ignoreListRevision, live, windowReplies]);
 
   const sentReplies = replies.filter((reply) => !reply.eventId.startsWith("local:"));
   const replyCount = nextPage === null ? sentReplies.length : threadReplyCount(thread.root, sentReplies);
@@ -306,7 +288,6 @@ export default function ThreadDrawer({
           allowReply={false}
           onMessagesMutated={onRoomMessagesMutated}
           onMessageRemoved={onRoomMessageRemoved}
-          onLocalReactionFromChip={() => {}}
           onOpenSenderProfile={onOpenSenderProfile}
           onSenderContextMenu={onSenderContextMenu}
         />

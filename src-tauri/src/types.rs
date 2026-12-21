@@ -77,17 +77,6 @@ pub struct RoomInfo {
     pub dm_peer_status_msg: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageReactionSummary {
-    pub key: String,
-    pub count: u32,
-    pub reacted_by_me: bool,
-    /// Matrix user IDs who added this reaction key (lexicographically sorted).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub reacted_by: Vec<String>,
-}
-
 /// `m.in_reply_to` for an [`m.room.message`]; the UI resolves the parent row by `event_id` when present in the window.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,9 +229,6 @@ pub struct MessageInfo {
     /// Matrix `msgtype` when [`Self::body`] is the unsupported placeholder (e.g. `m.location`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsupported_matrix_msgtype: Option<String>,
-    /// Aggregated `m.reaction` annotations for this event (Matrix annotation key → senders).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reactions: Option<Vec<MessageReactionSummary>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatted_body: Option<String>,
     /// MXIDs from `m.mentions.user_ids`. Absent for messages without mention metadata.
@@ -251,20 +237,24 @@ pub struct MessageInfo {
     pub mentions_room: bool,
 }
 
-/// Live sync: add or remove one reaction annotation on `target_event_id`.
+/// One annotation, shared by history, live sync and the send acknowledgement.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MessageReactionDeltaPayload {
+pub struct MessageReactionPayload {
+    pub reaction_event_id: String,
     pub room_id: String,
     pub target_event_id: String,
     pub key: String,
     pub sender: String,
-    pub added: bool,
+    pub is_own: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageBatch {
+    /// Includes reactions whose target message is on another page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reaction_events: Vec<MessageReactionPayload>,
     /// Revisions other than the displayed one, including edits whose target is on another page.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<MessageEditPayload>,

@@ -7,7 +7,7 @@ import { MessageCache, sessionCache } from "../features/chat/messages/messageCac
 import { projectMessages } from "../features/chat/messages/ignoredUsers";
 import { isTimelineNotice } from "../features/chat/messages/messageListUtils";
 import { projectCallHistory, trimTimelineWindow } from "../features/chat/messages/callHistory";
-import type { Message, MessageEditPayload } from "../types/matrix";
+import type { Message, MessageEditPayload, MessageReactionPayload } from "../types/matrix";
 
 /* ------------------------------------------------------------------ */
 /*  Payload types for sync events                                      */
@@ -27,14 +27,6 @@ interface LatestTimelineFetch {
 export interface MessageRedactedPayload {
   roomId: string;
   redactedEventId: string;
-}
-
-export interface RoomMessageReactionPayload {
-  roomId: string;
-  targetEventId: string;
-  key: string;
-  sender: string;
-  added: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -147,99 +139,6 @@ function removeMatchingLocalEchoes(
   return prev.filter((m) => !drop.has(m.eventId));
 }
 
-/** Match server vs UI keys (Matrix allows variation-selector differences on emoji). */
-function reactionKeysEqual(a: string, b: string): boolean {
-  if (a === b) return true;
-  const strip = (s: string) => s.replace(/[\uFE0E\uFE0F]/g, "");
-  return strip(a) === strip(b);
-}
-
-/** Normalized key for optimistic/sync echo token matching. */
-function reactionKeyForToken(k: string): string {
-  return k.replace(/[\uFE0E\uFE0F]/g, "");
-}
-
-function addToReactedBy(existing: string[] | undefined, sender: string): string[] {
-  const m = new Map<string, string>();
-  for (const id of existing ?? []) {
-    const trimmed = id.trim();
-    m.set(trimmed, trimmed);
-  }
-  const trimmedSender = sender.trim();
-  m.set(trimmedSender, trimmedSender);
-  return [...m.values()].sort(
-    (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b),
-  );
-}
-
-function removeFromReactedBy(
-  existing: string[] | undefined,
-  sender: string,
-): string[] | undefined {
-  if (!existing?.length) return existing;
-  const target = sender.trim();
-  const next = existing.filter((id) => id.trim() !== target);
-  return next.length === 0 ? undefined : next;
-}
-
-export function applyReactionDelta(
-  arr: Message[],
-  payload: RoomMessageReactionPayload,
-  currentUserId: string | null,
-  optimisticEchoTokens: { current: Set<string> } | null,
-): Message[] {
-  const me = currentUserId?.trim() ?? null;
-  const fromMe = me != null && payload.sender.trim() === me;
-  return arr.map((m) => {
-    if (m.eventId !== payload.targetEventId || isTimelineNotice(m)) return m;
-    const list = m.reactions ? [...m.reactions] : [];
-    const i = list.findIndex((r) => reactionKeysEqual(r.key, payload.key));
-
-    // Skip the sync echo of a change we already applied in the UI after invoke.
-    if (fromMe && optimisticEchoTokens) {
-      const t =
-        (payload.added ? "add" : "rem") +
-        `|${m.eventId}|${reactionKeyForToken(payload.key)}`;
-      if (optimisticEchoTokens.current.has(t)) {
-        optimisticEchoTokens.current.delete(t);
-        return m;
-      }
-    }
-
-    if (payload.added) {
-      if (i === -1) {
-        list.push({
-          key: payload.key,
-          count: 1,
-          reactedByMe: fromMe,
-          reactedBy: [payload.sender],
-        });
-      } else {
-        const r = { ...list[i] };
-        r.count += 1;
-        if (fromMe) r.reactedByMe = true;
-        if (r.reactedBy != null) {
-          r.reactedBy = addToReactedBy(r.reactedBy, payload.sender);
-        }
-        list[i] = r;
-      }
-    } else if (i !== -1) {
-      const r = { ...list[i] };
-      r.count = Math.max(0, r.count - 1);
-      if (fromMe) r.reactedByMe = false;
-      if (r.reactedBy != null) {
-        r.reactedBy = removeFromReactedBy(r.reactedBy, payload.sender);
-      }
-      if (r.count === 0) {
-        list.splice(i, 1);
-      } else {
-        list[i] = r;
-      }
-    }
-    return { ...m, reactions: list.length > 0 ? list : undefined };
-  });
-}
-
 export { clearMessageCache } from "../features/chat/messages/messageCache";
 
 // Keep listening even when no chat is mounted.
@@ -247,6 +146,9 @@ export function useMessageUpdates() {
   useEffect(() => {
     const unlisten = listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
       sessionCache.redact(payload.roomId, payload.redactedEventId);
+    });
+    const unReact = listen<MessageReactionPayload>("room-message-reaction", ({ payload }) => {
+      sessionCache.react(payload);
     });
     const unEdit = listen<MessageEditPayload>("room-message-edit", ({ payload }) => {
       sessionCache.edit(payload);
@@ -257,6 +159,7 @@ export function useMessageUpdates() {
     return () => {
       void unlisten.then((stop) => stop());
       void unEdit.then((stop) => stop());
+      void unReact.then((stop) => stop());
       void unTag.then((stop) => stop());
     };
   }, []);
@@ -325,9 +228,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   /** True after `loadOlder` / `loadMessagesAroundEvent` — tail-only cache would have wrong pagination. */
   const hasLoadedOlderRef = useRef(false);
   const prevRoomIdRef = useRef<string | null>(null);
-  /** Dedupes `room-message-reaction` sync when we already updated from a successful chip invoke. */
-  const reactionOptimisticEchoRef = useRef<Set<string>>(new Set());
-
   /* ---- Commit helper ---- */
 
   const commit = useCallback(
@@ -529,7 +429,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         const replacement = reuseMessage(old, {
           ...message,
           senderName: isNotice ? message.senderName ?? old.senderName : message.senderName,
-          reactions: message.reactions ?? old.reactions,
         });
         if (replacement === old && prev === messagesRef.current) return;
         next = prev;
@@ -555,25 +454,9 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     const unMsg = listen<RoomMessagePayload>("room-message", ({ payload }) => onTimelineEntry(payload));
     const unNotice = listen<RoomMessagePayload>("room-timeline-notice", ({ payload }) => onTimelineEntry(payload));
 
-    const unReact = listen<RoomMessageReactionPayload>(
-      "room-message-reaction",
-      (event) => {
-        if (event.payload.roomId !== roomId) return;
-        const next = applyReactionDelta(
-          messagesRef.current,
-          event.payload,
-          currentUserId,
-          reactionOptimisticEchoRef,
-        );
-        messagesRef.current = next;
-        setMessages(next);
-      },
-    );
-
     return () => {
       unMsg.then((fn) => fn());
       unNotice.then((fn) => fn());
-      unReact.then((fn) => fn());
     };
   }, [roomId, currentUserId, cache]);
 
@@ -870,78 +753,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   /*  Load a window around a specific event (e.g. jump to pinned)      */
   /* ================================================================ */
 
-  /**
-   * Apply chip click immediately after `send_room_reaction` / `remove_room_reaction` succeeds.
-   * Registers a token so the follow-up sync does not double-apply.
-   */
-  const applyLocalReactionFromChip = useCallback(
-    (targetEventId: string, key: string, wasReactedByMe: boolean) => {
-      const me = currentUserId?.trim();
-      const token =
-        (wasReactedByMe ? "rem" : "add") +
-        `|${targetEventId}|${reactionKeyForToken(key)}`;
-      reactionOptimisticEchoRef.current.add(token);
-      window.setTimeout(() => {
-        reactionOptimisticEchoRef.current.delete(token);
-      }, 8000);
-
-      setMessages((prev) => {
-        const next = prev.map((m) => {
-          if (m.eventId !== targetEventId) return m;
-          const list = m.reactions ? [...m.reactions] : [];
-          const i = list.findIndex((r) => reactionKeysEqual(r.key, key));
-          if (wasReactedByMe) {
-            if (i === -1) return m; // sync may have already removed
-            const r = { ...list[i] };
-            if (!r.reactedByMe) return m;
-            r.count = Math.max(0, r.count - 1);
-            r.reactedByMe = false;
-            if (me && r.reactedBy != null) {
-              r.reactedBy = removeFromReactedBy(r.reactedBy, me);
-            }
-            if (r.count === 0) {
-              list.splice(i, 1);
-            } else {
-              list[i] = r;
-            }
-            return {
-              ...m,
-              reactions: list.length > 0 ? list : undefined,
-            };
-          }
-          if (!me) {
-            if (i === -1) {
-              list.push({ key, count: 1, reactedByMe: true });
-            } else {
-              const r = { ...list[i] };
-              if (r.reactedByMe) return m;
-              r.count += 1;
-              r.reactedByMe = true;
-              list[i] = r;
-            }
-            return { ...m, reactions: list };
-          }
-          if (i === -1) {
-            list.push({ key, count: 1, reactedByMe: true, reactedBy: [me] });
-          } else {
-            const r = { ...list[i] };
-            if (r.reactedByMe) return m;
-            r.count += 1;
-            r.reactedByMe = true;
-            if (r.reactedBy != null) {
-              r.reactedBy = addToReactedBy(r.reactedBy, me);
-            }
-            list[i] = r;
-          }
-          return { ...m, reactions: list };
-        });
-        messagesRef.current = next;
-        return next;
-      });
-    },
-    [currentUserId],
-  );
-
   const loadMessagesAroundEvent = useCallback(
     async (eventId: string, signal?: AbortSignal) => {
       if (!roomId) return;
@@ -1010,6 +821,5 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     replaceMessageEventId,
     patchMessageByUploadId,
     loadMessagesAroundEvent,
-    applyLocalReactionFromChip,
   };
 }

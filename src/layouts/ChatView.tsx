@@ -236,7 +236,6 @@ export default function ChatView({
     patchMessageByUploadId,
     replaceMessageEventId,
     loadMessagesAroundEvent,
-    applyLocalReactionFromChip,
   } = useMessages(isDraft ? null : activeRoom!.id, isDraft ? null : userId);
   const history = useRoomUpgradeHistory(activeRoom?.id ?? null, activeRoom?.historyRoomIds);
   const loadHistoryAround = history.loadAround;
@@ -985,7 +984,6 @@ export default function ChatView({
             allowReply={!activeRoom.upgradePending && canSendMessages === true}
             onMessagesMutated={refresh}
             onMessageRemoved={removeMessageById}
-            onLocalReactionFromChip={applyLocalReactionFromChip}
             canPinMessages={canPinMessages === true}
             pinnedEventIds={pinnedEventIds}
             onPinnedStateChanged={handlePinnedStateChanged}

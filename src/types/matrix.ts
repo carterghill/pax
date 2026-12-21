@@ -62,13 +62,23 @@ export interface Room {
   latestEventTs?: number | null;
 }
 
+/** One Matrix annotation. Distinct events from one sender can back the same chip. */
+export interface MessageReactionPayload {
+  roomId: string;
+  reactionEventId: string;
+  targetEventId: string;
+  key: string;
+  sender: string;
+  isOwn: boolean;
+}
+
 export interface MessageReaction {
   key: string;
   count: number;
   /** Whether the logged-in user has this annotation key on the event. */
   reactedByMe: boolean;
-  /** Matrix user IDs who reacted with this key (sorted). From server aggregates / kept in sync locally. */
-  reactedBy?: string[];
+  /** Sorted, unique Matrix user IDs who reacted with this key. */
+  reactedBy: string[];
 }
 
 /** `m.in_reply_to` — parent is resolved in the timeline by `eventId` when loaded. */
@@ -131,7 +141,7 @@ export interface Message {
     latestTimestamp: number | null;
     ignoreListRevision?: number;
   };
-  /** Aggregated m.reaction keys for this event (from server / sync). */
+  /** Aggregated m.reaction keys for this event, projected by the session cache. */
   reactions?: MessageReaction[];
   /** Matrix custom HTML for the effective message content. */
   formattedBody?: string;
@@ -207,6 +217,7 @@ export interface MessageEditPayload extends MessageDisplay {
 }
 
 export interface MessageBatch {
+  reactionEvents?: MessageReactionPayload[];
   edits?: MessageEditPayload[];
   redactedEventIds?: string[];
   messages: Message[];

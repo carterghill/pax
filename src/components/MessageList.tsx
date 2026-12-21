@@ -24,6 +24,7 @@ import MediaViewerModal, {
 import { fileNameFromImageUrl } from "../utils/directImageUrl";
 import { useReadReceiptSender } from "../hooks/useReadReceiptSender";
 import { useUnreadThreads } from "../context/ThreadReadsContext";
+import { removeRoomReaction, sendRoomReaction } from "../features/chat/api";
 import { receiptTargets } from "../features/chat/messages/threadReads";
 import { useAcknowledgeVisibleCalls } from "../hooks/useAcknowledgeVisibleCalls";
 import { describeCall, formatCallDuration, projectCallHistory } from "../features/chat/messages/callHistory";
@@ -96,12 +97,6 @@ interface MessageListProps {
   allowReply: boolean;
   onMessagesMutated: () => void;
   onMessageRemoved: (eventId: string) => void;
-  /** After successful send/remove; keeps UI in sync and dedupes sync echo. */
-  onLocalReactionFromChip: (
-    targetEventId: string,
-    key: string,
-    wasReactedByMe: boolean,
-  ) => void;
   /** When set, show Pin / Unpin in the message menu for users with pin power. */
   canPinMessages?: boolean;
   pinnedEventIds?: string[];
@@ -163,7 +158,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     allowReply,
     onMessagesMutated,
     onMessageRemoved,
-    onLocalReactionFromChip,
     canPinMessages = false,
     pinnedEventIds = [],
     onPinnedStateChanged,
@@ -339,41 +333,39 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     async (eventId: string, nativeEmoji: string) => {
       reactionPicker.setOpenId(null);
       try {
-        await invoke("send_room_reaction", {
+        await sendRoomReaction({
           roomId,
           targetEventId: eventId,
           emoji: nativeEmoji,
         });
-        onLocalReactionFromChip(eventId, nativeEmoji, false);
       } catch (e) {
         console.error("Failed to send reaction:", e);
       }
     },
-    [roomId, onLocalReactionFromChip],
+    [roomId],
   );
 
   const handleReactionChipClick = useCallback(
     async (targetEventId: string, key: string, reactedByMe: boolean) => {
       try {
         if (reactedByMe) {
-          await invoke("remove_room_reaction", {
+          await removeRoomReaction({
             roomId,
             targetEventId,
             key,
           });
         } else {
-          await invoke("send_room_reaction", {
+          await sendRoomReaction({
             roomId,
             targetEventId,
             emoji: key,
           });
         }
-        onLocalReactionFromChip(targetEventId, key, reactedByMe);
       } catch (e) {
         console.error("Failed to toggle reaction:", e);
       }
     },
-    [roomId, onLocalReactionFromChip],
+    [roomId],
   );
 
   const handleReactionChipHover = useCallback(

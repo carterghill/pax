@@ -4,7 +4,7 @@ use super::{
     OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent, SyncMessageLikeEvent,
     SyncRoomRedactionEvent,
 };
-use crate::types::AppliedEdit;
+use crate::types::{AppliedEdit, MessageReactionPayload};
 
 pub(super) fn replacement(
     room_id: &str,
@@ -43,13 +43,34 @@ pub(super) fn bundled_edit(
 /// Collect first, then resolve. History, context and thread pages can each arrive
 /// in either order, and a bundled edit can also appear as a standalone event.
 #[derive(Default)]
-pub(super) struct TimelineEdits {
+pub(super) struct TimelineRelations {
     by_target: HashMap<(String, String), HashMap<String, MessageEditPayload>>,
+    reactions: HashMap<String, MessageReactionPayload>,
     redacted: HashSet<String>,
 }
 
-impl TimelineEdits {
-    pub(super) fn note_redaction(&mut self, event: &AnySyncTimelineEvent) {
+impl TimelineRelations {
+    /// An ignored moderator can still redact someone else's edit or reaction.
+    pub(super) fn observe(
+        &mut self,
+        event: &AnySyncTimelineEvent,
+        room_id: &str,
+        own: &super::UserId,
+        ignored: &super::IgnoredUserIds,
+    ) {
+        self.note_redaction(event);
+        if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(
+            SyncMessageLikeEvent::Original(reaction),
+        )) = event
+        {
+            if !ignored.contains(&reaction.sender) {
+                self.reactions.entry(reaction.event_id.to_string())
+                    .or_insert_with(|| super::reaction_payload(room_id, own, reaction));
+            }
+        }
+    }
+
+    fn note_redaction(&mut self, event: &AnySyncTimelineEvent) {
         match event {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(
                 SyncRoomRedactionEvent::Original(ev),
@@ -64,6 +85,11 @@ impl TimelineEdits {
                 self.redacted.insert(ev.event_id.to_string());
             }
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(
+                SyncMessageLikeEvent::Redacted(ev),
+            )) => {
+                self.redacted.insert(ev.event_id.to_string());
+            }
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(
                 SyncMessageLikeEvent::Redacted(ev),
             )) => {
                 self.redacted.insert(ev.event_id.to_string());
@@ -125,8 +151,15 @@ impl TimelineEdits {
                     && !self.redacted.contains(&edit.target_event_id)
             })
             .collect();
+        let reaction_events = self.reactions.into_values()
+            .filter(|reaction| {
+                !self.redacted.contains(&reaction.reaction_event_id)
+                    && !self.redacted.contains(&reaction.target_event_id)
+            })
+            .collect();
         MessageBatch {
             messages,
+            reaction_events,
             edits,
             redacted_event_ids: self.redacted.into_iter().collect(),
             prev_batch: None,
@@ -139,6 +172,7 @@ impl TimelineEdits {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use matrix_sdk::ruma::user_id;
 
     const USER: &str = "@alice:example.org";
     const ROOM: &str = "!room:example.org";
@@ -166,7 +200,7 @@ mod tests {
     #[test]
     fn bundled_and_standalone_edits_use_server_order_and_keep_previous_versions() {
         for reverse in [false, true] {
-            let mut edits = TimelineEdits::default();
+            let mut edits = TimelineRelations::default();
             let mut events = vec![
                 original(edit("$z", 3)),
                 serde_json::from_value(edit("$a", 3)).unwrap(),
@@ -202,7 +236,7 @@ mod tests {
 
     #[test]
     fn redactions_before_or_after_replacements_exclude_them_from_display_and_history() {
-        let mut edits = TimelineEdits::default();
+        let mut edits = TimelineRelations::default();
         for (id, in_content) in [("$bundle", true), ("$late", false)] {
             let mut redaction = json!({"type":"m.room.redaction","sender":USER,"event_id":"$r",
                 "origin_server_ts":1,"content":{}});
@@ -234,27 +268,60 @@ mod tests {
     #[test]
     fn ignored_moderator_redacting_an_edit_still_restores_the_original() {
         let moderator = matrix_sdk::ruma::user_id!("@mod:example.org");
-        let event = matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(
-            serde_json::from_value(json!({
-                "type":"m.room.redaction", "sender":moderator, "event_id":"$redact",
-                "origin_server_ts":6, "content":{"redacts":"$bundle"}
-            }))
-            .unwrap(),
-        );
-        let mut edits = TimelineEdits::default();
+        let event = serde_json::from_value(json!({
+            "type":"m.room.redaction", "sender":moderator, "event_id":"$redact",
+            "origin_server_ts":6, "content":{"redacts":"$bundle"}
+        })).unwrap();
+        let mut edits = TimelineRelations::default();
         let message = original(edit("$bundle", 5));
         edits.collect(ROOM, &message);
-        super::super::collect_reactions_and_redactions(
-            &[event],
-            None,
-            &HashSet::from([moderator.to_owned()]),
-            &mut edits,
-        );
+        edits.observe(&event, ROOM, user_id!("@alice:example.org"),
+            &HashSet::from([moderator.to_owned()]));
         let (display, applied) =
             edits.resolve("$target", USER, extract_message_display(&message.content));
         assert_eq!(display.body, "original");
         assert!(applied.is_none());
         assert!(edits.finish(vec![]).edits.is_empty());
+    }
+
+    #[test]
+    fn history_keeps_distinct_reaction_ids_without_the_target_and_honors_redactions() {
+        let own = user_id!("@alice:example.org");
+        let moderator = user_id!("@mod:example.org");
+        let ignored = HashSet::from([moderator.to_owned()]);
+        let reaction = |id: &str, sender: &str| json!({
+            "type":"m.reaction", "sender":sender, "event_id":id, "origin_server_ts":8,
+            "content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$target","key":"👍"}}
+        });
+        let redaction = json!({
+            "type":"m.room.redaction", "sender":moderator, "event_id":"$redact",
+            "origin_server_ts":1, "content":{"redacts":"$removed"}
+        });
+        let mut stripped = reaction("$stripped", USER);
+        stripped["content"] = json!({});
+        stripped["unsigned"] = json!({"redacted_because":redaction});
+        let mut events = vec![
+            reaction("$first", USER), reaction("$first", USER), reaction("$second", USER),
+            reaction("$removed", USER), reaction("$ignored", moderator.as_str()),
+            reaction("$stripped", USER), stripped, redaction,
+        ];
+        for _ in 0..2 {
+            let mut relations = TimelineRelations::default();
+            for event in &events {
+                relations.observe(&serde_json::from_value(event.clone()).unwrap(), ROOM, own, &ignored);
+            }
+            let mut batch = relations.finish(vec![]);
+            batch.reaction_events.sort_by(|a, b| a.reaction_event_id.cmp(&b.reaction_event_id));
+            assert_eq!(batch.reaction_events.len(), 2);
+            assert_eq!(batch.reaction_events[1].reaction_event_id, "$second");
+            assert_eq!(batch.redacted_event_ids.len(), 2);
+            let json = serde_json::to_value(batch).unwrap();
+            assert_eq!(json["reactionEvents"][0], json!({
+                "reactionEventId":"$first", "roomId":ROOM, "targetEventId":"$target",
+                "sender":USER, "key":"👍", "isOwn":true,
+            }));
+            events.reverse();
+        }
     }
 
     #[test]
@@ -265,7 +332,7 @@ mod tests {
         wrong_target["content"]["m.relates_to"]["event_id"] = json!("$elsewhere");
         assert!(bundled_edit(ROOM, &original(other.clone())).is_none());
         assert!(bundled_edit(ROOM, &original(wrong_target)).is_none());
-        let mut edits = TimelineEdits::default();
+        let mut edits = TimelineRelations::default();
         edits.collect(ROOM, &serde_json::from_value(other).unwrap());
         assert!(edits
             .resolve("$target", USER, Default::default())

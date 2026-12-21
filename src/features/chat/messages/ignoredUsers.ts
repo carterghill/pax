@@ -17,7 +17,7 @@ export function projectMessages(
         if (!reaction.reactedBy) return [reaction];
         const reactedBy = reaction.reactedBy.filter((id) => !ignoredUsers.has(id));
         if (reactedBy.length === reaction.reactedBy.length) return [reaction];
-        const count = reaction.count - (reaction.reactedBy.length - reactedBy.length);
+        const count = reactedBy.length;
         return count > 0 ? [{ ...reaction, count, reactedBy }] : [];
       });
     }

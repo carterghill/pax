@@ -1,4 +1,6 @@
-import type { Message, MessageBatch, MessageDisplay, MessageEditPayload } from "../../../types/matrix";
+import type {
+  Message, MessageBatch, MessageDisplay, MessageEditPayload, MessageReaction, MessageReactionPayload,
+} from "../../../types/matrix";
 
 // Copy only replaceable fields, including absent ones, so a text edit clears
 // an attachment and undoing that edit restores the entire original display.
@@ -28,39 +30,43 @@ function newer(edit: MessageEditPayload, timestamp: number, eventId: string) {
     (edit.editTimestamp === timestamp && edit.editEventId > eventId);
 }
 
-class RoomEdits {
-  private byTarget = new Map<string, Map<string, MessageEditPayload>>();
+// Both edits and reactions can arrive before their target. A redaction only
+// supplies the relation's event ID, so keep the reverse lookup as well.
+class RoomRelations<T extends { targetEventId: string }> {
+  protected byTarget = new Map<string, Map<string, T>>();
   private targets = new Map<string, string>();
 
-  remember(edit: MessageEditPayload) {
-    const { targetEventId, editEventId } = edit;
-    if (this.targets.has(editEventId)) return false;
-    this.targets.set(editEventId, targetEventId);
-    let versions = this.byTarget.get(targetEventId);
-    if (!versions) {
-      versions = new Map();
-      this.byTarget.set(targetEventId, versions);
+  remember(eventId: string, event: T) {
+    if (this.targets.has(eventId)) return false;
+    this.targets.set(eventId, event.targetEventId);
+    let events = this.byTarget.get(event.targetEventId);
+    if (!events) {
+      events = new Map();
+      this.byTarget.set(event.targetEventId, events);
     }
-    versions.set(editEventId, edit);
+    events.set(eventId, event);
     return true;
   }
 
   remove(eventId: string) {
     const target = this.targets.get(eventId);
     if (target) {
-      const versions = this.byTarget.get(target);
-      versions?.delete(eventId);
-      if (!versions?.size) this.byTarget.delete(target);
+      const events = this.byTarget.get(target);
+      events?.delete(eventId);
+      if (!events?.size) this.byTarget.delete(target);
       this.targets.delete(eventId);
     }
-    // Removing the original also discards all its revisions.
-    const revisions = this.byTarget.get(eventId);
-    if (revisions) {
-      for (const id of revisions.keys()) this.targets.delete(id);
+    // Removing the original also discards its relations.
+    const children = this.byTarget.get(eventId);
+    if (children) {
+      for (const id of children.keys()) this.targets.delete(id);
       this.byTarget.delete(eventId);
     }
+    return target;
   }
+}
 
+class RoomEdits extends RoomRelations<MessageEditPayload> {
   latest(message: Message) {
     const versions = this.byTarget.get(message.eventId);
     if (!versions) return undefined;
@@ -70,6 +76,54 @@ class RoomEdits {
       if (!latest || newer(edit, latest.editTimestamp, latest.editEventId)) latest = edit;
     }
     return latest;
+  }
+}
+
+function summarizeReactions(events: Iterable<MessageReactionPayload>): MessageReaction[] {
+  const groups = new Map<string, { key: string; senders: Set<string>; reactedByMe: boolean }>();
+  for (const { key, sender, isOwn } of events) {
+    // Match the variation selectors accepted by remove_room_reaction.
+    const normalized = key.replace(/[\uFE0E\uFE0F]/g, "");
+    let group = groups.get(normalized);
+    if (!group) {
+      group = { key, senders: new Set(), reactedByMe: false };
+      groups.set(normalized, group);
+    }
+    group.senders.add(sender);
+    group.reactedByMe ||= isOwn;
+  }
+  return [...groups.values()].map(({ key, senders, reactedByMe }) => ({
+    key, count: senders.size, reactedBy: [...senders].sort(), reactedByMe,
+  })).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+class RoomReactions extends RoomRelations<MessageReactionPayload> {
+  // Rebuild only affected targets, once per batch. An empty result clears
+  // stale chips on previously projected messages after the last redaction.
+  private summaries = new Map<string, MessageReaction[] | null>();
+
+  add(event: MessageReactionPayload) {
+    if (!this.remember(event.reactionEventId, event)) return false;
+    this.summaries.set(event.targetEventId, null);
+    return true;
+  }
+
+  redact(eventId: string) {
+    const target = this.remove(eventId);
+    if (target) this.summaries.set(target, null);
+    this.summaries.delete(eventId);
+  }
+
+  project(message: Message) {
+    if (message.membershipNotice || message.directCallNotice || message.decryptionFailed) return message;
+    let summary = this.summaries.get(message.eventId);
+    if (summary === undefined) return message;
+    if (summary === null) {
+      summary = summarizeReactions(this.byTarget.get(message.eventId)?.values() ?? []);
+      this.summaries.set(message.eventId, summary);
+    }
+    const reactions = summary.length ? summary : undefined;
+    return reactions === message.reactions ? message : { ...message, reactions };
   }
 }
 
@@ -86,7 +140,9 @@ function cloneSnapshot(snapshot: RoomSnapshot): RoomSnapshot {
     ...snapshot,
     messages: snapshot.messages.map((message) => ({
       ...message,
-      reactions: message.reactions?.map((reaction) => ({ ...reaction })),
+      reactions: message.reactions?.map((reaction) => ({
+        ...reaction, ...(reaction.reactedBy && { reactedBy: [...reaction.reactedBy] }),
+      })),
     })),
   };
 }
@@ -98,6 +154,7 @@ export class MessageCache {
   // Revisions and tombstones outlive individual snapshots. An edit can arrive
   // before its target or on a different history page.
   private edits = new Map<string, RoomEdits>();
+  private reactions = new Map<string, RoomReactions>();
   private revisions = new Map<string, number>();
   private changeListeners = new Set<() => void>();
   private redacted = new Map<string, Set<string>>();
@@ -126,16 +183,34 @@ export class MessageCache {
       room = new RoomEdits();
       this.edits.set(roomId, room);
     }
-    return room.remember(edit);
+    return room.remember(editEventId, edit);
   }
 
   edit(payload: MessageEditPayload) {
     if (this.remember(payload)) this.changed(payload.roomId);
   }
 
+  private rememberReaction(event: MessageReactionPayload) {
+    const { roomId, targetEventId, reactionEventId } = event;
+    if (this.isRedacted(roomId, targetEventId) || this.isRedacted(roomId, reactionEventId)) return false;
+    let room = this.reactions.get(roomId);
+    if (!room) {
+      room = new RoomReactions();
+      this.reactions.set(roomId, room);
+    }
+    return room.add(event);
+  }
+
+  react(event: MessageReactionPayload) {
+    if (this.rememberReaction(event)) this.changed(event.roomId);
+  }
+
   ingest(roomId: string, batch: MessageBatch) {
     for (const id of batch.redactedEventIds ?? []) this.redact(roomId, id);
     let changed = false;
+    for (const reaction of batch.reactionEvents ?? []) {
+      if (reaction.roomId === roomId && this.rememberReaction(reaction)) changed = true;
+    }
     for (const edit of batch.edits ?? []) {
       if (edit.roomId === roomId && this.remember(edit)) changed = true;
     }
@@ -176,8 +251,10 @@ export class MessageCache {
       visible = visible.filter(m => m.notice !== "server");
     }
     let next = visible;
+    const reactions = this.reactions.get(roomId);
     for (let i = 0; i < visible.length; i++) {
-      const resolved = this.resolve(roomId, visible[i]);
+      const edited = this.resolve(roomId, visible[i]);
+      const resolved = reactions ? reactions.project(edited) : edited;
       if (resolved === visible[i]) continue;
       if (next === visible) next = visible.slice();
       next[i] = resolved;
@@ -208,6 +285,7 @@ export class MessageCache {
     ids.add(eventId);
 
     this.edits.get(roomId)?.remove(eventId);
+    this.reactions.get(roomId)?.redact(eventId);
     const cached = this.snapshots.get(roomId);
     if (cached) cached.messages = this.project(roomId, cached.messages);
     this.changed(roomId);

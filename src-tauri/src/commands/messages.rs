@@ -51,8 +51,8 @@ use tauri::{Emitter, State};
 use tokio::time::{timeout_at, Duration, Instant};
 
 use crate::types::{
-    MessageBatch, MessageEditPayload, MessageInfo, MessageReactionDeltaPayload,
-    MessageReactionSummary, MessageRedactedPayload, MessageReplyTo, MessageThreadSummary,
+    MessageBatch, MessageEditPayload, MessageInfo, MessageReactionPayload,
+    MessageRedactedPayload, MessageReplyTo, MessageThreadSummary,
     PinnedMessagePreview, PresencePayload, RoomMembersChangedPayload, RoomMessagePayload,
     RoomPinPermission, RoomRedactionPolicy, RoomSendPermission, RoomTimelineNoticePayload,
     TypingPayload, VoiceParticipantsInvalidatedPayload,
@@ -74,7 +74,7 @@ use super::{
 
 #[path = "message_edits.rs"]
 mod message_edits;
-use message_edits::TimelineEdits;
+use message_edits::TimelineRelations;
 
 const TIMELINE_KEY_WAIT: Duration = Duration::from_millis(750);
 
@@ -190,7 +190,6 @@ pub(super) fn unavailable_message(raw: &serde_json::value::RawValue) -> Option<M
         file_mime: None,
         file_display_name: None,
         unsupported_matrix_msgtype: None,
-        reactions: None,
         formatted_body: None,
         mentioned_user_ids: None,
         mentions_room: false,
@@ -302,147 +301,19 @@ fn reaction_keys_match(stored: &str, from_request: &str) -> bool {
     strip_vs(stored) == strip_vs(from_request)
 }
 
-enum ReactionFoldOp {
-    Add {
-        ts: u64,
-        reaction_event_id: String,
-        target: String,
-        key: String,
-        sender: String,
-    },
-    Redact {
-        ts: u64,
-        redacts: String,
-    },
-}
-
-/// Scan all events before sender filtering. Even an ignored moderator can
-/// redact another user's edit or reaction.
-fn collect_reactions_and_redactions(
-    events: &[TimelineEvent],
-    my_user_id: Option<&UserId>,
-    ignored_users: &IgnoredUserIds,
-    edits: &mut TimelineEdits,
-) -> HashMap<String, Vec<MessageReactionSummary>> {
-    let mut ops: Vec<ReactionFoldOp> = Vec::new();
-    for ev in events {
-        let raw = match ev.raw().deserialize() {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        edits.note_redaction(&raw);
-        match raw {
-            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(r)) => {
-                if let SyncMessageLikeEvent::Original(o) = r {
-                    if ignored_users.contains(&o.sender) {
-                        continue;
-                    }
-                    let ts: u64 = o.origin_server_ts.0.into();
-                    let target = o.content.relates_to.event_id.to_string();
-                    let key = o.content.relates_to.key.clone();
-                    let sender = o.sender.to_string();
-                    let reaction_event_id = o.event_id.to_string();
-                    ops.push(ReactionFoldOp::Add {
-                        ts,
-                        reaction_event_id,
-                        target,
-                        key,
-                        sender,
-                    });
-                }
-            }
-            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(r)) => {
-                if let SyncRoomRedactionEvent::Original(o) = r {
-                    if let Some(redacts) = o
-                        .redacts
-                        .as_ref()
-                        .or(o.content.redacts.as_ref())
-                        .map(|id| id.to_string())
-                    {
-                        let ts: u64 = o.origin_server_ts.0.into();
-                        ops.push(ReactionFoldOp::Redact { ts, redacts });
-                    }
-                }
-            }
-            _ => {}
-        }
+fn reaction_payload(
+    room_id: &str,
+    own: &UserId,
+    event: &OriginalSyncMessageLikeEvent<ReactionEventContent>,
+) -> MessageReactionPayload {
+    MessageReactionPayload {
+        reaction_event_id: event.event_id.to_string(),
+        room_id: room_id.to_owned(),
+        target_event_id: event.content.relates_to.event_id.to_string(),
+        key: event.content.relates_to.key.clone(),
+        sender: event.sender.to_string(),
+        is_own: event.sender == own,
     }
-    ops.sort_by(|a, b| {
-        let ta = match a {
-            ReactionFoldOp::Add { ts, .. } | ReactionFoldOp::Redact { ts, .. } => *ts,
-        };
-        let tb = match b {
-            ReactionFoldOp::Add { ts, .. } | ReactionFoldOp::Redact { ts, .. } => *ts,
-        };
-        ta.cmp(&tb)
-    });
-
-    let mut by_reaction_id: HashMap<String, (String, String, String)> = HashMap::new();
-    let mut agg: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
-
-    for op in ops {
-        match op {
-            ReactionFoldOp::Add {
-                reaction_event_id,
-                target,
-                key,
-                sender,
-                ..
-            } => {
-                by_reaction_id.insert(
-                    reaction_event_id,
-                    (target.clone(), key.clone(), sender.clone()),
-                );
-                agg.entry(target)
-                    .or_default()
-                    .entry(key)
-                    .or_default()
-                    .insert(sender);
-            }
-            ReactionFoldOp::Redact { redacts, .. } => {
-                if let Some((target, key, sender)) = by_reaction_id.remove(&redacts) {
-                    if let Some(keys) = agg.get_mut(&target) {
-                        if let Some(users) = keys.get_mut(&key) {
-                            users.remove(&sender);
-                            if users.is_empty() {
-                                keys.remove(&key);
-                            }
-                        }
-                        if keys.is_empty() {
-                            agg.remove(&target);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut out: HashMap<String, Vec<MessageReactionSummary>> = HashMap::new();
-    for (target, keys) in agg {
-        let mut summaries: Vec<MessageReactionSummary> = keys
-            .into_iter()
-            .map(|(key, senders)| {
-                let count = senders.len() as u32;
-                let reacted_by_me = my_user_id.is_some_and(|me| {
-                    let m = me.as_str();
-                    senders.iter().any(|s| user_id_strings_equal(s.as_str(), m))
-                });
-                let mut reacted_by: Vec<String> = senders.into_iter().collect();
-                reacted_by.sort();
-                MessageReactionSummary {
-                    key,
-                    count,
-                    reacted_by_me,
-                    reacted_by,
-                }
-            })
-            .collect();
-        summaries.sort_by(|a, b| a.key.cmp(&b.key));
-        if !summaries.is_empty() {
-            out.insert(target, summaries);
-        }
-    }
-    out
 }
 
 struct RawMsg {
@@ -511,7 +382,7 @@ impl RawMsg {
         json: &str,
         room: &Room,
         rss: &mut Option<super::rss::activity::Filter>,
-        edits: &mut TimelineEdits,
+        edits: &mut TimelineRelations,
     ) -> Option<Self> {
         match event {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(
@@ -540,8 +411,7 @@ impl RawMsg {
     fn finish(
         self,
         (sender_name, avatar_url): (Option<String>, Option<String>),
-        reactions: Option<Vec<MessageReactionSummary>>,
-        edits: Option<&mut TimelineEdits>,
+        edits: Option<&mut TimelineRelations>,
     ) -> MessageInfo {
         let m = self;
         let (display, edit) = match edits {
@@ -578,7 +448,6 @@ impl RawMsg {
             file_mime: display.file_mime,
             file_display_name: display.file_display_name,
             unsupported_matrix_msgtype: display.unsupported_matrix_msgtype,
-            reactions,
             formatted_body: display.formatted_body,
             mentioned_user_ids: display.mentioned_user_ids,
             mentions_room: display.mentions_room,
@@ -623,13 +492,13 @@ pub async fn get_messages(
     let mut call_signal_count = 0;
     let mut unique_senders = Vec::new();
     let mut seen_senders = std::collections::HashSet::new();
-    let mut edits = TimelineEdits::default();
+    let mut edits = TimelineRelations::default();
 
     let mut current_from = from.clone();
     let mut pages_scanned: usize = 0;
     let mut timeline_event_count_total: usize = 0;
     let mut prev_batch: Option<String>;
-    let mut events_for_reactions: Vec<TimelineEvent> = Vec::new();
+    let mut latest_event_id = None;
     let mut decryption_deadline = None;
 
     // Cap on how many pages we'll walk in one `get_messages` call while looking
@@ -675,7 +544,11 @@ pub async fn get_messages(
         if let Some(filter) = &mut rss {
             filter.remember_commands(&chunk);
         }
-        events_for_reactions.extend(chunk.iter().cloned());
+        if from.is_none() && timeline_event_count_total == 0 {
+            latest_event_id = chunk.first()
+                .and_then(|event| event.raw().get_field::<OwnedEventId>("event_id").ok().flatten())
+                .map(|id| id.to_string());
+        }
 
         pages_scanned += 1;
 
@@ -700,6 +573,10 @@ pub async fn get_messages(
         for event in chunk {
             let position = timeline_event_count_total;
             timeline_event_count_total += 1;
+            let raw = event.raw().deserialize();
+            if let Ok(event) = &raw {
+                edits.observe(event, &room_id, room.own_user_id(), &ignored);
+            }
             if hides_event(&ignored, event.raw()) {
                 continue;
             }
@@ -723,7 +600,7 @@ pub async fn get_messages(
                 other_entries.push((position, notice));
                 continue;
             }
-            let raw = match event.raw().deserialize() {
+            let raw = match raw {
                 Ok(e) => e,
                 Err(_) => continue,
             };
@@ -767,9 +644,6 @@ pub async fn get_messages(
         current_from = prev_batch.clone();
     }
 
-    let reaction_map =
-        collect_reactions_and_redactions(&events_for_reactions, client.user_id(), &ignored, &mut edits);
-
     // Second pass: resolve display name + avatar once per unique sender
     let mut sender_meta: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
     for uid in &unique_senders {
@@ -789,8 +663,7 @@ pub async fn get_messages(
         .into_iter()
         .map(|m| {
             let meta = sender_meta.get(m.sender.as_str()).cloned().unwrap_or_default();
-            let reactions = reaction_map.get(&m.event_id).cloned();
-            (m.position, m.finish(meta, reactions, Some(&mut edits)))
+            (m.position, m.finish(meta, Some(&mut edits)))
         })
         .collect();
 
@@ -817,20 +690,7 @@ pub async fn get_messages(
 
     Ok(MessageBatch {
         prev_batch,
-        latest_event_id: if from.is_none() {
-            events_for_reactions
-                .first()
-                .and_then(|event| {
-                    event
-                        .raw()
-                        .get_field::<OwnedEventId>("event_id")
-                        .ok()
-                        .flatten()
-                })
-                .map(|id| id.to_string())
-        } else {
-            None
-        },
+        latest_event_id,
         ..batch
     })
 }
@@ -1079,21 +939,22 @@ pub(super) async fn build_message_infos_from_timeline_events(
 
     let mut raw_msgs = Vec::new();
     let mut other_entries = Vec::new();
-    let mut edits = TimelineEdits::default();
+    let mut edits = TimelineRelations::default();
     let mut unique_senders = Vec::new();
     let mut seen_senders = HashSet::new();
 
-    let client = room.client();
-    let me = client.user_id();
     let encrypted_room = room.encryption_state().is_encrypted();
     retry_timeline_decryption(room, &mut timeline_events, ignored, &mut None).await;
-    let reaction_map = collect_reactions_and_redactions(&timeline_events, me, ignored, &mut edits);
     let mut rss = super::rss::activity::Filter::for_room(room).await;
     if let Some(filter) = &mut rss {
         filter.remember_commands(&timeline_events);
     }
 
     for (position, event) in timeline_events.into_iter().enumerate() {
+        let raw = event.raw().deserialize();
+        if let Ok(event) = &raw {
+            edits.observe(event, room.room_id().as_str(), room.own_user_id(), ignored);
+        }
         if hides_event(ignored, event.raw()) {
             continue;
         }
@@ -1113,7 +974,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
             other_entries.push((position, notice));
             continue;
         }
-        let raw = match event.raw().deserialize() {
+        let raw = match raw {
             Ok(e) => e,
             Err(_) => continue,
         };
@@ -1149,8 +1010,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
         .into_iter()
         .map(|m| {
             let meta = sender_meta.get(m.sender.as_str()).cloned().unwrap_or_default();
-            let reactions = reaction_map.get(&m.event_id).cloned();
-            (m.position, m.finish(meta, reactions, Some(&mut edits)))
+            (m.position, m.finish(meta, Some(&mut edits)))
         })
         .collect();
 
@@ -1634,7 +1494,7 @@ pub async fn send_room_reaction(
     room_id: String,
     target_event_id: String,
     emoji: String,
-) -> Result<(), String> {
+) -> Result<MessageReactionPayload, String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
 
@@ -1645,21 +1505,28 @@ pub async fn send_room_reaction(
     }
 
     let content = ReactionEventContent::new(Annotation::new(target.into(), trimmed.to_owned()));
-    room.send(content)
+    let sent = room.send(content)
         .await
         .map_err(|e| format!("Failed to send reaction: {}", fmt_error_chain(&e)))?;
 
-    Ok(())
+    Ok(MessageReactionPayload {
+        reaction_event_id: sent.response.event_id.to_string(),
+        room_id,
+        target_event_id,
+        key: trimmed.to_owned(),
+        sender: room.own_user_id().to_string(),
+        is_own: true,
+    })
 }
 
-/// Redact the current user's `m.reaction` with a given key on a message, if it exists.
+/// Remove every copy of the current user's reaction represented by the chip.
 #[tauri::command]
 pub async fn remove_room_reaction(
     state: State<'_, Arc<AppState>>,
     room_id: String,
     target_event_id: String,
     key: String,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
     let me = client.user_id().ok_or("Not logged in")?;
@@ -1673,6 +1540,9 @@ pub async fn remove_room_reaction(
 
     // Use `AllRelations` — some homeservers' annotation-filtered relations endpoint
     // omits or mis-orders m.reaction; we filter in-process.
+    // Finish pagination before changing the results under the cursor.
+    let mut matches = HashSet::new();
+    let mut seen_tokens = HashSet::new();
     let mut from_token: Option<String> = None;
     loop {
         let mut opts = RelationsOptions {
@@ -1708,20 +1578,25 @@ pub async fn remove_room_reaction(
             if !reaction_keys_match(&o.content.relates_to.key, key) {
                 continue;
             }
-            let rid = o.event_id;
-            room.redact(&rid, None, None)
-                .await
-                .map_err(|e| format!("Failed to remove reaction: {}", fmt_error_chain(&e)))?;
-            return Ok(());
+            matches.insert(o.event_id);
         }
 
-        from_token = rels.next_batch_token;
-        if from_token.is_none() {
-            break;
+        let Some(next) = rels.next_batch_token else { break };
+        if !seen_tokens.insert(next.clone()) {
+            return Err("The homeserver repeated a reaction page.".into());
         }
+        from_token = Some(next);
     }
 
-    Err("You do not have a matching reaction to remove on this event.".to_string())
+    if matches.is_empty() {
+        return Err("You do not have a matching reaction to remove on this event.".into());
+    }
+    for id in &matches {
+        room.redact(id, None, None)
+            .await
+            .map_err(|e| format!("Failed to remove reaction: {}", fmt_error_chain(&e)))?;
+    }
+    Ok(matches.into_iter().map(|id| id.to_string()).collect())
 }
 
 #[cfg(test)]
@@ -1794,7 +1669,7 @@ fn register_room_message_handler(
                     room_ping,
                     is_dm,
                     notification_sender,
-                    message: msg.finish(meta, None, None),
+                    message: msg.finish(meta, None),
                 }));
             }
         }
@@ -2063,10 +1938,20 @@ pub async fn start_sync(
     let app_handle = app.clone();
     let ignored_for_reactions = ignored_users.clone();
     handlers.add(
-        move |ev: OriginalSyncMessageLikeEvent<ReactionEventContent>, room: Room| {
+        move |ev: SyncMessageLikeEvent<ReactionEventContent>, room: Room| {
             let app = app_handle.clone();
             let ignored = ignored_for_reactions.clone();
             async move {
+                let ev = match ev {
+                    SyncMessageLikeEvent::Original(ev) => ev,
+                    SyncMessageLikeEvent::Redacted(ev) => {
+                        let _ = app.emit("room-message-redacted", MessageRedactedPayload {
+                            room_id: room.room_id().to_string(),
+                            redacted_event_id: ev.event_id.to_string(),
+                        });
+                        return;
+                    }
+                };
                 if ignored.users(&room.client()).await.contains(&ev.sender) {
                     return;
                 }
@@ -2080,14 +1965,7 @@ pub async fn start_sync(
                     let _ = app.emit(super::rss::RSS_FEED_CHANGED, room.room_id().as_str());
                     return;
                 }
-                let room_id = room.room_id().to_string();
-                let payload = MessageReactionDeltaPayload {
-                    room_id,
-                    target_event_id: ev.content.relates_to.event_id.to_string(),
-                    key: ev.content.relates_to.key.clone(),
-                    sender: ev.sender.to_string(),
-                    added: true,
-                };
+                let payload = reaction_payload(room.room_id().as_str(), room.own_user_id(), &ev);
                 let _ = app.emit("room-message-reaction", payload);
             }
         },
@@ -2166,31 +2044,12 @@ pub async fn start_sync(
             let Some(redacted_event_id) = redacted else {
                 return;
             };
-            let payload = MessageRedactedPayload {
-                room_id: room_id.clone(),
-                redacted_event_id: redacted_event_id.clone(),
-            };
-            let _ = app.emit("room-message-redacted", payload);
-
-            if let Ok(eid) = EventId::parse(&redacted_event_id) {
-                if let Ok(timeline_ev) = room.load_or_fetch_event(&eid, None).await {
-                    if let Ok(AnySyncTimelineEvent::MessageLike(
-                        AnySyncMessageLikeEvent::Reaction(r),
-                    )) = timeline_ev.raw().deserialize()
-                    {
-                        if let SyncMessageLikeEvent::Original(o) = r {
-                            let p = MessageReactionDeltaPayload {
-                                room_id,
-                                target_event_id: o.content.relates_to.event_id.to_string(),
-                                key: o.content.relates_to.key.clone(),
-                                sender: o.sender.to_string(),
-                                added: false,
-                            };
-                            let _ = app.emit("room-message-reaction", p);
-                        }
-                    }
-                }
-            }
+            // The client indexes reactions by event ID. A fetch after redaction can
+            // only return a stripped event with no sender/key relationship.
+            let _ = app.emit("room-message-redacted", MessageRedactedPayload {
+                room_id,
+                redacted_event_id,
+            });
         }
     });
 
