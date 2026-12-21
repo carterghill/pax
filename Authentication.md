@@ -11,10 +11,10 @@ Standard Matrix password login, persistent local key storage, encrypted message-
 Pax should provide the experience of installing an ordinary chat application: enter an account name and password, sign in, and see existing conversations. Routine use on a new installation must not require finding a separate recovery key or keeping another device online.
 
 - Skip server selection when the build specifies a homeserver. Otherwise resolve the supplied domain, Matrix ID or HTTPS base URL before presenting sign-in options.
-- Show only available methods. The password form automatically detects Pax and standard Matrix accounts. Eligible password signups recommend Pax with a trust reminder and offer standard Matrix as an alternative.
+- Show only available methods. Detect the password method from the account profile or local Pax enrollment when possible. Ask for a one-time choice if the profile is restricted, missing or lacks the sign-in field. Eligible password signups recommend Pax with a trust reminder and offer standard Matrix as an alternative.
 - SSO and OAuth use the browser. The saved session records the protocol and, for OAuth, the client ID needed to restore and refresh it. These sessions use standard Matrix recovery keys and device verification. Pax enrollment and conversion controls stay hidden.
 - Existing Matrix accounts continue to work with their existing authentication and encryption recovery behavior. They change schemes only through an explicit conversion while signed in.
-- Account-type discovery and key restoration happen automatically.
+- Restore backed-up keys automatically on Pax sign-in.
 - An incorrect password, unavailable server, app update, or expired access token must not reset the encryption identity, replace an existing backup, or delete locally held keys.
 - Backup and restoration failures must be visible and retryable. Successful authentication must not be presented as proof that historical message keys have been restored.
 - This design concerns access to the account's existing history. Sharing encrypted history with newly joined room members is a separate feature.
@@ -184,35 +184,33 @@ The recovery secret remains random and independent of the password. A password c
 
 The record format must support staged envelopes during credential changes. It must retain a working envelope until its replacement has been verified. The exact slot format and cleanup rules are not frozen yet.
 
-## 8. Automatic login selection
+## 8. Password sign-in selection
 
 Every login begins by identifying the account and applying its homeserver trust policy. Session restoration with existing tokens and the original local SDK store takes precedence over a new password login.
 
 For a password login:
 
-1. Fetch the public profile and validate the authentication descriptor under the configured trust policy.
-2. For `pax-password`, derive `C` and `K_wrap`; send only `C` to Matrix.
-3. For an authorized `matrix-password` account, perform ordinary Matrix password login. Preserve the entered username/localpart or full Matrix ID as the standard login identifier; do not substitute the canonical account ID used for Pax derivation and recovery bindings. Password providers may distinguish these input forms. The same rule applies to the trusted-legacy ordinary-password attempt.
+1. Check for unfinished conversion and a local Pax enrollment. Fetch the public profile and validate any authentication descriptor under the configured trust policy. If the method is unknown, follow the rules below before sending a login request.
+2. For `pax-password`, derive `C` and `K_wrap` and send only `C` to Matrix.
+3. For `matrix-password`, send the entered password over HTTPS. Preserve the entered username/localpart or full Matrix ID as the standard login identifier. Password providers may distinguish these input forms.
 4. Verify the returned account ID before accessing local stores or recovery data.
 5. On a successful Pax login, fetch the private recovery envelope, decrypt it locally, and restore secrets through the SDK.
 6. Restore historical room keys automatically as conversations are read, and refresh affected timelines when keys arrive.
 7. Continue automatic encrypted key uploads while signed in.
 
-The UI remains the same for both account schemes. No login-type selector or mode-choice retry prompt is introduced. Standard-password rejections explicitly identify the standard Matrix attempt. Diagnostic logs record the selected scheme, local-pin decision and HTTP rejection status, without passwords, derived credentials, recovery secrets, tokens or server response bodies.
+Both methods use the same login form. Standard-password rejections explicitly identify the standard Matrix attempt. Diagnostic logs record the selected scheme, local-pin decision and HTTP rejection status, without passwords, derived credentials, recovery secrets, tokens or server response bodies.
 
 Pax should remember an account's successful Pax-mode enrollment locally. On that installation, an absent descriptor or a later claim of standard mode must not silently downgrade the account. This improves continuity on existing installations; it does not establish trust on a fresh installation or replace signed discovery.
 
-### Existing accounts without descriptors
+### Missing or restricted profiles
 
-A missing field in a successfully fetched profile is not cryptographic proof of a standard account. The rollout must explicitly decide how such accounts are enrolled.
+The [Matrix profile endpoint](https://spec.matrix.org/latest/client-server-api/#get_matrixclientv3profileuserid) permits `403` when the server restricts profile access and `404` when the profile or account is missing. Pax also handles `401` from servers requiring authentication. These responses and a valid profile object without the sign-in field leave the method unknown.
 
-The preferred rollout is to publish explicit standard-account descriptors for existing accounts before enforcing descriptor-based login. Operational support for this backfill must be established on the deployed homeserver.
+With no local Pax enrollment, a password attempt pauses for a one-time choice. The dialog shows the account ID and starts with neither option selected. Choosing **Pax sign-in** uses the trusted-server check and derived credential. **Standard Matrix** warns that the homeserver receives the entered password and could use a Pax password to unlock encrypted history even if sign-in fails. The user must confirm sending the password to the displayed server. Canceling, timing out or returning an unknown answer sends no credentials. A rejected login never triggers an automatic retry with the other method.
 
-If phase one permits treating a successful profile response without the field as standard, that is an explicit, per-homeserver trusted-legacy policy. It inherits the unsigned downgrade risk. It is not a rule for arbitrary homeservers and must not carry over into signature-required mode.
+The choice applies only to the current request. A successful Pax sign-in still pins the account locally. A valid saved session keeps its recorded method when the profile is missing or restricted, with no password transmission or new prompt. Standard Matrix consent never carries over to another password attempt. A separate password challenge for remote device sign-out still requires a readable profile or a local Pax pin.
 
-The initial configured trusted-server deployment enables this compatibility policy: a deterministic Pax credential is tried first to help recover an interrupted Pax registration. A failed derived attempt does not identify the account type: an ordinary-password attempt is authorized only by the independently selected trusted-legacy policy and successful metadata lookup. Failure alone never authorizes fallback.
-
-Timeouts, TLS failures, malformed responses, forbidden lookups, rate limits, and server failures remain errors. A profile `404` can mean either an unknown account or missing profile information; it must not silently authorize an ordinary-password attempt. Compatibility with legacy accounts returning `404` must be resolved through enrollment or an explicit deployment policy before rollout.
+Malformed profiles, invalid descriptors, local pin conflicts and unfinished conversions never offer this choice. Timeouts, TLS failures, rate limits and server errors stop unpinned sign-in. An existing Pax pin can still use derived credentials during a discovery outage. The choice applies only to phase-one unsigned discovery. It cannot override a future signature requirement.
 
 ## 9. Account creation
 
@@ -232,7 +230,7 @@ Matrix registration, profile updates, and account-data updates are separate requ
 
 The journal must not contain the memorable password or an unencrypted recovery secret. Where resuming setup requires a secret, use the preserved SDK store, protected platform storage, or re-entry of the memorable password.
 
-If registration succeeds but descriptor publication fails, the deterministic credential allows Pax-mode authentication without that descriptor. Automatic discovery on another installation must not accidentally send the memorable password because of the partial registration. On the original installation, a non-secret account pin forces derived authentication and permits resuming the original device. On a fresh installation, a successful profile lookup with no descriptor permits the trusted-legacy derived probe; a derived success selects Pax. If publication is unavailable and lookup returns an error, a fresh installation stops rather than sending the memorable password. Finish setup on the original installation. The narrow response-loss window before registration success is durably journaled remains a deployment limitation; never initialize an established account merely because recovery data is missing.
+If registration succeeds but descriptor publication fails, a non-secret account pin forces derived authentication on the original installation and permits resuming the original device. On a fresh installation, choose **Pax sign-in** if the profile is missing, restricted or lacks the descriptor. If recovery setup is incomplete, finish it on the original installation. The narrow response-loss window before registration success is durably journaled remains a deployment limitation. Never initialize an established account merely because recovery data is missing.
 
 ### Standard Matrix account, optional
 
@@ -352,8 +350,9 @@ Static signed public profile data is therefore useful for distribution but is no
 
 | Condition | Required behavior |
 | --- | --- |
-| Incorrect derived credential | Ordinary sign-in failure; no raw-password retry without separately authorized legacy policy. |
-| Profile lookup unavailable | Connection/discovery error; preserve local keys and do not change schemes. |
+| Incorrect derived credential | Report the failed attempt and never retry with the entered password. |
+| Restricted or missing profile or absent sign-in field | Honor a local Pax pin. Otherwise ask before sending credentials. |
+| Profile service outage | Keep the local Pax pin or report a discovery error. Preserve local keys. |
 | Unknown descriptor or derivation version | Explain that this app version cannot sign in; no downgrade. |
 | Successful login, envelope temporarily unavailable | Keep the session and local keys; retry recovery and show its state. |
 | Envelope authentication failure | Reject the envelope; do not try another account's data or create replacement secrets. |
@@ -362,7 +361,7 @@ Static signed public profile data is therefore useful for distribution but is no
 | Backup upload incomplete | Retry and report pending/error status; do not claim all history is recoverable. |
 | Signed policy without valid current proof | Stop before ordinary-password transmission. |
 
-User-facing errors should describe the next useful action without exposing KDF details or requiring an authentication-mode decision.
+User-facing errors should describe the next useful action without exposing KDF details.
 
 ## 14. Release gates and verification
 
@@ -370,7 +369,7 @@ Before enabling the new scheme for production accounts:
 
 - Freeze the version-one cryptographic profile, encodings, labels, resource limits, and credential representation; review the composition and publish deterministic test vectors.
 - Verify custom-profile support and pre-login behavior on the deployed homeserver, including empty and missing legacy profiles.
-- Resolve legacy enrollment and interrupted-registration discovery without adding a login-mode selector or an error-driven downgrade.
+- Verify that missing or restricted profiles prompt before password transmission and that interrupted registration preserves the local Pax pin.
 - Exercise interruption after every server write in registration, conversion, and future password changes. Current conversion integration tests cover failed journal/profile/envelope writes, incorrect passwords, a lost password-change response, final profile failure, inaccessible secrets, and unchanged identity/backup with fresh-device room-key recovery.
 - Confirm that Matrix password policies and authentication challenges accept the derived credential unchanged.
 - Test that a fresh installation using only the account name and memorable password restores old messages and attachments, then remains usable after restart and token expiry.
@@ -391,7 +390,7 @@ These are local protocol tests, not an audit or proof that a particular deployed
 - [`src-tauri/src/commands/auth.rs`](src-tauri/src/commands/auth.rs): registration, login, session restoration, and preservation of local stores. It implements UIAA registration, automatic mode selection, derived credential login, setup journaling/resumption, and device-store reuse.
 - [`src-tauri/src/commands/pax_auth.rs`](src-tauri/src/commands/pax_auth.rs): versioned derivation, descriptor/envelope validation, encrypted SDK recovery, local pins, and enrollment helpers. [`pax_auth_tests.rs`](src-tauri/src/commands/pax_auth_tests.rs) contains the frozen derivation vector, AEAD failures, and real SDK recovery integration tests.
 - [`src-tauri/src/commands/encryption.rs`](src-tauri/src/commands/encryption.rs): SDK backup, recovery, verification, and recovery-setup reminders. Reuse these facilities while replacing the default manual recovery-key ceremony for Pax accounts.
-- [`src/App.tsx`](src/App.tsx): preserve the simple login form and add the account-creation preference without introducing a login-mode choice.
+- [`src/App.tsx`](src/App.tsx) hosts the login form and account-creation preference. [`AuthPrompt.tsx`](src/components/AuthPrompt.tsx) handles the one-time method choice and confirmation.
 - [`src/context/EncryptionContext.tsx`](src/context/EncryptionContext.tsx), [`EncryptionRecovery.tsx`](src/components/EncryptionRecovery.tsx), and [`EncryptionSettingsPanel.tsx`](src/components/EncryptionSettingsPanel.tsx): show account-appropriate recovery status and legacy recovery controls; disable manual wrapper-key replacement for Pax accounts. Advanced exports remain future work.
 
 ## 16. References

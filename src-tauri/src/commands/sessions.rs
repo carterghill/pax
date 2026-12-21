@@ -186,6 +186,7 @@ async fn sign_out(
             user.as_str(),
             config,
             mode == AccountMode::Pax,
+            auth::ProfileUse::PasswordVerification,
         )
         .await?;
         let credential = match mode {

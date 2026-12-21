@@ -428,12 +428,16 @@ pub(super) fn supports_profiles(versions: &Value) -> bool {
 
 #[derive(Debug)]
 pub enum DiscoveryError {
+    NoPublicProfile,
     Unavailable(String),
     Invalid(String),
 }
 impl From<DiscoveryError> for String {
     fn from(error: DiscoveryError) -> Self {
         match error {
+            DiscoveryError::NoPublicProfile => {
+                "This account’s public profile is missing or access is restricted.".into()
+            }
             DiscoveryError::Unavailable(message) | DiscoveryError::Invalid(message) => message,
         }
     }
@@ -457,6 +461,11 @@ pub async fn discover(
         .map_err(|_| {
             Unavailable("Could not check account sign-in settings. Check your connection.".into())
         })?;
+    // Only sign-in can proceed without a readable profile. Publication and
+    // conversion still require a successful read.
+    if matches!(response.status().as_u16(), 401 | 403 | 404) {
+        return Err(DiscoveryError::NoPublicProfile);
+    }
     if !response.status().is_success() {
         return Err(Unavailable(
             "Could not read account sign-in settings. Check the account name and try again.".into(),

@@ -918,8 +918,8 @@ impl PasswordLoginError {
     }
 }
 
-// Keep the typed rejection separate from timeouts, malformed responses and
-// rate limits. Only a genuine credential rejection permits a legacy probe.
+// Conversion resumption needs to distinguish credential rejection from
+// timeouts, malformed responses and rate limits.
 pub(super) async fn request_password_session(
     http: &reqwest::Client,
     home: &str,
@@ -1297,16 +1297,27 @@ pub(super) struct PasswordAuthentication {
     pub descriptor: Option<Descriptor>,
 }
 
+pub(super) enum ProfileUse {
+    SignIn,
+    PasswordVerification,
+}
+
 async fn discover_sign_in(
     http: &reqwest::Client,
     home: &str,
     user: &str,
     pinned: bool,
+    purpose: ProfileUse,
 ) -> Result<Option<Descriptor>, String> {
-    // During a discovery outage, only installations with a known Pax mode can
-    // proceed without a descriptor.
+    // Sign-in can prompt or restore a validated token. A separate password
+    // challenge has neither safeguard and must not inherit sign-in consent.
     let descriptor = match pax_auth::discover(http, home, user).await {
         Ok(d) => d,
+        Err(pax_auth::DiscoveryError::NoPublicProfile)
+            if pinned || matches!(purpose, ProfileUse::SignIn) =>
+        {
+            None
+        }
         Err(pax_auth::DiscoveryError::Unavailable(_)) if pinned => None,
         Err(e) => return Err(e.into()),
     };
@@ -1323,8 +1334,8 @@ async fn discover_sign_in(
     Ok(descriptor)
 }
 
-/// Mode discovery and network authentication share one path in the UI and
-/// integration tests. No Tauri or disk state is needed until authentication.
+/// Poll the one-shot prompt only when neither the profile nor a local pin
+/// identifies the method. Never retry one method with the other's password.
 pub(super) async fn authenticate_password(
     http: &reqwest::Client,
     home: &str,
@@ -1334,50 +1345,35 @@ pub(super) async fn authenticate_password(
     device: Option<&str>,
     config: &crate::AuthConfig,
     pinned: bool,
+    prompt: impl std::future::Future<Output = Result<String, String>>,
 ) -> Result<PasswordAuthentication, String> {
-    let descriptor = discover_sign_in(http, home, user, pinned).await?;
-    let desired = if pinned {
-        Some(AccountMode::Pax)
+    let descriptor = discover_sign_in(http, home, user, pinned, ProfileUse::SignIn).await?;
+    let mode = if pinned {
+        AccountMode::Pax
+    } else if let Some(descriptor) = &descriptor {
+        descriptor.mode
     } else {
-        descriptor.as_ref().map(|d| d.mode)
+        match prompt.await?.as_str() {
+            "pax-password" => AccountMode::Pax,
+            "send-matrix-password" => AccountMode::Matrix,
+            _ => return Err("Choose a sign-in method to continue.".into()),
+        }
     };
-    // Pax enrollment is limited to the deployment's trusted homeserver.
-    // Unmarked accounts on other servers keep ordinary Matrix authentication.
-    let desired = if desired.is_none() && pax_auth::ensure_trusted(home, config).is_err() {
-        Some(AccountMode::Matrix)
-    } else {
-        desired
-    };
-    let mut keys = None;
-    log::info!("login: account={user}, discovered_mode={desired:?}, local_pax_pin={pinned}");
-    let (session, mode) = if desired == Some(AccountMode::Matrix) {
-        log::info!("login: using standard Matrix authentication");
-        (
+    log::info!("login: account={user}, mode={mode:?}, local_pax_pin={pinned}");
+    let (session, keys) = match mode {
+        AccountMode::Matrix => (
             request_password_session(http, home, matrix_identifier, password, device)
                 .await
                 .map_err(PasswordLoginError::matrix_message)?,
-            AccountMode::Matrix,
-        )
-    } else {
-        pax_auth::ensure_trusted(home, config)?;
-        let derived = pax_auth::derive(user, password).await?;
-        match request_password_session(http, home, user, &derived.credential, device).await {
-            Ok(session) => {
-                keys = Some(derived);
-                (session, AccountMode::Pax)
-            }
-            // Unsigned, trusted-server compatibility for older, unmarked
-            // Matrix accounts. Never infer mode from a timeout or rate limit.
-            Err(PasswordLoginError::Rejected) if desired.is_none() => {
-                log::info!("login: Pax probe rejected; using standard Matrix authentication for the unmarked account");
-                (
-                    request_password_session(http, home, matrix_identifier, password, device)
-                        .await
-                        .map_err(PasswordLoginError::matrix_message)?,
-                    AccountMode::Matrix,
-                )
-            }
-            Err(e) => return Err(e.message()),
+            None,
+        ),
+        AccountMode::Pax => {
+            pax_auth::ensure_trusted(home, config)?;
+            let keys = pax_auth::derive(user, password).await?;
+            let session = request_password_session(http, home, user, &keys.credential, device)
+                .await
+                .map_err(PasswordLoginError::message)?;
+            (session, Some(keys))
         }
     };
     if session.user_id != user {
@@ -1474,6 +1470,11 @@ pub async fn login(
         reusable.as_ref().map(|(_, d)| d.as_str()),
         &state.auth_config,
         pinned,
+        interaction::ask(
+            &app,
+            "passwordMode",
+            serde_json::json!({"userId": user, "homeserver": homeserver}),
+        ),
     )
     .await?;
     let rel = reusable
@@ -1558,8 +1559,9 @@ pub(super) async fn saved_session_mode(
     user: &str,
     config: &crate::AuthConfig,
     pinned: bool,
+    purpose: ProfileUse,
 ) -> Result<AccountMode, String> {
-    let descriptor = discover_sign_in(http, home, user, pinned).await?;
+    let descriptor = discover_sign_in(http, home, user, pinned, purpose).await?;
     if pinned || descriptor.as_ref().is_some_and(|d| d.mode == AccountMode::Pax) {
         pax_auth::ensure_trusted(home, config)?;
         if descriptor.is_some_and(|d| d.state == "pending") {
@@ -1697,6 +1699,7 @@ pub async fn restore_session(
             &session.user_id,
             &state.auth_config,
             pinned,
+            ProfileUse::SignIn,
         )
         .await?
     };
@@ -2111,7 +2114,9 @@ mod encryption_tests {
         let server = Server::start().await;
         let http = reqwest::Client::new();
         let config = crate::AuthConfig::default();
-        let discover_mode = || saved_session_mode(&http, &server.home, USER, &config, false);
+        let discover_mode = || {
+            saved_session_mode(&http, &server.home, USER, &config, false, ProfileUse::SignIn)
+        };
         assert_eq!(discover_mode().await.unwrap(), AccountMode::Matrix);
 
         let mut descriptor = Descriptor::new(USER, AccountMode::Pax, false);
@@ -2133,11 +2138,19 @@ mod encryption_tests {
     }
 
     #[tokio::test]
-    async fn saved_session_does_not_assume_matrix_when_discovery_fails() {
+    async fn saved_session_distinguishes_a_private_profile_from_a_discovery_failure() {
         let server = Server::start().await;
         let http = reqwest::Client::new();
         let config = crate::AuthConfig::default();
-        let discover_mode = |pinned| saved_session_mode(&http, &server.home, USER, &config, pinned);
+        let discover_mode = |pinned| {
+            saved_session_mode(&http, &server.home, USER, &config, pinned, ProfileUse::SignIn)
+        };
+
+        for status in [401, 403, 404] {
+            server.state.lock().unwrap().profile_status = Some(status);
+            assert_eq!(discover_mode(false).await.unwrap(), AccountMode::Matrix);
+            assert_eq!(discover_mode(true).await.unwrap(), AccountMode::Pax);
+        }
 
         server.state.lock().unwrap().profile_status = Some(503);
         assert!(discover_mode(false).await.is_err());

@@ -245,6 +245,29 @@ async fn refuses_local_sign_out_and_revokes_only_the_selected_device() {
 }
 
 #[tokio::test]
+async fn restricted_profile_does_not_authorize_sending_a_password_for_device_deletion() {
+    let (server, client) = setup(None).await;
+    for status in [401, 403, 404] {
+        server.state.lock().unwrap().profile_status = Some(status);
+        let result = sign_out(
+            &client,
+            "PHONE".into(),
+            Some(PasswordResponse {
+                session: Some("proof".into()),
+                password: "private password".into(),
+            }),
+            AccountMode::Matrix,
+            &reqwest::Client::new(),
+            &AuthConfig::default(),
+            unexpected_browser,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_no_deletion(&server);
+    }
+}
+
+#[tokio::test]
 async fn continues_password_challenge_with_the_accounts_current_sign_in_method() {
     let (server, client) = setup(None).await;
     let http = reqwest::Client::new();

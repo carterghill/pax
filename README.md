@@ -97,11 +97,18 @@ A nonempty `PAX_HOMESERVER` build setting selects the HTTPS client endpoint and 
 
 Pax checks the server's login flows and OAuth metadata. A password-only server opens the password form directly. SSO and OAuth use the system browser and a temporary loopback callback. OAuth requires dynamic client registration and support for native app redirects. A server can direct OAuth clients to browser authentication exclusively. Browser sessions use recovery keys or device verification and have no Pax conversion controls.
 
+Pax usually detects your password sign-in method. If the server hides your profile or the profile has no sign-in setting, Pax checks this device for a record of Pax enrollment. If the method is still unknown, Pax asks you to choose before sending a login request. Check **Settings → Account** on a signed-in device if you're unsure.
+
+- Choose **Pax sign-in** if your password also unlocks encrypted history. Your password stays on this device. You can try this first without triggering a Standard Matrix retry.
+- Choose **Standard Matrix** if you use the password that works in other Matrix apps. Check the server address and confirm sending the password for this attempt. The server can read it even if sign-in fails. Sending a Pax password this way could expose your encrypted history.
+
+If you shared a Standard Matrix password by mistake, change it with your homeserver. If your recovery key was also exposed, replace it under **Settings → Encryption** on a verified device. For an exposed Pax password, stay signed in on a trusted device, back up your available history and contact your server administrator. A server-side password reset can break Pax sign-in and cannot revoke access to previously copied recovery data.
+
 The username availability endpoint can explicitly deny signup. Otherwise the homeserver decides at registration time. Pax handles registration tokens, email verification links, policy acceptance and server-hosted CAPTCHA or phone challenges. A configured registration token is used only with the configured homeserver. Browser registration follows the provider's policy.
 
 ## Encrypted history and recovery
 
-Eligible password signups default to **Pax sign-in**. The password unlocks backed-up encrypted messages on new devices. Choose a homeserver you trust, or select **Standard Matrix** to manage a separate recovery key. Password login detects the account type automatically. See [Authentication.md](Authentication.md) for the algorithm, formats, trust assumptions and migration behavior.
+Eligible password signups default to **Pax sign-in**. The password unlocks backed-up encrypted messages on new devices. Choose a homeserver you trust, or select **Standard Matrix** to manage a separate recovery key. See [Authentication.md](Authentication.md) for the algorithm, formats, trust assumptions and migration behavior.
 
 Pax signup needs stable custom public profile fields, private account data, password authentication, and key backup. The profile feature is detected from Matrix 1.16+ support or the explicit `uk.tcpip.msc4133.stable` capability flag, which is also advertised by Synapse versions that claim an earlier Matrix specification. No custom homeserver code is used. It requires HTTPS and uses the configured `PAX_HOMESERVER`. Account IDs are resolved using `/_matrix/key/v2/server`; if that endpoint is unavailable at the client URL, set `PAX_SERVER_NAME` in the app's build environment to the Matrix account domain (which may differ from the URL host). Builds without a configured homeserver trust the HTTPS server explicitly entered by the user. Discovery is unsigned in this first version and trusts that server.
 

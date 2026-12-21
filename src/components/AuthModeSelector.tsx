@@ -5,7 +5,7 @@ import Dialog from "./Dialog";
 
 export type AccountMode = "pax-password" | "matrix-password";
 
-/** An optional signup preference; the login form detects this automatically. */
+/** Signup preference. Password login only asks when discovery is inconclusive. */
 export default function AuthModeSelector({ value, onChange, disabled }: {
   value: AccountMode;
   onChange: (value: AccountMode) => void;

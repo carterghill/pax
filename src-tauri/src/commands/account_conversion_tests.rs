@@ -195,6 +195,7 @@ async fn conversion_preserves_identity_backup_and_recovers_message_keys_on_a_new
             None,
             &crate::AuthConfig::default(),
             false,
+            pax_auth::tests::unexpected_prompt(),
         )
         .await
         .err()
@@ -301,6 +302,7 @@ async fn conversion_preserves_identity_backup_and_recovers_message_keys_on_a_new
             None,
             &crate::AuthConfig::default(),
             false,
+            pax_auth::tests::unexpected_prompt(),
         )
         .await
         .unwrap();

@@ -542,6 +542,10 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
     missing()
 }
 
+pub(crate) async fn unexpected_prompt() -> Result<String, String> {
+    panic!("Sign-in must not offer a choice for this profile or local pin")
+}
+
 #[tokio::test]
 async fn standard_login_preserves_the_entered_identifier_for_password_providers() {
     let server = Server::start().await;
@@ -555,37 +559,40 @@ async fn standard_login_preserves_the_entered_identifier_for_password_providers(
         state.required_login_identifier = Some("alice".into());
         state.profile = json!({"displayname":"Alice"});
     }
-    let legacy = authenticate_password(
-        &http,
-        &server.home,
-        USER,
-        "alice",
-        "ordinary Matrix password",
-        None,
-        &config,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(legacy.mode, AccountMode::Matrix);
-    assert_eq!(legacy.session.user_id, USER);
-    assert!(legacy.keys.is_none());
-    {
+    for status in [None, Some(401), Some(403), Some(404)] {
+        server.state.lock().unwrap().profile_status = status;
+        server.state.lock().unwrap().requests.clear();
+        let login = authenticate_password(
+            &http,
+            &server.home,
+            USER,
+            "alice",
+            "ordinary Matrix password",
+            Some("ORIGINAL"),
+            &config,
+            false,
+            async { Ok("send-matrix-password".into()) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(login.mode, AccountMode::Matrix);
+        assert_eq!(login.session.user_id, USER);
+        assert!(login.keys.is_none());
         let state = server.state.lock().unwrap();
         let attempts: Vec<_> = state
             .requests
             .iter()
             .filter(|(_, p, _)| p.ends_with("/login"))
             .collect();
-        assert_eq!(attempts.len(), 2);
-        assert_eq!(attempts[0].2["identifier"]["user"], USER);
-        assert_ne!(attempts[0].2["password"], "ordinary Matrix password");
-        assert_eq!(attempts[1].2["identifier"]["user"], "alice");
-        assert_eq!(attempts[1].2["password"], "ordinary Matrix password");
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].2["identifier"]["user"], "alice");
+        assert_eq!(attempts[0].2["password"], "ordinary Matrix password");
+        assert_eq!(attempts[0].2["device_id"], "ORIGINAL");
     }
     {
         let mut state = server.state.lock().unwrap();
         state.requests.clear();
+        state.profile_status = None;
         state.profile = json!({PROFILE_FIELD:Descriptor::new(USER,AccountMode::Matrix,true)});
     }
     assert_eq!(
@@ -597,7 +604,8 @@ async fn standard_login_preserves_the_entered_identifier_for_password_providers(
             "ordinary Matrix password",
             None,
             &config,
-            false
+            false,
+            unexpected_prompt(),
         )
         .await
         .unwrap()
@@ -626,6 +634,7 @@ async fn standard_login_preserves_the_entered_identifier_for_password_providers(
         None,
         &config,
         false,
+        unexpected_prompt(),
     )
     .await
     .err()
@@ -757,6 +766,7 @@ async fn signup_and_new_device_restore_real_encrypted_room_keys() {
             None,
             &AuthConfig::default(),
             false,
+            unexpected_prompt(),
         )
         .await
         .unwrap();
@@ -903,225 +913,184 @@ async fn discovery_and_login_errors_are_not_legacy_credentials() {
     ));
 }
 
-#[tokio::test]
-async fn automatic_login_preserves_standard_accounts_and_refuses_downgrades() {
-    let server = Server::start().await;
-    let http = reqwest::Client::new();
-    let config = AuthConfig::default();
-    // A real older account with no marker is detected automatically. The raw
-    // password is sent only after a successful profile read and M_FORBIDDEN.
-    submit_registration(&http, &server.home, "alice", PASSWORD, "invite")
+impl Server {
+    async fn password_login(
+        &self,
+        pinned: bool,
+        prompt: impl std::future::Future<Output = Result<String, String>>,
+    ) -> Result<crate::commands::auth::PasswordAuthentication, String> {
+        authenticate_password(
+            &reqwest::Client::new(),
+            &self.home,
+            USER,
+            "alice",
+            PASSWORD,
+            None,
+            &AuthConfig::default(),
+            pinned,
+            prompt,
+        )
         .await
-        .unwrap();
-    let standard = authenticate_password(
-        &http,
+    }
+
+    fn login_requests(&self) -> Vec<Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/login"))
+            .map(|(_, _, body)| body.clone())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn missing_sign_in_method_requires_consent_for_each_password_attempt() {
+    let server = Server::start().await;
+    submit_registration(
+        &reqwest::Client::new(),
         &server.home,
-        USER,
-        USER,
+        "alice",
         PASSWORD,
-        None,
-        &config,
-        false,
+        "invite",
     )
     .await
     .unwrap();
-    assert_eq!(standard.mode, AccountMode::Matrix);
-    assert!(standard.keys.is_none());
-    assert_eq!(
-        server
-            .state
-            .lock()
+    for status in [None, Some(401), Some(403), Some(404)] {
+        server.state.lock().unwrap().profile_status = status;
+        server.state.lock().unwrap().requests.clear();
+        // The test server accepts the entered password. No probe or login
+        // should happen before an explicit answer, even on a second attempt.
+        let login = server
+            .password_login(false, async {
+                assert!(server.login_requests().is_empty());
+                Ok("send-matrix-password".into())
+            })
+            .await
+            .unwrap();
+        assert_eq!(login.mode, AccountMode::Matrix);
+        assert!(login.keys.is_none());
+        assert_eq!(server.login_requests().len(), 1);
+        assert_eq!(server.login_requests()[0]["password"], PASSWORD);
+
+        server.state.lock().unwrap().requests.clear();
+        let cancelled = server
+            .password_login(false, async { Err("cancelled".into()) })
+            .await;
+        assert_eq!(cancelled.err().unwrap(), "cancelled");
+        // A mode name alone is not confirmation to send the password.
+        assert!(server
+            .password_login(false, async { Ok("matrix-password".into()) })
+            .await
+            .is_err());
+        assert!(server.login_requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn chosen_pax_sign_in_never_retries_with_the_entered_password() {
+    let server = Server::start().await;
+    let keys = derive(USER, PASSWORD).await.unwrap();
+    server.state.lock().unwrap().credential = Some(PASSWORD.into());
+    for status in [None, Some(429), Some(500)] {
+        server.state.lock().unwrap().login_status = status;
+        server.state.lock().unwrap().requests.clear();
+        assert!(server
+            .password_login(false, async { Ok("pax-password".into()) })
+            .await
+            .is_err());
+        let requests = server.login_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["identifier"]["user"], USER);
+        assert_eq!(requests[0]["password"], keys.credential.as_str());
+    }
+
+    server.state.lock().unwrap().login_status = None;
+    server.state.lock().unwrap().profile_status = Some(403);
+    server.state.lock().unwrap().credential = Some(keys.credential.to_string());
+    let login = server
+        .password_login(false, async { Ok("pax-password".into()) })
+        .await
+        .unwrap();
+    assert_eq!(login.mode, AccountMode::Pax);
+    assert!(login.keys.is_some());
+    assert!(login.descriptor.is_none());
+    assert!(
+        !serde_json::to_string(&server.state.lock().unwrap().requests)
             .unwrap()
-            .requests
-            .iter()
-            .filter(|(_, p, _)| p.ends_with("/login"))
-            .count(),
-        2
+            .contains(PASSWORD)
     );
-    server.state.lock().unwrap().requests.clear();
+}
+
+#[tokio::test]
+async fn automatic_login_preserves_standard_accounts_and_refuses_downgrades() {
+    let server = Server::start().await;
+    server.state.lock().unwrap().credential = Some(PASSWORD.into());
     server.state.lock().unwrap().profile =
         json!({PROFILE_FIELD:Descriptor::new(USER,AccountMode::Matrix,true)});
-    assert_eq!(
-        authenticate_password(
-            &http,
-            &server.home,
-            USER,
-            USER,
-            PASSWORD,
-            None,
-            &config,
-            false
-        )
+    let login = server
+        .password_login(false, unexpected_prompt())
         .await
-        .unwrap()
-        .mode,
-        AccountMode::Matrix
-    );
-    assert_eq!(
-        server
-            .state
-            .lock()
-            .unwrap()
-            .requests
-            .iter()
-            .filter(|(_, p, _)| p.ends_with("/login"))
-            .count(),
-        1
-    );
-    server.state.lock().unwrap().requests.clear();
-    assert!(authenticate_password(
-        &http,
-        &server.home,
-        USER,
-        USER,
-        PASSWORD,
-        None,
-        &config,
-        true
-    )
-    .await
-    .is_err());
-    assert!(!server
-        .state
-        .lock()
-        .unwrap()
-        .requests
-        .iter()
-        .any(|(_, p, _)| p.ends_with("/login")));
+        .unwrap();
+    assert_eq!(login.mode, AccountMode::Matrix);
+    assert_eq!(server.login_requests().len(), 1);
 
-    // A Pax marker never allows ordinary-password fallback, even if the raw
-    // human password would actually authenticate on this lying test server.
-    server.state.lock().unwrap().profile =
-        json!({PROFILE_FIELD:Descriptor::new(USER,AccountMode::Pax,true)});
     server.state.lock().unwrap().requests.clear();
-    assert!(authenticate_password(
-        &http,
-        &server.home,
-        USER,
-        USER,
-        PASSWORD,
-        None,
-        &config,
-        false
-    )
-    .await
-    .is_err());
-    assert_eq!(
-        server
-            .state
-            .lock()
-            .unwrap()
-            .requests
-            .iter()
-            .filter(|(_, p, _)| p.ends_with("/login"))
-            .count(),
-        1
-    );
-    assert!(
-        !serde_json::to_string(&server.state.lock().unwrap().requests)
-            .unwrap()
-            .contains(PASSWORD)
-    );
-
-    server.state.lock().unwrap().profile = json!({});
-    for status in [429, 500] {
-        server.state.lock().unwrap().requests.clear();
-        server.state.lock().unwrap().login_status = Some(status);
-        assert!(authenticate_password(
-            &http,
-            &server.home,
-            USER,
-            USER,
-            PASSWORD,
-            None,
-            &config,
-            false
-        )
+    assert!(server
+        .password_login(true, unexpected_prompt())
         .await
         .is_err());
-        assert_eq!(
-            server
-                .state
-                .lock()
-                .unwrap()
-                .requests
-                .iter()
-                .filter(|(_, p, _)| p.ends_with("/login"))
-                .count(),
-            1
-        );
-        assert!(
-            !serde_json::to_string(&server.state.lock().unwrap().requests)
-                .unwrap()
-                .contains(PASSWORD)
-        );
-    }
-    server.state.lock().unwrap().login_status = None;
-    server.state.lock().unwrap().profile_status = Some(404);
-    server.state.lock().unwrap().requests.clear();
-    assert!(authenticate_password(
-        &http,
-        &server.home,
-        USER,
-        USER,
-        PASSWORD,
-        None,
-        &config,
-        false
-    )
-    .await
-    .is_err());
-    assert!(!server
-        .state
-        .lock()
-        .unwrap()
-        .requests
-        .iter()
-        .any(|(_, p, _)| p.ends_with("/login")));
-    // Locally pinned enrollment can resume without its failed public write.
+    assert!(server.login_requests().is_empty());
+
+    // The server accepts the human password, but the Pax descriptor forbids it.
+    server.state.lock().unwrap().profile =
+        json!({PROFILE_FIELD:Descriptor::new(USER,AccountMode::Pax,true)});
+    assert!(server
+        .password_login(false, unexpected_prompt())
+        .await
+        .is_err());
+    assert_eq!(server.login_requests().len(), 1);
+
+    // A local pin can resume enrollment even without a public profile.
     let keys = derive(USER, PASSWORD).await.unwrap();
     server.state.lock().unwrap().credential = Some(keys.credential.to_string());
-    assert_eq!(
-        authenticate_password(
-            &http,
-            &server.home,
-            USER,
-            USER,
-            PASSWORD,
-            None,
-            &config,
-            true
-        )
+    server.state.lock().unwrap().profile_status = Some(404);
+    let login = server
+        .password_login(true, unexpected_prompt())
         .await
-        .unwrap()
-        .mode,
-        AccountMode::Pax
-    );
+        .unwrap();
+    assert_eq!(login.mode, AccountMode::Pax);
     assert!(
         !serde_json::to_string(&server.state.lock().unwrap().requests)
             .unwrap()
             .contains(PASSWORD)
     );
+}
+
+#[tokio::test]
+async fn transient_failures_and_invalid_profiles_never_offer_a_password_choice() {
+    let server = Server::start().await;
+    for status in [429, 500] {
+        server.state.lock().unwrap().profile_status = Some(status);
+        assert!(server
+            .password_login(false, unexpected_prompt())
+            .await
+            .is_err());
+    }
     server.state.lock().unwrap().profile_status = None;
-    server.state.lock().unwrap().profile = json!({PROFILE_FIELD:{"schema_version":999}});
-    server.state.lock().unwrap().requests.clear();
-    assert!(authenticate_password(
-        &http,
-        &server.home,
-        USER,
-        USER,
-        PASSWORD,
-        None,
-        &config,
-        true
-    )
-    .await
-    .is_err());
-    assert!(!server
-        .state
-        .lock()
-        .unwrap()
-        .requests
-        .iter()
-        .any(|(_, p, _)| p.ends_with("/login")));
+    for profile in [
+        Value::Null,
+        json!({PROFILE_FIELD:null}),
+        json!({PROFILE_FIELD:{"schema_version":999}}),
+    ] {
+        server.state.lock().unwrap().profile = profile;
+        for pinned in [false, true] {
+            assert!(server
+                .password_login(pinned, unexpected_prompt())
+                .await
+                .is_err());
+        }
+    }
+    assert!(server.login_requests().is_empty());
 }
