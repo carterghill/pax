@@ -6,6 +6,8 @@ mod migration;
 mod tests;
 mod vault;
 
+pub(crate) use vault::{session_key, Key};
+
 #[cfg(target_os = "android")]
 pub(crate) use vault::initialize_android;
 

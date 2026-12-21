@@ -669,10 +669,11 @@ mod tests {
             .expect("Set PAX_VOICE_SMOKE_CREDENTIALS to the saved credentials file path");
         let room = std::env::var("PAX_VOICE_SMOKE_ROOM")
             .expect("Set PAX_VOICE_SMOKE_ROOM to a joined Matrix room ID");
-        let credentials: crate::commands::auth::SavedCredentials = serde_json::from_str(
-            &std::fs::read_to_string(credentials_path).expect("Unable to read credentials file"),
+        let credentials = crate::commands::auth::read_credentials_for_smoke_test(
+            std::path::Path::new(&credentials_path),
         )
-        .expect("Invalid credentials file");
+        .expect("Invalid credentials file")
+        .expect("Missing credentials file");
         let session = credentials.session.expect("No saved login session");
         let client = VoiceApiClient::default();
         let home = Url::parse(&credentials.homeserver).expect("Invalid saved homeserver");

@@ -231,6 +231,7 @@ function App() {
   const [serverError, setServerError] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
+  const [savedLoginUnreadable, setSavedLoginUnreadable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const authBusyRef = useRef(false);
@@ -385,6 +386,7 @@ function App() {
   }, [prefillUsername, showSignedOut]);
 
   const enterSession = useCallback(async (id: string) => {
+    setSavedLoginUnreadable(false);
     setUserId(id);
     if (syncStartedRef.current) return;
     syncStartedRef.current = true;
@@ -490,6 +492,7 @@ function App() {
         username,
         password,
         accountMode,
+        persistSession: rememberMe,
         serverName: methods?.serverName,
       });
       await enterSession(id);
@@ -548,13 +551,31 @@ function App() {
             }
           }
         }
-      } catch {
-        // No saved credentials
+      } catch (error) {
+        setSavedLoginUnreadable(true);
+        setError(String(error));
       }
     })().finally(() => {
       setAutoLoggingIn(false);
     });
   }, [userId, authConfig, enterSession, prefillUsername]);
+
+  async function forgetUnreadableLogin() {
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
+    setLoading(true);
+    try {
+      await invoke("clear_saved_credentials");
+      setSavedLoginUnreadable(false);
+      setRememberMe(false);
+      setError(null);
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setLoading(false);
+      authBusyRef.current = false;
+    }
+  }
 
   function switchTab(newTab: "login" | "signup") {
     if (authBusyRef.current) return;
@@ -788,7 +809,7 @@ function App() {
             )}
           </>}
 
-          {(tab === "login" || showOAuth || methods.sso) && (
+          {(showPassword || showOAuth || methods.sso) && (
             <label style={authStyles.checkboxLabel}>
               <input
                 type="checkbox"
@@ -819,6 +840,12 @@ function App() {
         </>}
         {authPrompt}
         {error && <p role="alert" style={authStyles.error}>{error}</p>}
+        {savedLoginUnreadable && <details style={authStyles.usernameHint}>
+          <summary>Can’t open your saved login?</summary>
+          <p>Unlock your system credential store and try again. If the key is lost, you can forget the saved login on this device. You may need your recovery key to read older messages.</p>
+          <button type="button" disabled={loading} onClick={() => void forgetUnreadableLogin()}
+            style={{ ...authStyles.tab, color: palette.textPrimary }}>Forget saved login</button>
+        </details>}
         {tab === "signup" && (error?.startsWith("Your account was created.") || error?.startsWith("This account was already created.")) && (
           <button type="button" disabled={loading} onClick={() => switchTab("login")}
             style={{ ...authStyles.tab, color: palette.textPrimary }}>Sign in to finish setup</button>

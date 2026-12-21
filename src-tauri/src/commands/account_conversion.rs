@@ -835,6 +835,9 @@ pub async fn resume_pax_conversion(
         local.as_ref(),
     )
     .await?;
+    if !persist_session {
+        auth::clear_saved_credentials(app.clone())?;
+    }
     state.stop_sync_task().await;
     let rel = local
         .as_ref()
@@ -898,9 +901,6 @@ pub async fn resume_pax_conversion(
         // requested flag could be observed on this installation.
         journal.record.password_change_requested = true;
         finish(&state, &app, &client, &keys, &mut journal, persist_session).await?;
-    }
-    if !persist_session {
-        auth::clear_saved_credentials(app)?;
     }
     state.notifications.start_session();
     state.voice_presence.start_session();

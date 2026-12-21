@@ -1,4 +1,7 @@
 pub(crate) mod browser;
+mod credentials;
+#[cfg(test)]
+pub(crate) use credentials::read_only as read_credentials_for_smoke_test;
 pub mod discovery;
 pub(crate) mod interaction;
 
@@ -59,6 +62,7 @@ impl SavedSession {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SavedCredentials {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) browser: Option<browser::BrowserSession>,
@@ -248,6 +252,10 @@ pub async fn logout(
             );
             if let Err(error) = remember_session_end(&app, &credentials, &session) {
                 log::error!("Could not record Matrix sign-out: {error}");
+                // Removing an unreadable session does not require vault access.
+                if let Err(error) = clear_saved_credentials(app.clone()) {
+                    log::error!("Could not remove the saved login: {error}");
+                }
             }
             ended = Some(credentials);
         }
@@ -372,7 +380,7 @@ fn remember_session_end(
 ) -> Result<bool, String> {
     let path = credentials_path(app)?;
     let _guard = CREDENTIALS_LOCK.lock().map_err(|e| e.to_string())?;
-    if read_credentials_at(&path)?.is_some_and(|saved| {
+    if credentials::read_locked(&path, crypto_store::session_key)?.is_some_and(|saved| {
         saved.homeserver.trim_end_matches('/') == ended.homeserver.trim_end_matches('/')
             && saved
                 .session
@@ -512,26 +520,30 @@ pub(super) fn handle_sync_session_error(
     true
 }
 
-pub fn save_session_to_credentials(
-    app: &tauri::AppHandle,
+// Run before fallible sync/recovery. A non-remembered login must never leave
+// a pending token on disk, even if recovery fails or Pax exits mid-setup.
+fn stage_password_session(
+    path: &Path,
     homeserver: &str,
-    session: SavedSession,
-    sqlite_store_dir: Option<String>,
+    session: &SavedSession,
+    store_dir: &str,
     account_mode: AccountMode,
-    pax_enrollment_pending: bool,
+    persist_session: bool,
 ) -> Result<(), String> {
-    let path = credentials_path(app)?;
+    if !persist_session {
+        return clear_credentials_at(path);
+    }
     let creds = SavedCredentials {
         browser: None,
         homeserver: homeserver.to_owned(),
-        session: Some(session),
-        sqlite_store_dir,
+        session: Some(session.clone()),
+        sqlite_store_dir: Some(store_dir.to_owned()),
         account_mode,
-        pax_enrollment_pending,
+        pax_enrollment_pending: account_mode == AccountMode::Pax,
         reauthentication: None,
     };
     let _guard = CREDENTIALS_LOCK.lock().map_err(|e| e.to_string())?;
-    write_credentials(&path, &creds)
+    write_credentials(path, &creds)
 }
 
 pub(super) fn save_client_session(
@@ -567,13 +579,10 @@ fn save_session(
 }
 
 fn write_credentials(path: &Path, creds: &SavedCredentials) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(creds)
-        .map_err(|e| format!("Failed to serialize credentials: {e}"))?;
-    pax_auth::atomic_write(path, &json)
+    credentials::write_locked(path, creds, crypto_store::session_key)
 }
 
-/// Persist the homeserver URL (no password). Session tokens are patched in
-/// later by `save_session_to_credentials` after a successful login.
+/// Persist just the homeserver URL before login.
 #[tauri::command]
 pub fn save_credentials(app: tauri::AppHandle, homeserver: String) -> Result<(), String> {
     let path = credentials_path(&app)?;
@@ -611,30 +620,39 @@ async fn previous_credentials(
 }
 
 pub(crate) fn read_credentials_at(path: &Path) -> Result<Option<SavedCredentials>, String> {
-    match std::fs::read(path) {
-        Ok(contents) => serde_json::from_slice(&contents)
-            .map(Some)
-            .map_err(|e| format!("Failed to parse credentials: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Failed to read credentials: {e}")),
-    }
+    let _guard = CREDENTIALS_LOCK.lock().map_err(|e| e.to_string())?;
+    credentials::discard_unfinished_writes(path)?;
+    credentials::read_locked(path, crypto_store::session_key)
 }
 
 #[tauri::command]
 pub fn clear_saved_credentials(app: tauri::AppHandle) -> Result<(), String> {
-    let path = credentials_path(&app)?;
+    clear_credentials_at(&credentials_path(&app)?)
+}
+
+fn clear_credentials_at(path: &Path) -> Result<(), String> {
     let _guard = CREDENTIALS_LOCK.lock().map_err(|e| e.to_string())?;
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Failed to remove credentials: {e}")),
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("Failed to remove credentials: {e}")),
     }
+    credentials::discard_unfinished_writes(path)
 }
 
 pub(crate) fn persist_refreshed_tokens(
     client: &Client,
     path: std::path::PathBuf,
     saved: &SavedSession,
+) -> Result<(), String> {
+    persist_refreshed_tokens_with(client, path, saved, crypto_store::session_key)
+}
+
+fn persist_refreshed_tokens_with(
+    client: &Client,
+    path: std::path::PathBuf,
+    saved: &SavedSession,
+    load: credentials::LoadKey,
 ) -> Result<(), String> {
     if saved.refresh_token.is_none() {
         return Ok(());
@@ -650,7 +668,7 @@ pub(crate) fn persist_refreshed_tokens(
                 let updated = SavedSession::from_client(&client)?;
                 // A request from a replaced client can still finish refreshing.
                 // Write only if the file still contains this client's previous token.
-                if let Some(mut creds) = read_credentials_at(&path)? {
+                if let Some(mut creds) = credentials::read_locked(&path, load)? {
                     if creds.homeserver.trim_end_matches('/')
                         == client.homeserver().as_str().trim_end_matches('/')
                         && creds.session.as_ref().is_some_and(|saved| {
@@ -660,7 +678,7 @@ pub(crate) fn persist_refreshed_tokens(
                         })
                     {
                         creds.session = Some(updated.clone());
-                        write_credentials(&path, &creds)?;
+                        credentials::write_locked(&path, &creds, load)?;
                     }
                 }
                 *previous = updated.access_token;
@@ -1140,6 +1158,7 @@ pub async fn register(
     password: String,
     account_mode: Option<AccountMode>,
     server_name: Option<String>,
+    persist_session: bool,
 ) -> Result<String, String> {
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
@@ -1165,13 +1184,13 @@ pub async fn register(
         )
         .await?;
         stop_previous_session(&state).await;
-        save_session_to_credentials(
-            &app,
+        stage_password_session(
+            &credentials_path(&app)?,
             &homeserver,
-            session.clone(),
-            Some(rel.clone()),
+            &session,
+            &rel,
             mode,
-            false,
+            persist_session,
         )?;
         let client =
             restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
@@ -1190,7 +1209,9 @@ pub async fn register(
             )
             .await;
         }
-        save_client_session(&app, &client, &rel, mode)?;
+        if persist_session {
+            save_client_session(&app, &client, &rel, mode)?;
+        }
         return install_session(&state, client, mode, rel, false).await;
     }
     pax_auth::ensure_trusted(&homeserver, &state.auth_config)?;
@@ -1240,8 +1261,13 @@ pub async fn register(
         // Save the original device before any fallible crypto/network work. A
         // normal sign-in can resume using exactly this device's encryption store.
         pax_auth::save_enrollment(&app, &record)?;
-        save_session_to_credentials(
-            &app, &homeserver, session.clone(), Some(rel.clone()), mode, true,
+        stage_password_session(
+            &credentials_path(&app)?,
+            &homeserver,
+            &session,
+            &rel,
+            mode,
+            persist_session,
         )?;
         stop_previous_session(&state).await;
         let client =
@@ -1253,7 +1279,9 @@ pub async fn register(
         pax_auth::complete_enrollment(&state.http_client, &client, &keys, true).await?;
         record.ready = true;
         pax_auth::save_enrollment(&app, &record)?;
-        save_client_session(&app, &client, &rel, mode)?;
+        if persist_session {
+            save_client_session(&app, &client, &rel, mode)?;
+        }
         Ok(client)
     }.await;
     let client = finish.map_err(|e| {
@@ -1470,18 +1498,20 @@ pub async fn login(
         pin.store_dir = rel.clone();
         pin.device_id = Some(session.device_id.clone());
         pax_auth::save_enrollment(&app, &pin)?;
-        save_session_to_credentials(
-            &app,
-            &homeserver,
-            session.clone(),
-            Some(rel.clone()),
-            mode,
-            true,
-        )?;
         Some(pin)
     } else {
         None
     };
+    if mode == AccountMode::Pax || !persist_session {
+        stage_password_session(
+            &credentials_path(&app)?,
+            &homeserver,
+            &session,
+            &rel,
+            mode,
+            persist_session,
+        )?;
+    }
     stop_previous_session(&state).await;
     let previous_client = previous_client.filter(|client| {
         !client.user_id().is_some_and(|id| id.as_str() == session.user_id)
@@ -1518,8 +1548,6 @@ pub async fn login(
     }
     if persist_session {
         save_client_session(&app, &client, &rel, mode)?;
-    } else {
-        clear_saved_credentials(app.clone())?;
     }
     install_session(&state, client, mode, rel, false).await
 }
@@ -1735,6 +1763,145 @@ mod encryption_tests {
         .unwrap()
     }
 
+    fn test_key(_: &Path, _: bool) -> Result<crypto_store::Key, String> {
+        Ok(zeroize::Zeroizing::new([42; 32]))
+    }
+
+    #[test]
+    fn migrates_legacy_session_before_use_and_preserves_login_details() {
+        let dir = pax_auth::tests::TestDir::new();
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        let legacy = json!({
+            "homeserver": "https://example.org",
+            "browser": {"OAuth": {"client_id": "registered-client"}},
+            "session": {
+                "user_id": USER, "device_id": "ORIGINAL",
+                "access_token": "old-access", "refresh_token": "old-refresh"
+            },
+            "sqlite_store_dir": "matrix_sessions/original",
+            "pax_enrollment_pending": true
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        let saved = credentials::read_locked(&path, test_key).unwrap().unwrap();
+        let encrypted = std::fs::read_to_string(&path).unwrap();
+        for sensitive in [
+            "old-access",
+            "old-refresh",
+            "access_token",
+            "refresh_token",
+            "registered-client",
+            "example.org",
+            "ORIGINAL",
+        ] {
+            assert!(!encrypted.contains(sensitive));
+        }
+        let restored = credentials::read_locked(&path, test_key).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), encrypted);
+        assert_eq!(restored.store_dir(), "matrix_sessions/original");
+        assert!(restored.pax_enrollment_pending);
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&restored.session).unwrap(),
+            legacy["session"]
+        );
+        assert_eq!(
+            serde_json::to_value(&restored.browser).unwrap(),
+            legacy["browser"]
+        );
+
+        credentials::write_locked(&path, &saved, test_key).unwrap();
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), encrypted);
+        let ended = ended_credentials(
+            restored.homeserver.clone(),
+            restored.session.as_ref().unwrap(),
+            restored.store_dir().to_owned(),
+            restored.account_mode,
+            SessionEnd::SoftLogout,
+            restored.browser,
+        );
+        write_credentials(&path, &ended).unwrap();
+        let hint = read_credentials_at(&path).unwrap().unwrap();
+        assert!(hint.session.is_none());
+        assert_eq!(hint.user_id(), Some(USER));
+        assert!(!std::fs::read_to_string(path)
+            .unwrap()
+            .contains("ciphertext"));
+    }
+
+    #[test]
+    fn vault_failure_and_tampering_never_replace_or_expose_the_login() {
+        let dir = pax_auth::tests::TestDir::new();
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        let original = json!({"homeserver":"https://example.org", "session":old_saved_session()});
+        let locked = |_: &Path, _: bool| Err("vault locked".to_owned());
+        let creds: SavedCredentials = serde_json::from_value(original.clone()).unwrap();
+        assert!(credentials::write_locked(&path, &creds, locked).is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, original.to_string()).unwrap();
+        assert!(credentials::read_locked(&path, locked).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original.to_string()
+        );
+        let saved = credentials::read_locked(&path, test_key).unwrap().unwrap();
+        assert!(saved.session.as_ref().unwrap().refresh_token.is_none());
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(credentials::read_locked(&path, |_, create| {
+            assert!(!create);
+            Ok(zeroize::Zeroizing::new([7; 32]))
+        })
+        .is_err());
+        assert!(credentials::write_locked(&path, &creds, locked).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        record["nonce"][0] = json!(record["nonce"][0].as_u64().unwrap() ^ 1);
+        std::fs::write(&path, record.to_string()).unwrap();
+        assert!(credentials::read_locked(&path, test_key).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), record.to_string());
+        record["homeserver"] = json!("https://other.example.org");
+        std::fs::write(&path, record.to_string()).unwrap();
+        assert!(credentials::read_locked(&path, test_key).is_err());
+        clear_credentials_at(&path).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn restart_discards_only_uncommitted_credential_writes() {
+        let dir = pax_auth::tests::TestDir::new();
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let unrelated = path.with_extension("backup.tmp");
+        std::fs::write(&tmp, b"unfinished old-access").unwrap();
+        std::fs::write(&unrelated, b"unrelated").unwrap();
+        assert!(read_credentials_at(&path).unwrap().is_none());
+        assert!(!tmp.exists() && unrelated.exists());
+        std::fs::write(&tmp, b"unfinished old-refresh").unwrap();
+        clear_credentials_at(&path).unwrap();
+        assert!(!tmp.exists() && unrelated.exists());
+    }
+
+    #[test]
+    fn interrupted_pax_recovery_without_remember_me_leaves_no_saved_tokens() {
+        let dir = pax_auth::tests::TestDir::new();
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        std::fs::write(&path, b"previous login").unwrap();
+        stage_password_session(
+            &path,
+            "https://example.org",
+            &old_saved_session(),
+            "matrix_sessions/original",
+            AccountMode::Pax,
+            false,
+        )
+        .unwrap();
+        // Simulate exiting before recovery can finish.
+        assert!(read_credentials_at(&path).unwrap().is_none());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
     async fn refresh_test_client(server: &Server, session: &SavedSession, path: &Path) -> Client {
         let client = client_builder().unwrap()
             .homeserver_url(&server.home)
@@ -1743,7 +1910,7 @@ mod encryption_tests {
             .build()
             .await
             .unwrap();
-        persist_refreshed_tokens(&client, path.to_owned(), session).unwrap();
+        persist_refreshed_tokens_with(&client, path.to_owned(), session, test_key).unwrap();
         restore_tokens(&client, session).await.unwrap();
         client
     }
@@ -1778,7 +1945,9 @@ mod encryption_tests {
             pax_enrollment_pending: false,
             reauthentication: None,
         };
-        write_credentials(&path, &creds).unwrap();
+        credentials::write_locked(&path, &creds, test_key).unwrap();
+        let initial = std::fs::read_to_string(&path).unwrap();
+        assert!(!initial.contains("old-access") && !initial.contains("refresh-1"));
         {
             let mut mock = server.state.lock().unwrap();
             mock.expired_request_token = Some((WHOAMI.into(), session.access_token.clone()));
@@ -1794,7 +1963,10 @@ mod encryption_tests {
         }
         let client = refresh_test_client(&server, &session, &path).await;
         assert_eq!(check_saved_session(&client, &session).await.unwrap(), None);
-        let stored = read_credentials_at(&path)
+        let rotated = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(initial, rotated);
+        assert!(!rotated.contains("new-access") && !rotated.contains("refresh-2"));
+        let stored = credentials::read_locked(&path, test_key)
             .unwrap()
             .unwrap()
             .session
@@ -1810,7 +1982,7 @@ mod encryption_tests {
             .iter()
             .any(|(_, path, body)| { path == REFRESH && body["refresh_token"] == "refresh-1" }));
 
-        std::fs::remove_file(&path).unwrap();
+        clear_credentials_at(&path).unwrap();
         client.matrix_auth().refresh_access_token().await.unwrap();
         assert!(read_credentials_at(&path).unwrap().is_none());
     }

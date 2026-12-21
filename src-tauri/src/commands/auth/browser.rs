@@ -331,6 +331,9 @@ pub async fn browser_login(
         }
     }
     let previous = state.client.lock().await.clone();
+    if !persist_session {
+        clear_saved_credentials(app.clone())?;
+    }
     stop_previous_session(&state).await;
     let (client, rel) = match authorization {
         Authorization::OAuth { client, store_dir } => (client, store_dir),
@@ -362,8 +365,6 @@ pub async fn browser_login(
             AccountMode::Matrix,
             Some(BrowserSession::from_client(&client)),
         )?;
-    } else {
-        clear_saved_credentials(app.clone())?;
     }
     install_session(&state, client, AccountMode::Matrix, rel, true).await
 }
