@@ -10,7 +10,13 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { RoomsForLayout } from "../hooks/useRooms";
-import { previewChoiceKey, readPreviewChoice, savePreviewChoice } from "../utils/mediaPreviewChoices";
+import {
+  loadPreviewChoices,
+  previewChoiceKey,
+  readPreviewChoice,
+  savePreviewChoice,
+  type PreviewChoices,
+} from "../utils/mediaPreviewChoices";
 import {
   PENDING_MEDIA_PREVIEW_CONFIG,
   isMediaItemVisible,
@@ -50,6 +56,28 @@ export function MediaPreviewProvider({
   children: ReactNode;
 }) {
   const [config, setConfig] = useState<MediaPreviewConfigSnapshot>(PENDING_MEDIA_PREVIEW_CONFIG);
+  const [choices, setChoices] = useState<PreviewChoices | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let retry: number | undefined;
+    setChoices(null);
+    async function restore() {
+      try {
+        const saved = await loadPreviewChoices(userId);
+        if (active) setChoices(saved);
+      } catch {
+        // An unreadable file may contain a hide. Keep automatic previews
+        // blocked until the account's choices are known.
+        if (active) retry = window.setTimeout(restore, 10_000);
+      }
+    }
+    void restore();
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+    };
+  }, [userId]);
 
   useEffect(() => {
     let active = true;
@@ -96,16 +124,17 @@ export function MediaPreviewProvider({
   }, [userId]);
 
   return (
-    <MediaPreviewPreferences key={userId} userId={userId} config={config}>
+    <MediaPreviewPreferences key={userId} userId={userId} config={config} choices={choices}>
       {children}
     </MediaPreviewPreferences>
   );
 }
 
 /** Combine the current Matrix account data with this installation's item choices. */
-export function MediaPreviewPreferences({ userId, config, children }: {
+export function MediaPreviewPreferences({ userId, config, choices, children }: {
   userId: string;
   config: MediaPreviewConfigSnapshot;
+  choices: PreviewChoices | null;
   children: ReactNode;
 }) {
   const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
@@ -114,16 +143,17 @@ export function MediaPreviewPreferences({ userId, config, children }: {
     const key = previewChoiceKey(userId, roomId, itemKey);
     const current = overrides.get(key);
     if (current !== undefined || !roomId) return current;
-    const saved = readPreviewChoice(key);
+    if (choices === null) return false;
+    const saved = readPreviewChoice(key, choices);
     // A previous click must not initiate an external request in an encrypted
     // room or while its state is unknown. A saved hide always applies.
     if (saved && (!allowSavedReveal || config === PENDING_MEDIA_PREVIEW_CONFIG)) return undefined;
     return saved;
-  }, [config, overrides, userId]);
+  }, [choices, config, overrides, userId]);
 
   const setOverride = useCallback((roomId: string | undefined, itemKey: string, visible: boolean) => {
     const key = previewChoiceKey(userId, roomId, itemKey);
-    if (roomId) savePreviewChoice(key, visible);
+    if (roomId) savePreviewChoice(userId, key, visible);
     setOverrides((prev) => {
       if (prev.get(key) === visible) return prev;
       const next = new Map(prev);

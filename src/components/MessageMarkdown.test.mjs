@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { createServer } from "vite";
-import { attachmentPreviewItem } from "../utils/mediaPreviewChoices.ts";
+import { attachmentPreviewItem, previewChoiceKey } from "../utils/mediaPreviewChoices.ts";
 import { shouldAutoFetchExternalPreview } from "../utils/mediaPreviewConfig.ts";
 
 // Load the TSX through the app's bundler without opening any network listeners.
@@ -19,6 +20,7 @@ const { default: MessageContent } = await vite.ssrLoadModule("/src/features/chat
 const { RssArticleCard, useRssArticlePreview } = await vite.ssrLoadModule("/src/features/chat/messages/RssArticleCard.tsx");
 const { ThemeProvider, useTheme } = await vite.ssrLoadModule("/src/theme/ThemeContext.tsx");
 const { MediaPreviewContext, MediaPreviewPreferences, RoomMediaScope, useMediaPreviewConfig } = await vite.ssrLoadModule("/src/context/MediaPreviewContext.tsx");
+const { loadPreviewChoices } = await vite.ssrLoadModule("/src/utils/mediaPreviewChoices.ts");
 
 const url = "https://example.org/picture.png";
 const roomId = "!room:example.org";
@@ -90,6 +92,7 @@ function installStorage(t) {
     value: {
       getItem: (k) => stored.get(k) ?? null,
       setItem: (k, v) => stored.set(k, v),
+      removeItem: (k) => stored.delete(k),
     },
   });
   t.after(() => {
@@ -102,7 +105,7 @@ function installStorage(t) {
 // Exercise the same component that renders attachments and their Markdown captions.
 // Each render starts with an empty session, like reopening the app.
 function renderMessage({
-  account = user, source = oldId, metadata = [old], policies = {}, global = "on", message = {},
+  account = user, source = oldId, metadata = [old], policies = {}, global = "on", message = {}, saved = {},
 } = {}) {
   const config = {
     global: { media_previews: global },
@@ -119,7 +122,7 @@ function renderMessage({
     });
   }
   const html = renderToStaticMarkup(h(ThemeProvider, null,
-    h(MediaPreviewPreferences, { userId: account, config },
+    h(MediaPreviewPreferences, { userId: account, config, choices: saved },
       h(RoomMediaScope, {
         roomId, joinRule: current.joinRule, isEncrypted: current.isEncrypted,
         getRoom: (id, includeHistory) => includeHistory ? metadata.find(r => r.id === id) : current,
@@ -223,6 +226,68 @@ test("a saved external reveal cannot cause an automatic request with unknown or 
   }
 });
 
+test("choices survive a full or cleared webview store and rapid toggles", async (t) => {
+  const storage = installStorage(t);
+  globalThis.window = {};
+  globalThis.isTauri = true;
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.isTauri;
+  });
+  const disk = {};
+  mockIPC(async (command, args) => {
+    assert.equal(args.expectedUserId, user);
+    if (command === "get_media_preview_choices") return { ...disk };
+    assert.equal(command, "set_media_preview_choice");
+    assert.match(args.key, /^pax_preview_v1:[0-9a-f-]{36}$/);
+    // Let a later click overtake the first one if writes aren't serialized.
+    if (args.visible) await new Promise(resolve => setTimeout(resolve, 5));
+    disk[args.key] = args.visible;
+  });
+
+  const { choices } = renderMessage();
+  const image = attachmentPreviewItem(messageId, attachment);
+  // Even an existing local "show" must not shadow a newer native "hide".
+  storage.set(previewChoiceKey(user, oldId, image), "show");
+  localStorage.setItem = () => { throw new Error("Quota exceeded"); };
+  choices.setOverride(oldId, image, false);
+  choices.setOverride(oldId, `${messageId}:img:${url}`, true);
+  const link = "https://youtu.be/abcdefghijk";
+  choices.setOverride(oldId, `${messageId}:embed:${link}`, true);
+  choices.setOverride(oldId, `${messageId}:embed:${link}`, false);
+  const saved = await loadPreviewChoices(user);
+  assert.equal(Object.keys(saved).length, 3);
+  assert.match(renderMessage({ saved }).html, /Show image preview/);
+  storage.clear();
+
+  const pending = renderMessage({ saved: null }).html;
+  assert.doesNotMatch(pending, /<img\b|rel="preload"|Hide preview/);
+  const reopened = renderMessage({ saved }).html;
+  assert.match(reopened, /Show image preview/);
+  assert.ok(renderMessage({ saved, global: "off" }).html.includes(`src="${url}"`));
+  assert.match(renderMessage({ saved, message: { body: link } }).html, /Show link preview/);
+  for (const metadata of [[], [{ ...old, isEncrypted: true }]]) {
+    assert.doesNotMatch(renderMessage({ saved, metadata }).html, /<img\b|rel="preload"/);
+  }
+});
+
+test("reopened audio, video and sticker previews respect both saved choices", (t) => {
+  installStorage(t);
+  for (const [fields, hidden] of [
+    [{ videoMediaRequest: attachment }, /Show video preview/],
+    [{ fileMediaRequest: attachment, fileMime: "audio/ogg" }, /Show audio preview/],
+    [{ imageMediaRequest: attachment, sticker: true }, /Show sticker/],
+  ]) {
+    const eventId = `$event-${Object.keys(fields)[0]}`;
+    const message = { eventId, body: "", imageMediaRequest: undefined, ...fields };
+    const item = attachmentPreviewItem(eventId, attachment);
+    renderMessage({ message }).choices.setOverride(oldId, item, false);
+    assert.match(renderMessage({ message }).html, hidden);
+    renderMessage({ message }).choices.setOverride(oldId, item, true);
+    assert.match(renderMessage({ message, global: "off" }).html, /Hide preview/);
+  }
+});
+
 test("a hidden feed preview stays hidden when the subscription resolves after restart", (t) => {
   installStorage(t);
   function renderArticle(previewFeedUrl) {
@@ -236,7 +301,7 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
       });
     }
     const html = renderToStaticMarkup(h(ThemeProvider, null,
-      h(MediaPreviewPreferences, { userId: user, config: { global: null, rooms: {} } },
+      h(MediaPreviewPreferences, { userId: user, choices: {}, config: { global: null, rooms: {} } },
         h(RoomMediaScope, { roomId, isEncrypted: false }, h(Article)))));
     return { html, actions };
   }

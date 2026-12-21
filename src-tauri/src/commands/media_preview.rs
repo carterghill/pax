@@ -5,6 +5,7 @@
 //! data while preserving unknown fields.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use matrix_sdk::ruma::api::client::config::set_room_account_data;
@@ -13,12 +14,82 @@ use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use uuid::Uuid;
 
-use super::{fmt_error_chain, get_client, resolve_room};
+use super::{fmt_error_chain, get_client, pax_auth::atomic_write, resolve_room};
 use crate::AppState;
 
 pub(super) const MEDIA_PREVIEW_CONFIG_EVENT_TYPE: &str = "m.media_preview_config";
+
+// Per-item choices belong to this installation, independent of the session
+// directory, webview storage and the Matrix account data synced below.
+type PreviewChoices = HashMap<String, bool>;
+static CHOICE_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn choices_path(base: &Path, user_id: &str) -> PathBuf {
+    let account = Uuid::new_v5(&Uuid::NAMESPACE_URL, user_id.as_bytes());
+    base.join(format!("media-preview-{account}.json"))
+}
+
+async fn account_choices_path(
+    app: &AppHandle,
+    state: &AppState,
+    expected_user_id: &str,
+) -> Result<PathBuf, String> {
+    let client = get_client(state).await?;
+    if client.user_id().map(|id| id.as_str()) != Some(expected_user_id) {
+        return Err("The signed-in account changed.".into());
+    }
+    let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(choices_path(&base, expected_user_id))
+}
+
+fn read_choices(path: &Path) -> Result<PreviewChoices, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PreviewChoices::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn write_choice(path: &Path, key: String, visible: bool) -> Result<(), String> {
+    // Only accept the opaque identifiers produced by previewChoiceKey.
+    key.strip_prefix("pax_preview_v1:")
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .ok_or("Invalid media preview key")?;
+    let mut choices = read_choices(path)?;
+    choices.insert(key, visible);
+    let bytes = serde_json::to_vec(&choices).map_err(|e| e.to_string())?;
+    atomic_write(path, &bytes).map_err(|_| "Could not save media preview choices.".into())
+}
+
+#[tauri::command]
+pub async fn get_media_preview_choices(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    expected_user_id: String,
+) -> Result<PreviewChoices, String> {
+    let path = account_choices_path(&app, &state, &expected_user_id).await?;
+    tokio::task::spawn_blocking(move || read_choices(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn set_media_preview_choice(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    expected_user_id: String,
+    key: String,
+    visible: bool,
+) -> Result<(), String> {
+    let path = account_choices_path(&app, &state, &expected_user_id).await?;
+    let _guard = CHOICE_WRITE.lock().await;
+    tokio::task::spawn_blocking(move || write_choice(&path, key, visible))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +246,24 @@ mod tests {
         room_listing::tests::joined_room,
     };
     use serde_json::json;
+
+    #[test]
+    fn item_choices_survive_reopening_and_stay_local_to_the_account() {
+        let dir = TestDir::new();
+        let path = choices_path(&dir.0, USER);
+        let first = format!("pax_preview_v1:{}", Uuid::new_v4());
+        let second = format!("pax_preview_v1:{}", Uuid::new_v4());
+        assert!(read_choices(&path).unwrap().is_empty());
+        write_choice(&path, first.clone(), true).unwrap();
+        write_choice(&path, second.clone(), true).unwrap();
+        write_choice(&path, first.clone(), false).unwrap();
+        assert_eq!(
+            read_choices(&choices_path(&dir.0, USER)).unwrap(),
+            HashMap::from([(first, false), (second, true)])
+        );
+        assert!(read_choices(&choices_path(&dir.0, "@other:example.org")).unwrap().is_empty());
+        assert!(write_choice(&path, "https://example.org/image.png".into(), true).is_err());
+    }
 
     #[tokio::test]
     async fn reads_global_and_room_media_preview_config_synced_from_another_client() {

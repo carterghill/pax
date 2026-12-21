@@ -751,6 +751,8 @@ pub fn run() {
             commands::pax_settings::get_unread_settings,
             commands::media_preview::get_media_preview_config,
             commands::media_preview::set_media_preview_config,
+            commands::media_preview::get_media_preview_choices,
+            commands::media_preview::set_media_preview_choice,
             commands::pax_settings::set_global_unread_indicator,
             commands::pax_settings::set_space_unread_indicator,
             commands::pax_settings::set_room_unread_indicator,

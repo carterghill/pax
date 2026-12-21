@@ -98,6 +98,12 @@ Reading to the bottom of a room clears the main conversation. The speech bubble 
 
 Native Matrix threads use separate read receipts and respect your public receipt setting. Pax also groups ordinary replies to articles into threads. For those replies, Pax remembers which ones you have read on this device.
 
+## Media previews
+
+When you show or hide a preview, Pax remembers that choice for your account on this device after restart. It applies only to that item in that message, even if someone posts the same file or link again.
+
+In encrypted rooms, external images and link previews still require a fresh click after restart. Pax also waits for confirmation that a room is unencrypted before automatically loading external previews.
+
 ## Unavailable encrypted messages
 
 Encrypted events that cannot currently be decrypted remain in the timeline as **Message unavailable on this device**, with their sender and timestamp. Opening a chat with such messages shows a notice rather than silently hiding a reply.
