@@ -40,7 +40,7 @@ const DEFAULT_VALUE: MediaPreviewContextValue = {
   canShowInviteAvatar: () => false,
 };
 
-const MediaPreviewContext = createContext<MediaPreviewContextValue>(DEFAULT_VALUE);
+export const MediaPreviewContext = createContext<MediaPreviewContextValue>(DEFAULT_VALUE);
 
 export function MediaPreviewProvider({
   userId,

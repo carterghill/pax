@@ -95,6 +95,138 @@ function DirectImagePreview({ src, width, height, ...props }: React.ComponentPro
   );
 }
 
+// Direct links and Markdown images must both pass the preview check
+// before mounting an image or its clickable viewer.
+function MessageImage({
+  src, alt, title, width, height, linkHref,
+}: React.ComponentProps<"img"> & { linkHref?: string }) {
+  const { palette, spacing, typography } = useTheme();
+  const { messageId: msgId, formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
+  const { isMediaVisible, isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
+  const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
+  const source = src?.trim() ?? "";
+  const itemKey = `${msgId ?? ""}:img:${source}`;
+  const gateButtonStyle = {
+    display: "inline-flex",
+    maxWidth: "100%",
+    overflowWrap: "anywhere",
+    alignItems: "center",
+    gap: 6,
+    padding: `${spacing.unit}px ${spacing.unit * 2}px`,
+    marginTop: spacing.unit,
+    marginBottom: spacing.unit,
+    borderRadius: spacing.unit,
+    border: `1px solid ${palette.border}`,
+    backgroundColor: palette.bgTertiary,
+    color: palette.textPrimary,
+    fontFamily: typography.fontFamily,
+    fontSize: typography.fontSizeSmall,
+    cursor: "pointer",
+  } as const;
+
+  const matrix = isMatrixMediaUri(source);
+  if (!source || (!matrix && formattedBody && !linkHref)) return alt ?? null;
+  const allowed = matrix
+    ? isMediaVisible(roomId, joinRule, itemKey)
+    : isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey);
+  if (!allowed) {
+    return (
+      <button type="button" onClick={() => setOverride(itemKey, true)} style={gateButtonStyle}>
+        {matrix ? "Show image" : "Load external image"}{alt ? ` (${alt})` : ""}
+      </button>
+    );
+  }
+  if (matrix) {
+    return (
+      <MessageMatrixImage
+        key={source}
+        request={{ source: { url: source }, format: "File" }}
+        metaWidth={typeof width === "number" ? width : undefined}
+        metaHeight={typeof height === "number" ? height : undefined}
+        inline={{ alt: alt ?? "", title }}
+      />
+    );
+  }
+  const imgStyle = {
+    maxWidth: "100%",
+    height: "auto" as const,
+    borderRadius: spacing.unit,
+    display: "block" as const,
+    marginTop: spacing.unit,
+    marginBottom: spacing.unit,
+  };
+  if (linkHref) {
+    return (
+      <a
+        href={linkHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        {...(onOpenDirectImage
+          ? {
+              "data-pax-open-image-viewer": "",
+              onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenDirectImage(source, alt || fileNameFromImageUrl(source));
+              },
+            }
+          : {})}
+        style={{
+          display: "block",
+          maxWidth: "100%",
+          lineHeight: 0,
+          textDecoration: "none",
+          ...(onOpenDirectImage ? { cursor: "pointer" } : {}),
+        }}
+      >
+        <DirectImagePreview src={source} alt={alt} width={width} height={height} draggable={false} style={imgStyle} />
+      </a>
+    );
+  }
+  if (onOpenDirectImage && /^https?:\/\//i.test(source)) {
+    const title = (alt ?? "").trim() || fileNameFromImageUrl(source);
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        data-pax-open-image-viewer=""
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenDirectImage(source, title);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onOpenDirectImage(source, title);
+          }
+        }}
+        style={{
+          display: "block",
+          maxWidth: "100%",
+          cursor: "pointer",
+          marginTop: spacing.unit,
+          marginBottom: spacing.unit,
+          borderRadius: spacing.unit,
+          outline: "none",
+        }}
+      >
+        <DirectImagePreview
+          src={source}
+          width={width}
+          height={height}
+          alt={alt ?? ""}
+          draggable={false}
+          style={{ ...imgStyle, marginTop: 0, marginBottom: 0 }}
+        />
+      </span>
+    );
+  }
+  return (
+    <DirectImagePreview src={source} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
+  );
+}
+
 function flattenTextNode(value: ReactNode): string {
   if (value == null || typeof value === "boolean") return "";
   if (typeof value === "string" || typeof value === "number") return String(value);
@@ -432,7 +564,7 @@ export default memo(function MessageMarkdown({
         </del>
       ),
       a: function MessageLink({ node, href, children: c }) {
-        const { formattedBody, formatted, mentionSet, resolveMemberLabel, onMentionClick, renderMention, onOpenDirectImage } = useContext(MarkdownOptions)!;
+        const { formattedBody, formatted, mentionSet, resolveMemberLabel, onMentionClick, renderMention } = useContext(MarkdownOptions)!;
         if (!href) return <E>{c}</E>;
         const userId = matrixUserIdFromHref(href);
         if (userId && mentionSet.has(userId)) {
@@ -447,40 +579,7 @@ export default memo(function MessageMarkdown({
         if (src && canPreviewImage && hrefLooksLikeDirectImageUrl(href)) {
           const alt = flattenTextNode(c).trim() || "Image";
           const size = imageDimensions(node?.properties.dataPaxWidth, node?.properties.dataPaxHeight);
-          const imgStyle = {
-            maxWidth: "100%",
-            height: "auto" as const,
-            borderRadius: spacing.unit,
-            display: "block" as const,
-            marginTop: spacing.unit,
-            marginBottom: spacing.unit,
-          };
-          return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              {...(onOpenDirectImage
-                ? {
-                    "data-pax-open-image-viewer": "",
-                    onClick: (e: MouseEvent<HTMLAnchorElement>) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onOpenDirectImage(src, alt);
-                    },
-                  }
-                : {})}
-              style={{
-                display: "block",
-                maxWidth: "100%",
-                lineHeight: 0,
-                textDecoration: "none",
-                ...(onOpenDirectImage ? { cursor: "pointer" } : {}),
-              }}
-            >
-              <DirectImagePreview src={src} alt={alt} {...size} draggable={false} style={imgStyle} />
-            </a>
-          );
+          return <MessageImage src={src} alt={alt} linkHref={href} {...size} />;
         }
 
         const external = isExternalHref(href);
@@ -861,116 +960,7 @@ export default memo(function MessageMarkdown({
           <E>{c}</E>
         </td>
       ),
-      img: function MessageImage({ src, alt, title, width, height }) {
-        const { messageId: msgId, formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
-        const { isMediaVisible, isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
-        const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
-        const s = src?.trim() ?? "";
-        const itemKey = `${msgId ?? ""}:img:${s}`;
-        const gateButtonStyle = {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 6,
-          padding: `${spacing.unit}px ${spacing.unit * 2}px`,
-          marginTop: spacing.unit,
-          marginBottom: spacing.unit,
-          borderRadius: spacing.unit,
-          border: `1px solid ${palette.border}`,
-          backgroundColor: palette.bgTertiary,
-          color: palette.textPrimary,
-          fontFamily: typography.fontFamily,
-          fontSize: typography.fontSizeSmall,
-          cursor: "pointer",
-        } as const;
-
-        if (isMatrixMediaUri(s)) {
-          if (!isMediaVisible(roomId, joinRule, itemKey)) {
-            return (
-              <button
-                type="button"
-                onClick={() => setOverride(itemKey, true)}
-                style={gateButtonStyle}
-              >
-                Show image{alt ? ` (${alt})` : ""}
-              </button>
-            );
-          }
-          return (
-            <MessageMatrixImage
-              key={s}
-              request={{ source: { url: s }, format: "File" }}
-              metaWidth={typeof width === "number" ? width : undefined}
-              metaHeight={typeof height === "number" ? height : undefined}
-              inline={{ alt: alt ?? "", title }}
-            />
-          );
-        }
-        if (formattedBody || !s) return alt ?? null;
-        if (!isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey)) {
-          return (
-            <button
-              type="button"
-              onClick={() => setOverride(itemKey, true)}
-              style={gateButtonStyle}
-            >
-              Load external image{alt ? ` (${alt})` : ""}
-            </button>
-          );
-        }
-        const abs = s ? normalizeImageSrcHref(s) : null;
-        const canViewer =
-          Boolean(onOpenDirectImage && abs && /^https?:\/\//i.test(s));
-        const imgStyle = {
-          maxWidth: "100%",
-          height: "auto" as const,
-          borderRadius: spacing.unit,
-          display: "block" as const,
-          marginTop: spacing.unit,
-          marginBottom: spacing.unit,
-        };
-        if (canViewer && abs) {
-          const title = (alt ?? "").trim() || fileNameFromImageUrl(abs);
-          return (
-            <span
-              role="button"
-              tabIndex={0}
-              data-pax-open-image-viewer=""
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenDirectImage!(abs, title);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onOpenDirectImage!(abs, title);
-                }
-              }}
-              style={{
-                display: "block",
-                maxWidth: "100%",
-                cursor: "pointer",
-                marginTop: spacing.unit,
-                marginBottom: spacing.unit,
-                borderRadius: spacing.unit,
-                outline: "none",
-              }}
-            >
-              <DirectImagePreview
-                src={s}
-                width={width}
-                height={height}
-                alt={alt ?? ""}
-                draggable={false}
-                style={{ ...imgStyle, marginTop: 0, marginBottom: 0 }}
-              />
-            </span>
-          );
-        }
-        return (
-          <DirectImagePreview src={s} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
-        );
-      },
+      img: MessageImage,
     };
     },
     [palette, typography, spacing, resolvedColorScheme],

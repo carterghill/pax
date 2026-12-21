@@ -129,9 +129,7 @@ export function isMediaItemVisible(options: {
  * Decide whether an external third-party URL preview (direct web image or remote
  * metadata embed) may automatically fetch over the network.
  *
- * External fetches are gated behind explicit user action in encrypted rooms and
- * whenever `media_previews` resolves to hidden, ensuring zero outbound requests
- * while content is hidden.
+ * Automatic fetches require a known unencrypted room and visible previews.
  */
 export function shouldAutoFetchExternalPreview(options: {
   snapshot: MediaPreviewConfigSnapshot;
@@ -141,6 +139,6 @@ export function shouldAutoFetchExternalPreview(options: {
   override?: boolean;
 }): boolean {
   if (typeof options.override === "boolean") return options.override;
-  if (options.isEncryptedRoom) return false;
+  if (options.isEncryptedRoom !== false) return false;
   return shouldShowMediaPreviews(options.snapshot, options.roomId, options.joinRule);
 }
