@@ -130,7 +130,7 @@ Pax usually detects your password sign-in method. If the server hides your profi
 
 If you shared a Standard Matrix password by mistake, change it with your homeserver. If your recovery key was also exposed, replace it under **Settings → Encryption** on a verified device. For an exposed Pax password, stay signed in on a trusted device, back up your available history and contact your server administrator. A server-side password reset can break Pax sign-in and cannot revoke access to previously copied recovery data.
 
-The username availability endpoint can explicitly deny signup. Otherwise the homeserver decides at registration time. Pax handles registration tokens, email verification links, policy acceptance and server-hosted CAPTCHA or phone challenges. A configured registration token is used only with the configured homeserver. Browser registration follows the provider's policy.
+The username availability endpoint can explicitly deny signup. Otherwise the homeserver decides at registration time. Pax handles registration tokens, email verification links and codes, policy acceptance and server-hosted CAPTCHA or phone challenges. A configured registration token is used only with the configured homeserver. Browser registration follows the provider's policy.
 
 ## Encrypted history and recovery
 

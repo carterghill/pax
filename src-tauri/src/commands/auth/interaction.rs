@@ -93,7 +93,6 @@ fn policies(challenge: &Value) -> Result<Value, String> {
 
 pub(super) async fn registration_auth(
     app: Option<&tauri::AppHandle>,
-    http: &reqwest::Client,
     home: &str,
     challenge: &Value,
     token: &str,
@@ -124,29 +123,9 @@ pub(super) async fn registration_auth(
             }
         }
         "m.login.email.identity" => {
-            let email = ask(ui()?, "email", json!(repeated)).await?;
-            let secret = uuid::Uuid::new_v4().simple().to_string();
-            let result: Value = http
-                .post(format!(
-                    "{home}/_matrix/client/v3/register/email/requestToken"
-                ))
-                .timeout(Duration::from_secs(25))
-                .json(&json!({"email":email.trim(),"client_secret":secret,"send_attempt":1}))
-                .send()
-                .await
-                .map_err(|_| "Could not request a verification email.")?
-                .error_for_status()
-                .map_err(|_| {
-                    "The homeserver could not send a verification email. Check the address."
-                })?
-                .json()
-                .await
-                .map_err(|_| "Invalid email verification response.")?;
-            let sid = result["sid"]
-                .as_str()
-                .ok_or("Missing email verification ID.")?;
-            ask(ui()?, "verify", json!(email)).await?;
-            auth["threepid_creds"] = json!({"sid":sid,"client_secret":secret});
+            let app = ui()?;
+            let address = ask(app, "email", json!(repeated)).await?;
+            auth["threepid_creds"] = email::verify(app, home, address.trim()).await?;
         }
         "m.login.recaptcha" | "m.login.msisdn" => {
             let mut url = discovery::https(&format!(

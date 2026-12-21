@@ -3,6 +3,7 @@ mod credentials;
 #[cfg(test)]
 pub(crate) use credentials::read_only as read_credentials_for_smoke_test;
 pub mod discovery;
+mod email;
 pub(crate) mod interaction;
 pub(super) mod password_change;
 mod signup;
@@ -1052,7 +1053,7 @@ async fn register_with_steps(
             return Err("The registration session expired. Please start again.".into());
         }
         body["auth"] = interaction::registration_auth(
-            app, http, home.trim_end_matches('/'), &challenge, token, body["auth"]["type"].as_str(),
+            app, home.trim_end_matches('/'), &challenge, token, body["auth"]["type"].as_str(),
         ).await?;
     }
     Err("Registration did not complete. Start again or contact the homeserver administrator.".into())
