@@ -125,6 +125,7 @@ export interface Message {
   threadSummary?: {
     count: number;
     latestEventId: string | null;
+    latestSender?: string | null;
     latestTimestamp: number | null;
     ignoreListRevision?: number;
   };

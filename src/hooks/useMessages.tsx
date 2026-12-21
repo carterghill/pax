@@ -621,7 +621,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       }
 
       if (!isAtLatestRef.current) {
-        if (!alreadyVisible && !isNotice) setPendingRecentCount((c) => c + 1);
+        if (!alreadyVisible && !isNotice && !message.threadRootId) setPendingRecentCount((c) => c + 1);
         return;
       }
 

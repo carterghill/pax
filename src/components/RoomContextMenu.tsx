@@ -129,7 +129,7 @@ export default function RoomContextMenu({
         onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = palette.bgActive; }}
         onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; }}>
         <CheckCheck size={14} color={palette.textSecondary} />
-        {clearing ? "Clearing…" : "Clear notification"}
+        {clearing ? "Clearing…" : onOpenRssFeeds ? "Mark room as read" : "Clear notification"}
       </button>
       {clearError && <p role="alert" style={{ margin: 0, padding: spacing.unit * 2, maxWidth: 240,
         fontSize: typography.fontSizeSmall, color: palette.textPrimary, overflowWrap: "anywhere" }}>{clearError}</p>}

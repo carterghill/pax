@@ -735,6 +735,9 @@ pub async fn get_messages(
     extend_timeline_entries(&mut messages, other_entries, &sender_meta);
     messages.sort_by_key(|(position, message)| (std::cmp::Reverse(message.timestamp), *position));
     let messages: Vec<_> = messages.into_iter().map(|(_, message)| message).collect();
+    if messages.iter().any(|message| message.thread_root_id.is_some() || message.thread_summary.is_some()) {
+        state.unread_projection.note_threads(&room).await;
+    }
     let elapsed = t0.elapsed();
     let msg_count = messages.len();
     log::info!(
@@ -1431,11 +1434,12 @@ pub async fn get_room_message(
 }
 
 #[tauri::command]
-pub async fn get_rss_thread_replies(
+pub async fn get_thread_replies(
     state: State<'_, Arc<AppState>>,
     room_id: String,
     event_id: String,
     from: Option<String>,
+    include_article_replies: bool,
 ) -> Result<MessageBatch, String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
@@ -1452,7 +1456,7 @@ pub async fn get_rss_thread_replies(
     // Plain rich replies predate this feature and aren't indexed by the relations endpoint.
     // Include those around the article as well as the ones already in the client's room window.
     let context = async {
-        if from.is_some() {
+        if !include_article_replies || from.is_some() {
             return Vec::new();
         }
         room.event_with_context(&root, false, UInt::from(50u32), None)
@@ -1486,7 +1490,7 @@ pub async fn get_rss_thread_replies(
         let belongs = if let Some(thread_id) = &message.thread_root_id {
             thread_id == &event_id
         } else {
-            message
+            include_article_replies && message
                 .reply_to
                 .as_ref()
                 .is_some_and(|reply| reply_ids.contains(&reply.event_id))
@@ -1506,7 +1510,7 @@ pub async fn get_rss_thread_replies(
 }
 
 #[tauri::command]
-pub async fn send_rss_thread_reply(
+pub async fn send_thread_reply(
     state: State<'_, Arc<AppState>>,
     room_id: String,
     expected_dm_peer_user_id: Option<OwnedUserId>,
@@ -1533,7 +1537,22 @@ pub async fn send_rss_thread_reply(
 
 #[cfg(test)]
 #[test]
-fn rss_thread_reply_keeps_the_root_separate_from_the_fallback_reply() {
+fn first_thread_reply_uses_the_room_message_as_root_and_fallback() {
+    let content = MessageThreadTarget {
+        root_event_id: EventId::parse("$room-message").unwrap(),
+        latest_event_id: None,
+    }.apply(RoomMessageEventContent::text_plain("First reply"));
+    let json = serde_json::to_value(&content).unwrap();
+    let relation = &json["m.relates_to"];
+    assert_eq!(relation["rel_type"], "m.thread");
+    assert_eq!(relation["event_id"], "$room-message");
+    assert_eq!(relation["m.in_reply_to"]["event_id"], "$room-message");
+    assert_eq!(relation["is_falling_back"], true);
+}
+
+#[cfg(test)]
+#[test]
+fn thread_reply_keeps_the_root_separate_from_the_fallback_reply() {
     let thread = MessageThreadTarget {
         root_event_id: EventId::parse("$article").unwrap(),
         latest_event_id: Some(EventId::parse("$previous-reply").unwrap()),
@@ -1723,6 +1742,7 @@ pub async fn remove_room_reaction(
 mod sync_restart_tests;
 
 enum RoomMessageUpdate {
+    ThreadReply(serde_json::Value),
     Message(RoomMessagePayload),
     Edit(MessageEditPayload),
     RssFeedChanged(String),
@@ -1734,11 +1754,13 @@ fn register_room_message_handler(
     raw_unread: super::unread::RawUnreadMessageCounts,
     pending_reads: super::unavailable_messages::PendingUnavailableReads,
     ignored: Arc<super::ignored_users::IgnoredUsers>,
+    projection: Arc<super::unread_projection::UnreadProjectionCache>,
     publish: impl Fn(RoomMessageUpdate) + Clone + Send + Sync + 'static,
 ) {
     let self_user_id = handlers.client.user_id().map(ToOwned::to_owned);
     handlers.add(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
         let publish = publish.clone();
+        let projection = projection.clone();
         let avatars = avatars.clone();
         let raw_unread = raw_unread.clone();
         let pending_reads = pending_reads.clone();
@@ -1748,25 +1770,42 @@ fn register_room_message_handler(
             if ignored.users(&room.client()).await.contains(&ev.sender) {
                 return;
             }
-            if super::rss::activity::hides_live_message(&room, &ev).await {
-                if reply_to_from_message_relation(&ev.content.relates_to).is_some() {
-                    publish(RoomMessageUpdate::RssFeedChanged(room.room_id().to_string()));
+            let mut rss = super::rss::activity::live_filter(&room, &ev).await;
+            if let Some(filter) = &mut rss {
+                if filter.hides_message(&room, &ev).await {
+                    if reply_to_from_message_relation(&ev.content.relates_to).is_some() {
+                        publish(RoomMessageUpdate::RssFeedChanged(room.room_id().to_string()));
+                    }
+                    return;
                 }
-                return;
             }
-            // Bump the raw-message counter for any non-self, non-edit message.
-            // `Relation::Replacement` is an edit (m.replace) — it shouldn't
-            // bump a fresh-message counter.  All other relations (replies,
-            // threads; reactions are a different event type) count.
+            // Native replies belong to the thread even when the root is off-page.
+            // Only RSS articles also group ordinary replies by ancestry.
             let is_self = self_uid.as_deref().is_some_and(|u| u == ev.sender);
             let is_edit = matches!(
                 &ev.content.relates_to,
                 Some(Relation::Replacement(_))
             );
             if !is_self && !is_edit {
-                super::unavailable_messages::note_incoming(&pending_reads, &room).await;
-                let mut map = raw_unread.lock().await;
-                map.entry(room.room_id().to_owned()).or_default().record_message();
+                let root = match (&ev.content.relates_to, rss) {
+                    (Some(Relation::Thread(thread)), _) => Some(thread.event_id.clone()),
+                    (Some(Relation::Reply(_)), Some(mut filter)) => tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        filter.thread_root(&room, &ev),
+                    ).await.ok().flatten(),
+                    _ => None,
+                };
+                if let Some(root) = root {
+                    projection.note_threads(&room).await;
+                    publish(RoomMessageUpdate::ThreadReply(serde_json::json!({
+                        "roomId": room.room_id(), "userId": room.own_user_id(), "rootId": root,
+                        "eventId": ev.event_id, "timestamp": ev.origin_server_ts,
+                    })));
+                } else {
+                    super::unavailable_messages::note_incoming(&pending_reads, &room).await;
+                    let mut map = raw_unread.lock().await;
+                    map.entry(room.room_id().to_owned()).or_default().record_message();
+                }
             }
 
             let room_id = room.room_id().to_string();
@@ -1984,9 +2023,11 @@ pub async fn start_sync(
         state.raw_unread_messages.clone(),
         state.pending_unavailable_reads.clone(),
         ignored_users.clone(),
+        state.unread_projection.clone(),
         move |update| {
             let _ = match update {
                 RoomMessageUpdate::Message(payload) => message_app.emit("room-message", payload),
+                RoomMessageUpdate::ThreadReply(payload) => message_app.emit("room-thread-reply", payload),
                 RoomMessageUpdate::Edit(payload) => message_app.emit("room-message-edit", payload),
                 RoomMessageUpdate::RssFeedChanged(room_id) => message_app.emit(super::rss::RSS_FEED_CHANGED, room_id),
             };
@@ -2479,7 +2520,9 @@ pub async fn start_sync(
         let raw = state.raw_unread_messages.clone();
         let pending = state.pending_unavailable_reads.clone();
         let receipt_rooms = synced_own_receipt_rooms.clone();
+        let thread_app = app.clone();
         handlers.add(move |event: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
+            super::unread::emit_thread_receipts(&thread_app, &room, &event);
             let raw = raw.clone();
             let pending = pending.clone();
             let receipt_rooms = receipt_rooms.clone();

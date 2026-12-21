@@ -24,6 +24,7 @@ import { EncryptionProvider } from "./context/EncryptionContext";
 import { MediaPreviewProvider } from "./context/MediaPreviewContext";
 import EncryptionRecovery, { EncryptionSignOut } from "./components/EncryptionRecovery";
 import AuthPrompt, { type Prompt } from "./components/AuthPrompt";
+import { ThreadReadsProvider } from "./context/ThreadReadsContext";
 import AuthModeSelector, { type AccountMode } from "./components/AuthModeSelector";
 import Dialog from "./components/Dialog";
 import PaxConversionForm from "./components/PaxConversionForm";
@@ -614,6 +615,7 @@ function App() {
       <>
         <EncryptionProvider key={userId} userId={userId}>
         <MediaPreviewProvider key={userId} userId={userId}>
+        <ThreadReadsProvider userId={userId}>
         <UserAvatarStoreProvider userId={userId}>
           <NotificationSettingsProvider>
             <VoicePresenceProvider>
@@ -637,6 +639,7 @@ function App() {
             </VoicePresenceProvider>
           </NotificationSettingsProvider>
         </UserAvatarStoreProvider>
+        </ThreadReadsProvider>
         </MediaPreviewProvider>
         <EncryptionRecovery userId={userId} />
         </EncryptionProvider>

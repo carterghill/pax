@@ -50,9 +50,10 @@ export interface MessageRowProps {
   msg: Message;
   selfUserId: string;
   rssArticle: RssArticleCandidate | null;
-  rssReplyCount: number;
-  rssThreadOpen: boolean;
-  onOpenRssThread?: (root: Message, article: RssArticleCandidate) => void;
+  replyCount: number;
+  threadOpen: boolean;
+  threadUnread: boolean;
+  onOpenThread?: (root: Message, article?: RssArticleCandidate) => void;
   showHeader: boolean;
   /** Reply control in the hover bar (not the ⋮ menu). */
   showReplyButton: boolean;
@@ -96,9 +97,10 @@ const MessageRow = memo(function MessageRow({
   msg,
   selfUserId,
   rssArticle,
-  rssReplyCount,
-  rssThreadOpen,
-  onOpenRssThread,
+  replyCount,
+  threadOpen,
+  threadUnread,
+  onOpenThread,
   showHeader,
   showReplyButton,
   showOverflowMenu,
@@ -134,8 +136,8 @@ const MessageRow = memo(function MessageRow({
   );
   const { rowRef, preview, reveal } = useRssArticlePreview(rssArticle, msg.eventId);
   const article = rssArticle;
-  const openArticleThread = article && onOpenRssThread
-    ? () => onOpenRssThread(msg, { ...article, headline: preview?.article.title || article.headline })
+  const openArticleThread = article && onOpenThread
+    ? () => onOpenThread(msg, { ...article, headline: preview?.article.title || article.headline })
     : undefined;
   const menuBtn = spacingUnit * 7;
   const verticalPadding = messageRowVerticalPadding(showHeader, spacingUnit);
@@ -311,40 +313,13 @@ const MessageRow = memo(function MessageRow({
         ) : null}
 
         {article ? (
-          <>
-            <RssArticleCard
-              candidate={article}
-              preview={preview}
-              onReveal={reveal}
-              sender={msg.sender}
-              postedAt={formatMessageTime(msg.timestamp)}
-            />
-            {openArticleThread && (rssReplyCount > 0 || showReplyButton) && (
-              <button
-                type="button"
-                aria-expanded={rssThreadOpen}
-                onClick={openArticleThread}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: spacingUnit * 1.5,
-                  marginTop: spacingUnit,
-                  padding: `${spacingUnit * 1.5}px ${spacingUnit * 2}px`,
-                  border: 0,
-                  borderRadius: spacingUnit * 1.5,
-                  backgroundColor: rssThreadOpen ? palette.bgActive : "transparent",
-                  color: palette.textSecondary,
-                  font: "inherit",
-                  fontSize: typography.fontSizeSmall,
-                  fontWeight: typography.fontWeightMedium,
-                  cursor: "pointer",
-                }}
-              >
-                <MessageSquare size={15} aria-hidden="true" />
-                {rssReplyCount === 0 ? "Reply in thread" : rssReplyCount === 1 ? "1 reply" : `${rssReplyCount} replies`}
-              </button>
-            )}
-          </>
+          <RssArticleCard
+            candidate={article}
+            preview={preview}
+            onReveal={reveal}
+            sender={msg.sender}
+            postedAt={formatMessageTime(msg.timestamp)}
+          />
         ) : (
           <MessageContent
             msg={msg}
@@ -357,6 +332,32 @@ const MessageRow = memo(function MessageRow({
             onOpenSenderProfile={onOpenSenderProfile}
             resolveMemberLabel={resolveMemberLabel}
           />
+        )}
+        {onOpenThread && (threadUnread || replyCount > 0 || (article && showReplyButton)) && (
+          <button
+            type="button"
+            aria-expanded={threadOpen}
+            onClick={openArticleThread ?? (() => onOpenThread(msg))}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: spacingUnit * 1.5,
+              marginTop: spacingUnit,
+              padding: `${spacingUnit * 1.5}px ${spacingUnit * 2}px`,
+              border: 0,
+              borderRadius: spacingUnit * 1.5,
+              backgroundColor: threadOpen ? palette.bgActive : "transparent",
+              color: palette.textSecondary,
+              font: "inherit",
+              fontSize: typography.fontSizeSmall,
+              fontWeight: typography.fontWeightMedium,
+              cursor: "pointer",
+            }}
+          >
+            <MessageSquare size={15} aria-hidden="true" />
+            {replyCount === 0 ? (threadUnread ? "Replies" : "Reply in thread") : replyCount === 1 ? "1 reply" : `${replyCount} replies`}
+            {threadUnread && <strong style={{ color: palette.accent }}>Unread</strong>}
+          </button>
         )}
         {msg.reactions && msg.reactions.length > 0 ? (
           <div

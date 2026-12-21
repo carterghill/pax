@@ -57,6 +57,7 @@ async fn restarting_sync_on_the_same_client_counts_and_delivers_each_message_onc
             raw.clone(),
             Arc::clone(&pending),
             Arc::clone(&ignored),
+            Arc::default(),
             move |update| match update {
                 RoomMessageUpdate::Message(payload) => {
                     delivered.lock().unwrap().push(payload.message.event_id)
@@ -104,4 +105,59 @@ async fn restarting_sync_on_the_same_client_counts_and_delivers_each_message_onc
     sdk.sync_once(SyncSettings::default()).await.unwrap();
     assert_eq!(raw.lock().await[room_id].count(), 2);
     assert_eq!(*delivered.lock().unwrap(), ["$before", "$after"]);
+}
+
+#[tokio::test]
+async fn room_thread_sync_delivers_the_reply_without_counting_it_as_main_chat() {
+    let server = Server::start().await;
+    server.state.lock().unwrap().joined_test_room = true;
+    let dir = TestDir::new();
+    let sdk = client(
+        &server.home,
+        &dir.0,
+        SavedSession {
+            user_id: USER.into(),
+            device_id: "ONE".into(),
+            access_token: "one".into(),
+            refresh_token: None,
+        },
+    )
+    .await;
+    let mut handlers = SyncHandlers::new(&sdk);
+    let raw: RawUnreadMessageCounts = Default::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    register_room_message_handler(
+        &mut handlers,
+        Arc::new(crate::avatars::AvatarService::new(Arc::new(
+            crate::file_cache::FileCache::new(),
+        ))),
+        raw.clone(),
+        Arc::default(),
+        Arc::default(),
+        Arc::default(),
+        move |update| { let _ = tx.send(update); },
+    );
+    next_message(&server, "$child");
+    {
+        let mut state = server.state.lock().unwrap();
+        let (_, response) = state.route_overrides
+            .get_mut(&("GET".into(), "/_matrix/client/v3/sync".into())).unwrap();
+        response["rooms"]["join"]["!test:example.org"]["timeline"]["events"][0]
+            ["content"]["m.relates_to"] = json!({
+                "rel_type": "m.thread", "event_id": "$root",
+                "is_falling_back": true, "m.in_reply_to": { "event_id": "$previous" }
+            });
+    }
+    sdk.sync_once(SyncSettings::default()).await.unwrap();
+    let RoomMessageUpdate::ThreadReply(activity) = rx.try_recv().unwrap() else {
+        panic!("Missing thread activity");
+    };
+    assert_eq!(activity["rootId"], "$root");
+    assert_eq!(activity["eventId"], "$child");
+    let RoomMessageUpdate::Message(payload) = rx.try_recv().unwrap() else {
+        panic!("Missing reply");
+    };
+    assert_eq!(payload.message.thread_root_id.as_deref(), Some("$root"));
+    assert_eq!(payload.message.reply_to.unwrap().event_id, "$previous");
+    assert!(raw.lock().await.is_empty());
 }

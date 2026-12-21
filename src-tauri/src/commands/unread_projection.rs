@@ -62,6 +62,7 @@ impl Counts {
 #[derive(Default)]
 struct UnreadScan {
     complete: bool,
+    reached_main: bool,
     contains_handled_call: bool,
     hidden: Counts,
     visible: Counts,
@@ -70,7 +71,10 @@ struct UnreadScan {
 impl UnreadScan {
     fn adjust(&self, base: &RoomUnreadState, raw: u64) -> RoomUnreadState {
         let hidden = self.hidden;
-        if !self.contains_handled_call
+        // The server total may include unread replies *before* the main
+        // receipt. Only visible events after that boundary count here.
+        if !self.reached_main
+            && !self.contains_handled_call
             && hidden.messages == 0
             && hidden.notifications == 0
             && hidden.mentions == 0
@@ -119,7 +123,7 @@ async fn scan_unread(
 ) -> Option<UnreadScan> {
     let me = room.own_user_id();
     let encrypted = room.encryption_state().is_encrypted();
-    let mut receipts = HashSet::new();
+    let mut receipts = HashMap::new();
     for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
             if let Some((id, _)) = room
@@ -127,7 +131,8 @@ async fn scan_unread(
                 .await
                 .ok()?
             {
-                receipts.insert(id);
+                let main = thread == ReceiptThread::Main;
+                receipts.entry(id).and_modify(|value| *value |= main).or_insert(main);
             }
         }
     }
@@ -148,7 +153,8 @@ async fn scan_unread(
                 && direct_calls::call_id_for_event(&event, encrypted)
                     .or_else(|| super::matrix_voip::call_notice_id(&event, room))
                     .is_some_and(|id| handled_calls.contains(&id));
-            if receipts.contains(id) {
+            if let Some(&main) = receipts.get(id) {
+                scan.reached_main = main;
                 scan.complete = true;
                 // The receipt can arrive before the server's unread totals
                 // have caught up. Still project the events newer than it.
@@ -169,8 +175,16 @@ async fn scan_unread(
             if handled_call {
                 scan.contains_handled_call = true;
                 scan.hidden.count(&event);
+            } else if super::rss::activity::original_message(&event)
+                .is_some_and(|m| matches!(m.content.relates_to, Some(Relation::Thread(_))))
+            {
+                scan.hidden.count(&event);
             } else if let Some(filter) = &mut rss {
-                if filter.hides_event(room, &event).await {
+                let in_thread = match super::rss::activity::original_message(&event) {
+                    Some(message) => filter.thread_root(room, &message).await.is_some(),
+                    None => false,
+                };
+                if in_thread || filter.hides_event(room, &event).await {
                     scan.hidden.count(&event);
                 } else {
                     scan.visible.count(&event);
@@ -202,6 +216,7 @@ struct RoomUnreadProjection {
     handled_calls: VecDeque<String>,
     loaded_handled_calls: bool,
     inspect_calls: bool,
+    has_threads: bool,
     cached: Option<CachedUnread>,
 }
 
@@ -239,6 +254,16 @@ fn remember_call(calls: &mut VecDeque<String>, call_id: &str) {
 }
 
 impl UnreadProjectionCache {
+    // Keep the normal, scan-free path for rooms without thread activity.
+    pub(crate) async fn note_threads(&self, room: &Room) {
+        let mut rooms = self.rooms.lock().await;
+        let entry = rooms.entry(room.room_id().to_owned()).or_default();
+        if !entry.has_threads {
+            entry.has_threads = true;
+            entry.cached = None;
+        }
+    }
+
     pub(crate) async fn invalidate<'a>(&self, ids: impl IntoIterator<Item = &'a OwnedRoomId>) {
         let mut rooms = self.rooms.lock().await;
         for id in ids {
@@ -335,7 +360,7 @@ impl UnreadProjectionCache {
             return base;
         }
         self.load_handled_calls(room).await;
-        let (result, handled_calls) = {
+        let (result, handled_calls, has_threads) = {
             let mut rooms = self.rooms.lock().await;
             let entry = rooms.entry(room.room_id().to_owned()).or_default();
             if entry
@@ -356,12 +381,13 @@ impl UnreadProjectionCache {
                 } else {
                     VecDeque::new()
                 },
+                entry.has_threads,
             )
         };
         result
             .get_or_init(|| async {
                 let rss = RssFilter::for_room(room).await;
-                if rss.is_none() && handled_calls.is_empty() {
+                if !has_threads && rss.is_none() && handled_calls.is_empty() {
                     return base;
                 }
                 let attempt = tokio::time::timeout(Duration::from_secs(4), async {
@@ -414,6 +440,13 @@ mod tests {
     const ROOM: &str = "!test:example.org";
     const PEER: &str = "@peer:example.org";
     const CALL_ID: &str = "e2b097b1-7e21-483f-9daa-32e5d157604a";
+
+    #[test]
+    fn older_thread_notifications_do_not_relight_a_read_main_timeline() {
+        let base = RoomUnreadState { messages: 2, notifications: 1, ..Default::default() };
+        let scan = UnreadScan { complete: true, reached_main: true, ..Default::default() };
+        assert_eq!(scan.adjust(&base, 0), RoomUnreadState::default());
+    }
 
     fn event(event_type: &str, id: &str, ts: u64, content: serde_json::Value) -> serde_json::Value {
         json!({

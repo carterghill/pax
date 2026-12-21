@@ -5,8 +5,8 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     ruma::{
         events::{
-            room::message::OriginalSyncRoomMessageEvent, AnySyncMessageLikeEvent,
-            AnySyncTimelineEvent, SyncMessageLikeEvent,
+            room::message::{OriginalSyncRoomMessageEvent, Relation},
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
         },
         EventId, OwnedEventId,
     },
@@ -64,7 +64,7 @@ fn quoted_command(body: &str) -> bool {
         })
 }
 
-pub(super) fn original_message(event: &TimelineEvent) -> Option<OriginalSyncRoomMessageEvent> {
+pub(crate) fn original_message(event: &TimelineEvent) -> Option<OriginalSyncRoomMessageEvent> {
     match event.raw().deserialize().ok()? {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(message),
@@ -76,6 +76,37 @@ pub(super) fn original_message(event: &TimelineEvent) -> Option<OriginalSyncRoom
 pub(crate) struct Filter {
     bot_id: String,
     commands: HashMap<OwnedEventId, bool>,
+    parents: HashMap<OwnedEventId, Parent>,
+}
+
+#[derive(Clone)]
+enum Parent {
+    Article,
+    Reply(OwnedEventId),
+    Other,
+}
+
+// Match the announcement and article link checks in rssArticleCandidate.
+fn article_body(body: &str) -> bool {
+    use std::sync::LazyLock;
+    static ANNOUNCEMENT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)^new post in\s+.+?:\s+([\s\S]+)$").unwrap());
+    static LINK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"(?i)https?://[^\s<>"'\[\]()]+"#).unwrap());
+    let Some(parts) = ANNOUNCEMENT.captures(body.trim()) else {
+        return false;
+    };
+    let text = &parts[1];
+    !LINK.replace_all(text, "").trim().is_empty()
+        && LINK.find_iter(text).any(|link| {
+            reqwest::Url::parse(link.as_str().trim_end_matches(['.', ',', ';', ':'])).is_ok_and(
+                |url| {
+                    url.username().is_empty()
+                        && url.password().is_none()
+                        && (url.path() != "/" || url.query().is_some())
+                },
+            )
+        })
 }
 
 impl Filter {
@@ -83,17 +114,66 @@ impl Filter {
         Some(Self {
             bot_id: room_provider(room).await?.bot_user_id,
             commands: HashMap::new(),
+            parents: HashMap::new(),
         })
     }
 
     pub(crate) fn remember_commands(&mut self, events: &[TimelineEvent]) {
         for event in events {
             if let Some(message) = original_message(event) {
+                self.parents
+                    .insert(message.event_id.clone(), self.parent(&message));
                 if command_event(&message) {
                     self.commands.insert(message.event_id, true);
                 }
             }
         }
+    }
+
+    fn parent(&self, message: &OriginalSyncRoomMessageEvent) -> Parent {
+        match &message.content.relates_to {
+            Some(Relation::Thread(thread)) => Parent::Reply(thread.event_id.clone()),
+            Some(Relation::Reply(reply)) => Parent::Reply(reply.in_reply_to.event_id.clone()),
+            None if message.sender.as_str() == self.bot_id
+                && matches!(message.content.msgtype(), "m.text" | "m.notice" | "m.emote")
+                && article_body(message.content.body()) =>
+            {
+                Parent::Article
+            }
+            _ => Parent::Other,
+        }
+    }
+
+    // Pax also groups ordinary replies to feed announcements into the drawer.
+    // Only native m.thread relations can receive a Matrix thread receipt.
+    pub(crate) async fn thread_root(
+        &mut self,
+        room: &Room,
+        message: &OriginalSyncRoomMessageEvent,
+    ) -> Option<OwnedEventId> {
+        let mut parent = self.parent(message);
+        let mut visited = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let Parent::Reply(id) = parent else {
+                return None;
+            };
+            if !visited.insert(id.clone()) {
+                return None;
+            }
+            if !self.parents.contains_key(&id) {
+                let request = RequestConfig::new()
+                    .disable_retry()
+                    .timeout(Duration::from_secs(3));
+                let event = room.load_or_fetch_event(&id, Some(request)).await.ok()?;
+                let target = original_message(&event)?;
+                self.parents.insert(id.clone(), self.parent(&target));
+            }
+            parent = self.parents.get(&id)?.clone();
+            if matches!(parent, Parent::Article) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     async fn target_is_command(&mut self, room: &Room, target: &EventId) -> bool {
@@ -152,15 +232,19 @@ impl Filter {
     }
 }
 
-pub(crate) async fn hides_live_message(room: &Room, event: &OriginalSyncRoomMessageEvent) -> bool {
-    if !command_event(event) && reply_to_from_message_relation(&event.content.relates_to).is_none()
+pub(crate) async fn live_filter(
+    room: &Room,
+    event: &OriginalSyncRoomMessageEvent,
+) -> Option<Filter> {
+    if !command_event(event)
+        && !matches!(
+            event.content.relates_to,
+            Some(Relation::Reply(_) | Relation::Thread(_))
+        )
     {
-        return false;
+        return None;
     }
-    match Filter::for_room(room).await {
-        Some(mut filter) => filter.hides_message(room, event).await,
-        None => false,
-    }
+    Filter::for_room(room).await
 }
 
 pub(crate) async fn hides_live_confirmation(
@@ -287,12 +371,17 @@ mod tests {
         );
         assert_eq!(cache.snapshot(&room, 0).await, RoomUnreadState::default());
 
+        let friend = "@friend:example.org";
+        let legacy = event("$legacy", friend, "First", Some("$article"));
+        let nested = event("$nested", friend, "Second", Some("$legacy"));
+        let mut native = event("$native", friend, "Third", None);
+        native["content"]["m.relates_to"] = json!({"rel_type":"m.thread","event_id":"$article"});
         server
             .state
             .lock()
             .unwrap()
             .timeline
-            .extend([article, chat]);
+            .extend([article, legacy, nested, native, chat]);
         cache.invalidate([&room.room_id().to_owned()]).await;
         assert_eq!(cache.snapshot(&room, 2).await.messages, 2);
     }

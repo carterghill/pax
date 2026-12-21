@@ -6,7 +6,7 @@ import {
   sendFileMessage,
   sendFirstDirectMessage,
   sendMessage,
-  sendRssThreadReply,
+  sendThreadReply,
   uploadRoomFile,
   type MessageThreadTarget,
 } from "../api";
@@ -333,7 +333,7 @@ export function useComposerSubmit({
           });
           onCancelEdit?.();
         } else if (thread) {
-          const eventId = await sendRssThreadReply({ roomId, expectedDmPeerUserId, thread, ...content });
+          const eventId = await sendThreadReply({ roomId, expectedDmPeerUserId, thread, ...content });
           sentReply = {
             eventId,
             body: content.body,

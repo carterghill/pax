@@ -98,6 +98,7 @@ pub struct MessageReplyTo {
 pub struct MessageThreadSummary {
     pub count: u64,
     pub latest_event_id: Option<String>,
+    pub latest_sender: Option<String>,
     pub latest_timestamp: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore_list_revision: Option<u64>,

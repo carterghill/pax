@@ -15,13 +15,15 @@ import { useTheme } from "../../../theme/ThemeContext";
 import type { Message, RoomRedactionPolicy } from "../../../types/matrix";
 import { useIgnoredUsers } from "../../../context/IgnoredUsersContext";
 import { projectMessages } from "./ignoredUsers";
-import { getRssThreadReplies } from "../api";
+import { useResolveMemberLabel } from "../../../hooks/useResolveMemberLabel";
+import { replySnippetForMessage } from "./messageListUtils";
+import { getThreadReplies } from "../api";
 import type { SentThreadReply } from "../composer/useComposerSubmit";
-import { mergeThreadReplies, rssThreadReplyCount, type RssThread } from "./rssThreads";
+import { mergeThreadReplies, threadReplyCount, type RoomThread } from "./roomThreads";
 import "./rssThreadDrawer.css";
 
-interface RssThreadDrawerProps {
-  thread: RssThread;
+interface ThreadDrawerProps {
+  thread: RoomThread;
   roomId: string;
   roomName: string;
   expectedDmPeerUserId?: string;
@@ -44,7 +46,7 @@ interface RssThreadDrawerProps {
   privateReadOnly: boolean;
 }
 
-export default function RssThreadDrawer({
+export default function ThreadDrawer({
   thread,
   roomId,
   roomName,
@@ -66,14 +68,16 @@ export default function RssThreadDrawer({
   fromNotification = false,
   allowNotificationReceipt,
   privateReadOnly,
-}: RssThreadDrawerProps) {
+}: ThreadDrawerProps) {
   const { palette, spacing, typography } = useTheme();
   const { userIds: ignoredUsers, revision: ignoreListRevision } = useIgnoredUsers();
   const titleId = useId();
   const listRef = useRef<MessageListHandle>(null);
-  const highlightedReply = useRef<string | null>(null);
+  const [highlightedReply, setHighlightedReply] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const rootId = thread.root.eventId;
+  const includeArticleReplies = !!thread.article;
+  const { resolveMemberLabel } = useResolveMemberLabel(roomId);
   const [fetched, setFetched] = useState<Message[]>([]);
   const [live, setLive] = useState<Message[]>([]);
   const [edits, setEdits] = useState(new Map<string, MessageEditPayload>());
@@ -93,7 +97,7 @@ export default function RssThreadDrawer({
     setLoading(true);
     setLoadError(false);
     try {
-      const batch = await getRssThreadReplies({ roomId, eventId: rootId, from });
+      const batch = await getThreadReplies({ roomId, eventId: rootId, from, includeArticleReplies });
       if (loadLock.current !== request) return;
       setFetched((previous) => mergeThreadReplies(batch.messages, previous));
       setNextPage(batch.prevBatch);
@@ -105,7 +109,7 @@ export default function RssThreadDrawer({
         setLoading(false);
       }
     }
-  }, [roomId, rootId]);
+  }, [roomId, rootId, includeArticleReplies]);
 
   useEffect(() => {
     const opener = document.activeElement;
@@ -126,7 +130,7 @@ export default function RssThreadDrawer({
       listen<RoomMessagePayload>("room-message", ({ payload }) => {
         if (payload.roomId !== roomId) return;
         const msg = payload.message;
-        if (msg.threadRootId === rootId || (!msg.threadRootId && msg.replyTo?.eventId === rootId)) {
+        if (msg.threadRootId === rootId || (includeArticleReplies && !msg.threadRootId && msg.replyTo?.eventId === rootId)) {
           setLive((previous) => mergeThreadReplies(previous, [msg]));
         }
       }),
@@ -145,7 +149,7 @@ export default function RssThreadDrawer({
     return () => {
       for (const sub of subscriptions) void sub.then((stop) => stop(), () => {});
     };
-  }, [onClose, removeReply, roomId, rootId]);
+  }, [onClose, removeReply, roomId, rootId, includeArticleReplies]);
 
   const replies = useMemo(() => {
     // A synced attachment can arrive before the upload row has been reconciled.
@@ -166,22 +170,26 @@ export default function RssThreadDrawer({
   }, [edits, fetched, ignoredUsers, ignoreListRevision, live, reactions, removed, userId, windowReplies]);
 
   const sentReplies = replies.filter((reply) => !reply.eventId.startsWith("local:"));
-  const replyCount = nextPage === null ? sentReplies.length : rssThreadReplyCount(thread.root, sentReplies);
+  const replyCount = nextPage === null ? sentReplies.length : threadReplyCount(thread.root, sentReplies);
   useEffect(() => {
     onCountChange(rootId, replyCount);
   }, [onCountChange, replyCount, rootId]);
 
   useEffect(() => {
-    if (!jumpEventId || highlightedReply.current === jumpEventId
+    if (!jumpEventId || highlightedReply === jumpEventId
       || !replies.some((reply) => reply.eventId === jumpEventId)) return;
     const frame = requestAnimationFrame(() => {
-      highlightedReply.current = jumpEventId;
       listRef.current?.scrollToEventId(jumpEventId, true, fromNotification);
+      setHighlightedReply(jumpEventId);
     });
     return () => cancelAnimationFrame(frame);
-  }, [jumpEventId, replies, fromNotification]);
+  }, [jumpEventId, replies, fromNotification, highlightedReply]);
 
-  const title = thread.article.headline ?? thread.article.hostname;
+  const title = thread.article
+    ? thread.article.headline ?? thread.article.hostname
+    : thread.root.imageMediaRequest || thread.root.videoMediaRequest || thread.root.fileMediaRequest
+      ? replySnippetForMessage(thread.root)
+      : thread.root.body.trim() || replySnippetForMessage(thread.root);
   const latest = sentReplies.slice().reverse().find((message) => message.threadRootId === rootId);
   const summary = thread.root.threadSummary;
   const latestEventId = latest && latest.timestamp >= (summary?.latestTimestamp ?? 0)
@@ -242,7 +250,7 @@ export default function RssThreadDrawer({
             }}>
               <MessageSquare size={16} aria-hidden="true" /> Thread
             </h2>
-            <a
+            {thread.article ? <a
               href={thread.article.url}
               target="_blank"
               rel="noopener noreferrer"
@@ -259,7 +267,23 @@ export default function RssThreadDrawer({
               title={title}
             >
               {title} <ExternalLink size={12} aria-hidden="true" />
-            </a>
+            </a> : (
+              <div style={{
+                marginTop: spacing.unit * 2,
+                borderLeft: "3px solid " + palette.textSecondary,
+                paddingLeft: spacing.unit * 2,
+                overflowWrap: "anywhere",
+                fontSize: typography.fontSizeSmall,
+                color: palette.textSecondary,
+              }}>
+                <strong style={{ color: palette.textHeading }}>
+                  {resolveMemberLabel(thread.root.sender, thread.root.senderName)}
+                </strong>
+                <div style={{ whiteSpace: "pre-wrap", maxHeight: "15vh", overflowY: "auto" }}>
+                  {title}
+                </div>
+              </div>
+            )}
           </div>
           <button ref={closeRef} type="button" className="pax-rss-thread-button" aria-label="Close thread" onClick={onClose}>
             <X size={20} aria-hidden="true" />
@@ -275,12 +299,15 @@ export default function RssThreadDrawer({
         <MessageList
           ref={listRef}
           replyDrawer
+          replyRootId={rootId}
           messages={replies}
           loadingOlder={loading && nextPage !== undefined}
           initialLoading={nextPage === undefined && !loadError && replies.length === 0}
           hasOlder={typeof nextPage === "string"}
           isAtLatest
-          automaticReadBlocked={!fromNotification || !allowNotificationReceipt || replies.some((m) => m.decryptionFailed && m.sender !== userId)}
+          automaticReadBlocked={!allowNotificationReceipt || nextPage === undefined
+            || (!!jumpEventId && highlightedReply !== jumpEventId)
+            || replies.some((m) => m.decryptionFailed && m.sender !== userId)}
           privateReadOnly={privateReadOnly || replies.some((m) => m.decryptionFailed)}
           onLoadOlder={() => { if (nextPage) void load(nextPage); }}
           onLoadNewer={() => {}}

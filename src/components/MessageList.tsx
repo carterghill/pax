@@ -23,6 +23,8 @@ import MediaViewerModal, {
 } from "./MediaViewerModal";
 import { fileNameFromImageUrl } from "../utils/directImageUrl";
 import { useReadReceiptSender } from "../hooks/useReadReceiptSender";
+import { useUnreadThreads } from "../context/ThreadReadsContext";
+import { receiptTargets } from "../features/chat/messages/threadReads";
 import { useAcknowledgeVisibleCalls } from "../hooks/useAcknowledgeVisibleCalls";
 import { describeCall, formatCallDuration, projectCallHistory } from "../features/chat/messages/callHistory";
 import { timelinePaginationEdge } from "../features/chat/messages/timelinePagination";
@@ -34,7 +36,7 @@ import MessageRow, {
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import TimelineNoticeRow from "../features/chat/messages/TimelineNoticeRow";
 import type { RssArticleCandidate } from "../features/chat/messages/rssArticle";
-import { rssThreadReplyCount, type RssThread } from "../features/chat/messages/rssThreads";
+import { canStartThread, threadReplyCount, type RoomThread } from "../features/chat/messages/roomThreads";
 import {
   shouldShowHeader,
   getReplyThreadPreview,
@@ -58,12 +60,14 @@ export type MessageListHandle = {
 
 interface MessageListProps {
   messages: Message[];
-  rssArticles?: ReadonlyMap<string, RssThread>;
-  rssReplies?: ReadonlyMap<string, Message[]>;
-  activeRssThreadId?: string;
-  onOpenRssThread?: (root: Message, article: RssArticleCandidate) => void;
+  isRssRoom?: boolean;
+  threads?: ReadonlyMap<string, RoomThread>;
+  threadReplies?: ReadonlyMap<string, Message[]>;
+  activeThreadId?: string;
+  onOpenThread?: (root: Message, article?: RssArticleCandidate) => void;
   replyDrawer?: boolean;
-  rssReplyCounts?: ReadonlyMap<string, number>;
+  replyRootId?: string;
+  replyCounts?: ReadonlyMap<string, number>;
   loadingOlder: boolean;
   initialLoading: boolean;
   hasOlder: boolean;
@@ -125,12 +129,14 @@ const REACTION_POPOVER_IGNORE = ["[data-message-reaction-popover]"];
 const MessageList = forwardRef<MessageListHandle, MessageListProps>(function MessageList(
   {
     messages: timeline,
-    rssArticles,
-    rssReplies,
-    activeRssThreadId,
-    onOpenRssThread,
+    isRssRoom = false,
+    threads,
+    threadReplies,
+    activeThreadId,
+    onOpenThread,
     replyDrawer = false,
-    rssReplyCounts,
+    replyRootId,
+    replyCounts,
     loadingOlder,
     initialLoading,
     hasOlder,
@@ -540,22 +546,28 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   /*  Read receipts                                                    */
   /* ================================================================ */
 
-  const readingTail = !replyDrawer && isAtLatest && atBottom;
+  const unreadThreads = useUnreadThreads(threads ? roomId : null);
+  const readingTail = isAtLatest && atBottom;
   useEffect(() => {
     if (readingTail) setViewedNotification(null);
   }, [readingTail, viewedNotification]);
 
-  // Filtered events (such as a reaction after the last chat row) still belong
-  // to the server's timeline. At the bottom the receipt covers that head too.
-  const receiptTarget = readingTail ? latestEventId ?? readThroughEventId : viewedNotification;
+  // The room head can be a reply which the main timeline never displayed.
+  const separateThreads = isRssRoom || !!threads?.size || unreadThreads.size > 0;
+  const threadId = replyDrawer ? replyRootId : separateThreads ? "main" : undefined;
+  const targets = useMemo(() => receiptTargets(
+    timeline, threadId, readingTail, latestEventId, readThroughEventId, viewedNotification,
+  ), [timeline, threadId, readingTail, latestEventId, readThroughEventId, viewedNotification]);
   useReadReceiptSender(
     roomId,
     {
-      readThroughEventId: receiptTarget,
+      readThroughEventId: targets.eventId,
+      threadId,
+      localReply: targets.local,
       timeline,
-      readingTail: readingTail && !!latestEventId,
+      readingTail: readingTail && (!!latestEventId || !!threadId),
       latestPageRequestedAt,
-      blocked: initialLoading || automaticReadBlocked,
+      blocked: initialLoading || automaticReadBlocked || (replyDrawer && !replyRootId),
       privateOnly: privateReadOnly,
       alreadyAcknowledgedEventId: acknowledgedThrough,
     },
@@ -787,6 +799,11 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
       ? undefined
       : messages.find((m) => m.eventId === menu.openId);
 
+  const countReplies = (message: Message) => replyCounts?.get(message.eventId)
+    ?? threadReplyCount(message, threadReplies?.get(message.eventId) ?? []);
+  const threadActionAvailable = (message: Message) => !!onOpenThread
+    && !threads?.get(message.eventId)?.article && canStartThread(message, allowReply);
+
   const messageByEventId = useMemo(() => {
     const map = new Map<string, Message>();
     for (const m of messages) map.set(m.eventId, m);
@@ -823,7 +840,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     const message = messages[index];
     const previous = messages[index - 1] ?? null;
     const crossedUpgrade = previous?.historyRoomId && previous.historyRoomId !== message.historyRoomId;
-    return Boolean(crossedUpgrade || rssArticles?.has(message.eventId) || (previous && rssArticles?.has(previous.eventId)))
+    return Boolean(crossedUpgrade || threads?.has(message.eventId) || (previous && threads?.has(previous.eventId)))
       || shouldShowHeader(message, previous);
   };
   let membershipOffset = 0;
@@ -943,7 +960,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         {hasOlder
           ? loadingOlder
             ? "Loading older messages..."
-            : replyDrawer || rssArticles || hasUpgradeHistory || messages.some(isTimelineNotice) ? (
+            : replyDrawer || isRssRoom || threads?.size || hasUpgradeHistory || messages.some(isTimelineNotice) ? (
               <button type="button" onClick={loadOlderPreservingPosition} style={{
                 color: palette.textSecondary,
                 background: "none",
@@ -1035,13 +1052,13 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
           );
         }
         const isHistorical = !!msg.historyRoomId;
-        const article = isHistorical ? null : rssArticles?.get(msg.eventId)?.article ?? null;
+        const article = isHistorical ? null : threads?.get(msg.eventId)?.article ?? null;
         const showHeader = showsHeader(i);
         const canEdit = !isHistorical && messageAllowsEdit(msg, userId);
         const canDelete = !isHistorical && messageAllowsDelete(msg, userId, redactionPolicy);
         const showReplyButton =
           !isHistorical && allowReply && !msg.decryptionFailed && !msg.eventId.startsWith("local:");
-        const showOverflowMenu = !isHistorical && !msg.decryptionFailed && (canEdit || canDelete || canPinMessages);
+        const showOverflowMenu = !isHistorical && !msg.decryptionFailed && (canEdit || canDelete || canPinMessages || threadActionAvailable(msg));
         const canReact = !isHistorical && !msg.decryptionFailed && !msg.eventId.startsWith("local:");
         const showHoverActions =
           showReplyButton || canReact || showOverflowMenu;
@@ -1053,9 +1070,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
               msg={msg}
               selfUserId={userId}
               rssArticle={article}
-              rssReplyCount={article ? rssReplyCounts?.get(msg.eventId) ?? rssThreadReplyCount(msg, rssReplies?.get(msg.eventId) ?? []) : 0}
-              rssThreadOpen={msg.eventId === activeRssThreadId}
-              onOpenRssThread={onOpenRssThread}
+              replyCount={!isHistorical && onOpenThread ? countReplies(msg) : 0}
+              threadOpen={msg.eventId === activeThreadId}
+              threadUnread={!isHistorical && unreadThreads.has(msg.eventId)}
+              onOpenThread={onOpenThread}
               showHeader={showHeader}
               showReplyButton={showReplyButton}
               showOverflowMenu={showOverflowMenu}
@@ -1174,6 +1192,11 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
           canPin={canPinMessages}
           isPinned={pinnedSet.has(openMenuMsg.eventId)}
           canDelete={messageAllowsDelete(openMenuMsg, userId, redactionPolicy)}
+          hasThread={countReplies(openMenuMsg) > 0 || unreadThreads.has(openMenuMsg.eventId)}
+          onThread={threadActionAvailable(openMenuMsg) ? () => {
+            menu.setOpenId(null);
+            onOpenThread?.(openMenuMsg);
+          } : undefined}
           onEdit={() => {
             menu.setOpenId(null);
             onRequestEdit(openMenuMsg);

@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Pencil, Pin, Trash2 } from "lucide-react";
+import { MessageSquare, Pencil, Pin, Trash2 } from "lucide-react";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { PopoverFixedPos } from "./useActionBarPopover";
 
@@ -11,6 +11,8 @@ interface MessageActionMenuProps {
   canPin: boolean;
   isPinned: boolean;
   canDelete: boolean;
+  onThread?: () => void;
+  hasThread: boolean;
   onEdit: () => void;
   onPin: () => void;
   onUnpin: () => void;
@@ -29,6 +31,8 @@ export default function MessageActionMenu({
   canPin,
   isPinned,
   canDelete,
+  onThread,
+  hasThread,
   onEdit,
   onPin,
   onUnpin,
@@ -93,6 +97,20 @@ export default function MessageActionMenu({
             : "0 10px 36px rgba(0,0,0,0.45)",
       }}
     >
+      {onThread && (
+        <button
+          type="button"
+          role="menuitem"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onThread}
+          style={itemStyle}
+          onMouseEnter={onEnter}
+          onMouseLeave={onLeave}
+        >
+          <MessageSquare size={20} strokeWidth={2} />
+          {hasThread ? "Open thread" : "Start thread"}
+        </button>
+      )}
       {canEdit && (
         <button
           type="button"

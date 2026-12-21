@@ -1,11 +1,13 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clearRoomNotification } from "../features/chat/api";
+import { useThreadInbox, useUnreadThreads } from "../context/ThreadReadsContext";
 import UserAvatar from "./UserAvatar";
 import PresenceBadge from "./PresenceBadge";
 import { useDmPeerPresence } from "../context/DmPresenceContext";
 import {
   Hash,
+  MessageSquare,
   SquarePen,
   Rss,
   House,
@@ -412,6 +414,8 @@ function ChannelBlock({
   const isActive = activeRoomId === room.id;
   const hasUnread = isUnread(room.id);
   const badgeCount = roomBadgeCount(room);
+  const threadCount = useUnreadThreads(room.id).size;
+  const threadLabel = `${threadCount} unread thread${threadCount === 1 ? "" : "s"}`;
   const isHighlighted = isActive || hasUnread || badgeCount > 0;
   const { canShowInviteAvatar } = useMediaPreviewConfig();
   const hideInviteAvatar = room.membership === "invited" && !canShowInviteAvatar(room.id);
@@ -520,6 +524,14 @@ function ChannelBlock({
               </div>
             )}
           </div>
+          {threadCount > 0 && (
+            <span title={threadLabel} aria-label={threadLabel} role="img" style={{
+              display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0,
+              color: palette.accent, fontSize: typography.fontSizeSmall, fontWeight: 600,
+            }}>
+              <MessageSquare size={14} aria-hidden />{threadCount > 99 ? "99+" : threadCount}
+            </span>
+          )}
           {badgeCount > 0 && (
             <span
               aria-label={badgeLabel}
@@ -671,6 +683,7 @@ export default function RoomSidebar({
   onAddDiscoverServer,
 }: RoomSidebarProps) {
   const { palette, spacing, typography } = useTheme();
+  const { store: threadReads } = useThreadInbox();
   /** Sub-space id → expanded; absence means expanded (default open). */
   const [subSpaceExpanded, setSubSpaceExpanded] = useState<Record<string, boolean>>({});
   const [addServerOpen, setAddServerOpen] = useState(false);
@@ -1738,7 +1751,10 @@ export default function RoomSidebar({
               onClearInvite(roomContextMenu.roomId);
               return;
             }
-            await clearRoomNotification(roomContextMenu.roomId, userId);
+            const { roomId } = roomContextMenu;
+            const positions = threadReads.unreadPositions(roomId);
+            await clearRoomNotification(roomId, userId);
+            if (positions.length) threadReads.acknowledge(roomId, positions);
           }}
           isFavorite={roomContextMenu.isFavorite}
           onToggleFavorite={async () => {

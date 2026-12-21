@@ -186,6 +186,109 @@ impl RawUnreadMessages {
 
 pub type RawUnreadMessageCounts = Arc<Mutex<HashMap<OwnedRoomId, RawUnreadMessages>>>;
 
+// Only our own unthreaded receipts (explicit read-all) and receipts for a
+// particular root advance the thread inbox. A main receipt never does.
+pub(super) fn emit_thread_receipts(
+    app: &AppHandle,
+    room: &matrix_sdk::Room,
+    event: &SyncReceiptEvent,
+) {
+    for (id, by_type) in &event.content.0 {
+        for (kind, users) in by_type {
+            if !matches!(
+                kind,
+                SyncedReceiptType::Read | SyncedReceiptType::ReadPrivate
+            ) {
+                continue;
+            }
+            let Some(receipt) = users.get(room.own_user_id()) else {
+                continue;
+            };
+            let root = match &receipt.thread {
+                ReceiptThread::Thread(root) => Some(root),
+                ReceiptThread::Unthreaded => None,
+                _ => continue,
+            };
+            let _ = app.emit(
+                "room-thread-receipt",
+                serde_json::json!({
+                    "userId": room.own_user_id(), "roomId": room.room_id(),
+                    "eventId": id, "rootId": root,
+                }),
+            );
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPosition {
+    root_id: Option<OwnedEventId>,
+    event_id: OwnedEventId,
+    timestamp: Option<u64>,
+}
+
+/// Seed collapsed threads from saved Matrix receipts. Use the target event's
+/// time, never the later time at which a user opened an older notification.
+#[tauri::command]
+pub async fn get_thread_read_positions(
+    state: State<'_, Arc<AppState>>,
+    room_id: String,
+    expected_user_id: String,
+    root_ids: Vec<String>,
+) -> Result<Vec<ThreadPosition>, String> {
+    let client = get_client(&state).await?;
+    let room = resolve_room(&client, &room_id)?;
+    if room.own_user_id().as_str() != expected_user_id || root_ids.len() > 128 {
+        return Err("Invalid thread read request".into());
+    }
+    let mut targets = Vec::new();
+    let mut scopes = vec![(None, ReceiptThread::Unthreaded)];
+    for id in root_ids {
+        let root = EventId::parse(id).map_err(|_| "Invalid thread ID")?;
+        scopes.push((Some(root.clone()), ReceiptThread::Thread(root)));
+    }
+    for (root, scope) in scopes {
+        for kind in [SyncedReceiptType::Read, SyncedReceiptType::ReadPrivate] {
+            if let Some((event_id, _)) = room
+                .load_user_receipt(kind, &scope, room.own_user_id())
+                .await
+                .map_err(|e| fmt_error_chain(&e))?
+            {
+                targets.push((root.clone(), event_id));
+            }
+        }
+    }
+    Ok(stream::iter(targets)
+        .map(|(root_id, event_id)| {
+            let room = room.clone();
+            async move {
+                let config = matrix_sdk::config::RequestConfig::new()
+                    .disable_retry()
+                    .timeout(std::time::Duration::from_secs(3));
+                let timestamp = room
+                    .load_or_fetch_event(&event_id, Some(config))
+                    .await
+                    .ok()
+                    .and_then(|event| {
+                        event
+                            .raw()
+                            .get_field::<u64>("origin_server_ts")
+                            .ok()
+                            .flatten()
+                    });
+                ThreadPosition {
+                    root_id,
+                    event_id,
+                    timestamp,
+                }
+            }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await)
+}
+
 pub(super) async fn apply_synced_receipts(
     room: &matrix_sdk::Room,
     event: &SyncReceiptEvent,
@@ -351,6 +454,7 @@ async fn apply_room_read_receipt(
     event_id: OwnedEventId,
     as_public: bool,
     at_latest: bool,
+    scope: ReceiptThread,
 ) -> Result<(), String> {
     let receipt_type = if as_public {
         ReceiptType::Read
@@ -358,6 +462,14 @@ async fn apply_room_read_receipt(
         ReceiptType::ReadPrivate
     };
 
+    // Drawer receipts never advance the room counters or its manual unread flag.
+    if matches!(scope, ReceiptThread::Thread(_)) {
+        return room
+            .send_single_receipt(receipt_type, scope, event_id)
+            .await
+            .map_err(|e| format!("Failed to send thread receipt: {}", fmt_error_chain(&e)));
+    }
+    let main = scope == ReceiptThread::Main;
     let position = counts.lock().await.get(room.room_id()).and_then(|raw| {
         raw.position(&event_id)
             .or_else(|| at_latest.then(|| raw.received()))
@@ -368,7 +480,7 @@ async fn apply_room_read_receipt(
         None
     };
     if let Err(error) = room
-        .send_single_receipt(receipt_type, ReceiptThread::Unthreaded, event_id.clone())
+        .send_single_receipt(receipt_type, scope, event_id.clone())
         .await
     {
         if let Some(op) = operation {
@@ -380,6 +492,15 @@ async fn apply_room_read_receipt(
         ));
     }
 
+    // The SDK clears this flag automatically only for unthreaded receipts.
+    if main && at_latest && room.is_marked_unread() {
+        if let Err(error) = room.set_unread_flag(false).await {
+            if let Some(op) = operation {
+                super::unavailable_messages::finish_read(reads, room, op, None).await;
+            }
+            return Err(fmt_error_chain(&error));
+        }
+    }
     let remaining = {
         let mut counts = counts.lock().await;
         let raw = counts.entry(room.room_id().to_owned()).or_default();
@@ -402,9 +523,7 @@ async fn apply_room_read_receipt(
 /// server and syncs the read state across the user's own devices but is NEVER
 /// federated (per MSC2285 / the spec's privacy guarantees).
 ///
-/// Both receipt types also clear the MSC2867 "marked unread" flag as a side effect
-/// when the thread is `Unthreaded`.  We only ever send unthreaded receipts here —
-/// thread-scoped read state is a future concern.
+/// Room timelines and thread drawers use separate receipts.
 #[tauri::command]
 pub async fn send_room_read_receipt(
     state: State<'_, Arc<AppState>>,
@@ -413,9 +532,20 @@ pub async fn send_room_read_receipt(
     event_id: String,
     as_public: bool,
     at_latest: Option<bool>,
+    thread_id: Option<String>,
+    expected_user_id: String,
 ) -> Result<(), String> {
     let client = get_client(&state).await?;
+    if client.user_id().map(|id| id.as_str()) != Some(expected_user_id.as_str()) {
+        return Err("The signed-in account changed.".into());
+    }
     let room = resolve_room(&client, &room_id)?;
+    let scope = match thread_id.as_deref() {
+        None => ReceiptThread::Unthreaded,
+        Some("main") => ReceiptThread::Main,
+        Some(root) => ReceiptThread::Thread(EventId::parse(root).map_err(|_| "Invalid thread ID")?),
+    };
+    let thread_only = matches!(scope, ReceiptThread::Thread(_));
 
     let event_id = EventId::parse(&event_id).map_err(|e| format!("Invalid event ID: {e}"))?;
 
@@ -426,8 +556,12 @@ pub async fn send_room_read_receipt(
         event_id,
         as_public,
         at_latest.unwrap_or(true),
+        scope,
     )
     .await?;
+    if thread_only {
+        return Ok(());
+    }
     state
         .unread_projection
         .invalidate([&room.room_id().to_owned()])
@@ -437,7 +571,7 @@ pub async fn send_room_read_receipt(
     cache.insert(room.room_id().to_owned(), snapshot.clone());
     drop(cache);
     #[cfg(desktop)]
-    if snapshot.notifications == 0 && snapshot.mentions == 0 {
+    if thread_id.is_none() && snapshot.notifications == 0 && snapshot.mentions == 0 {
         super::notifications::desktop::dismiss_rooms(&app, &[room.room_id().to_owned()]);
     }
     let _ = app.emit(
@@ -600,6 +734,67 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn thread_receipts_are_scoped_and_do_not_acknowledge_the_main_room() {
+        let server = Server::start().await;
+        let dir = TestDir::new();
+        server.state.lock().unwrap().joined_test_room = true;
+        let sdk = client(
+            &server.home,
+            &dir.0,
+            SavedSession {
+                user_id: USER.into(),
+                device_id: "THREAD".into(),
+                access_token: "token".into(),
+                refresh_token: None,
+            },
+        )
+        .await;
+        let id = room_id!("!test:example.org");
+        let room = sdk.get_room(id).unwrap();
+        let pending = PendingUnavailableReads::default();
+        let raw = RawUnreadMessageCounts::default();
+        raw.lock()
+            .await
+            .entry(id.to_owned())
+            .or_default()
+            .record_message();
+        let root = EventId::parse("$article").unwrap();
+        apply_room_read_receipt(
+            &room,
+            &raw,
+            &pending,
+            EventId::parse("$reply").unwrap(),
+            false,
+            true,
+            ReceiptThread::Thread(root),
+        )
+        .await
+        .unwrap();
+        assert_eq!(raw.lock().await[id].count(), 1);
+        assert!(pending.lock().await.is_empty());
+        apply_room_read_receipt(
+            &room,
+            &raw,
+            &pending,
+            EventId::parse("$chat").unwrap(),
+            false,
+            true,
+            ReceiptThread::Main,
+        )
+        .await
+        .unwrap();
+        assert_eq!(raw.lock().await[id].count(), 0);
+        let state = server.state.lock().unwrap();
+        let scopes: Vec<_> = state
+            .requests
+            .iter()
+            .filter(|(_, path, _)| path.contains("/receipt/m.read.private/"))
+            .map(|(_, _, body)| body["thread_id"].clone())
+            .collect();
+        assert_eq!(scopes, [json!("$article"), json!("main")]);
+    }
+
+    #[tokio::test]
     async fn opening_a_message_clears_local_and_synced_badges() {
         let server = Server::start().await;
         let dir = TestDir::new();
@@ -625,9 +820,17 @@ mod tests {
         let pending = PendingUnavailableReads::default();
         let raw = RawUnreadMessageCounts::default();
         assert_eq!(RoomUnreadState::from_room_with_raw(&room, 0).mentions, 1);
-        apply_room_read_receipt(&room, &raw, &pending, event_id.clone(), false, true)
-            .await
-            .unwrap();
+        apply_room_read_receipt(
+            &room,
+            &raw,
+            &pending,
+            event_id.clone(),
+            false,
+            true,
+            ReceiptThread::Unthreaded,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             apply_pending(
                 RoomUnreadState::from_room_with_raw(&room, 0),

@@ -6,7 +6,7 @@ import { useRoomPinnedEventIds } from "../hooks/useRoomPinnedEventIds";
 import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Hash, Rss, Search, UserPlus, Users } from "lucide-react";
+import { ArrowLeft, Hash, MessageSquare, Rss, Search, UserPlus, Users } from "lucide-react";
 import DmCallButtons from "../components/DmCallButtons";
 import { RssFeedStatusPanel, RssFeedStatusToggle, useRssFeedStatus } from "../components/RssFeedStatus";
 import NavBackButton from "../components/NavBackButton";
@@ -38,10 +38,12 @@ import EncryptionSettingsPanel from "../components/EncryptionSettingsPanel";
 import Dialog from "../components/Dialog";
 import { useEncryption } from "../context/EncryptionContext";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
-import RssThreadDrawer from "../features/chat/messages/RssThreadDrawer";
-import type { RssArticleCandidate } from "../features/chat/messages/rssArticle";
-import { rssThreadReplyCount, type RssThread } from "../features/chat/messages/rssThreads";
-import { useRssThreads } from "../features/chat/messages/useRssThreads";
+import ThreadDrawer from "../features/chat/messages/ThreadDrawer";
+import { rssArticleCandidate, type RssArticleCandidate } from "../features/chat/messages/rssArticle";
+import { getRoomMessage } from "../features/chat/api";
+import { threadReplyCount, type RoomThread } from "../features/chat/messages/roomThreads";
+import { useRoomThreads } from "../features/chat/messages/useRoomThreads";
+import { useObserveThreads, useUnreadThreads } from "../context/ThreadReadsContext";
 import { recentRssList, subscribeToRssLists } from "../features/rss/api";
 
 const MIN_USER_MENU_WIDTH = 180;
@@ -263,10 +265,14 @@ export default function ChatView({
   );
   const getRssSubscriptions = useCallback(() => recentRssList(rssRoomId, rssBot), [rssRoomId, rssBot]);
   const rssSubscriptions = useSyncExternalStore(subscribeToRssLists, getRssSubscriptions);
-  const rssThreads = useRssThreads(rssRoomId, rssProvider, messages, rssSubscriptions);
+  const threadRoomId = isDraft ? null : activeRoom?.id ?? null;
+  const roomThreads = useRoomThreads(threadRoomId, rssProvider, messages, rssSubscriptions);
+  useObserveThreads(threadRoomId, roomThreads.threads, roomThreads.replies, userId, ignoredUsers);
+  const unreadThreads = useUnreadThreads(threadRoomId);
+  const unreadLabel = `${unreadThreads.size} unread thread${unreadThreads.size === 1 ? "" : "s"}`;
   const timeline = useMemo(
-    () => history.messages.length ? history.messages.concat(rssThreads.visibleMessages) : rssThreads.visibleMessages,
-    [history.messages, rssThreads.visibleMessages],
+    () => history.messages.length ? history.messages.concat(roomThreads.visibleMessages) : roomThreads.visibleMessages,
+    [history.messages, roomThreads.visibleMessages],
   );
   const rssPanelId = useId();
   const rssButtonRef = useRef<HTMLButtonElement>(null);
@@ -330,7 +336,7 @@ export default function ChatView({
   }, [memberMenu]);
   const [selectedThread, setSelectedThread] = useState<{
     roomId: string;
-    thread: RssThread;
+    thread: RoomThread;
     jumpEventId?: string;
     fromNotification?: boolean;
   } | null>(null);
@@ -339,37 +345,61 @@ export default function ChatView({
     ignoredUsers: ReadonlySet<string>;
     counts: Map<string, number>;
   } | null>(null);
-  const activeThread = selectedThread && selectedThread.roomId === rssRoomId
-    && selectedThread.thread.root.sender === rssProvider?.botUserId
+  const activeThread = selectedThread && selectedThread.roomId === threadRoomId
+    && (!selectedThread.thread.article || selectedThread.thread.root.sender === rssProvider?.botUserId)
     && !ignoredUsers.has(selectedThread.thread.root.sender)
     ? {
       ...selectedThread.thread,
-      root: rssThreads.articles.get(selectedThread.thread.root.eventId)?.root ?? selectedThread.thread.root,
+      root: roomThreads.threads.get(selectedThread.thread.root.eventId)?.root
+        ?? messages.find(m => m.eventId === selectedThread.thread.root.eventId) ?? selectedThread.thread.root,
     }
     : null;
   const closeThread = useCallback(() => setSelectedThread(null), []);
-  const openThread = useCallback((root: Message, article: RssArticleCandidate, jumpEventId?: string, fromNotification = false) => {
-    if (rssRoomId) setSelectedThread({ roomId: rssRoomId, thread: { root, article }, jumpEventId, fromNotification });
-  }, [rssRoomId]);
+  const openThread = useCallback((root: Message, article?: RssArticleCandidate, jumpEventId?: string, fromNotification = false) => {
+    if (threadRoomId) setSelectedThread({ roomId: threadRoomId, thread: { root, article }, jumpEventId, fromNotification });
+  }, [threadRoomId]);
+  const [failedRoot, setFailedRoot] = useState<string | null>(null);
+  const [openingRoot, setOpeningRoot] = useState<string | null>(null);
+  const openUnreadThread = async () => {
+    const id = [...unreadThreads].find(id => id !== failedRoot) ?? failedRoot;
+    if (!threadRoomId || !id || openingRoot) return;
+    const thread = roomThreads.threads.get(id);
+    if (thread) {
+      setFailedRoot(null);
+      openThread(thread.root, thread.article);
+      return;
+    }
+    // A busy room can push the original message and all its replies out of the window.
+    setOpeningRoot(id);
+    const root = await getRoomMessage({ roomId: threadRoomId, eventId: id }).catch(() => null);
+    const article = root && rssArticleCandidate(root, rssProvider, rssSubscriptions);
+    setOpeningRoot(null);
+    if (root && !root.threadRootId && !ignoredUsers.has(root.sender)) {
+      setFailedRoot(null);
+      openThread(root, article ?? undefined);
+    } else {
+      setFailedRoot(id);
+    }
+  };
   const updateThreadCount = useCallback((eventId: string, count: number) => {
-    if (!rssRoomId) return;
+    if (!threadRoomId) return;
     setThreadCounts((previous) => {
-      const counts = previous?.roomId === rssRoomId && previous.ignoredUsers === ignoredUsers
+      const counts = previous?.roomId === threadRoomId && previous.ignoredUsers === ignoredUsers
         ? previous.counts : undefined;
       if (counts?.get(eventId) === count) return previous;
-      return { roomId: rssRoomId, ignoredUsers, counts: new Map(counts).set(eventId, count) };
+      return { roomId: threadRoomId, ignoredUsers, counts: new Map(counts).set(eventId, count) };
     });
-  }, [rssRoomId, ignoredUsers]);
+  }, [threadRoomId, ignoredUsers]);
   const replyCounts = useMemo(() => {
-    if (threadCounts?.roomId !== rssRoomId || threadCounts.ignoredUsers !== ignoredUsers) return undefined;
+    if (threadCounts?.roomId !== threadRoomId || threadCounts.ignoredUsers !== ignoredUsers) return undefined;
     const counts = new Map<string, number>();
     for (const [id, count] of threadCounts.counts) {
-      const thread = rssThreads.articles.get(id);
-      const loadedCount = thread ? rssThreadReplyCount(thread.root, rssThreads.replies.get(id) ?? []) : 0;
+      const thread = roomThreads.threads.get(id);
+      const loadedCount = thread ? threadReplyCount(thread.root, roomThreads.replies.get(id) ?? []) : 0;
       counts.set(id, activeThread?.root.eventId === id ? count : Math.max(count, loadedCount));
     }
     return counts;
-  }, [activeThread?.root.eventId, rssRoomId, rssThreads, threadCounts, ignoredUsers]);
+  }, [activeThread?.root.eventId, threadRoomId, roomThreads, threadCounts, ignoredUsers]);
   const [pinnedMenuOpen, setPinnedMenuOpen] = useState(false);
   const [searchRoom, setSearchRoom] = useState<string | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -398,8 +428,8 @@ export default function ChatView({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<MessageListHandle>(null);
-  const threadSnapshotRef = useRef(rssThreads);
-  threadSnapshotRef.current = rssThreads;
+  const threadSnapshotRef = useRef(roomThreads);
+  threadSnapshotRef.current = roomThreads;
   const messagesSnapshotRef = useRef<Message[]>([]);
   messagesSnapshotRef.current = useMemo(
     () => history.messages.length ? history.messages.concat(messages) : messages,
@@ -463,10 +493,21 @@ export default function ChatView({
     setReplyDraft(msg);
   }, []);
 
+  // A search or pin can load a reply before its original message arrives.
+  const [pendingThreadJump, setPendingThreadJump] = useState<{
+    roomId: string; eventId: string; highlight: boolean; fromNotification: boolean;
+  } | null>(null);
   const scrollToMessage = useCallback((eventId: string, highlight = false, fromNotification = false) => {
-    const { articles, rootByReply } = threadSnapshotRef.current;
+    const { threads, rootByReply, resolving } = threadSnapshotRef.current;
     const rootId = rootByReply.get(eventId);
-    const thread = rootId ? articles.get(rootId) : undefined;
+    const thread = rootId ? threads.get(rootId) : undefined;
+    if (!thread && resolving && threadRoomId && messagesSnapshotRef.current.some(
+      m => m.eventId === eventId && m.threadRootId && !m.historyRoomId,
+    )) {
+      setPendingThreadJump({ roomId: threadRoomId, eventId, highlight, fromNotification });
+      return;
+    }
+    setPendingThreadJump(null);
     if (thread) {
       messageListRef.current?.scrollToEventId(thread.root.eventId);
       openThread(thread.root, thread.article, eventId, fromNotification);
@@ -474,7 +515,16 @@ export default function ChatView({
       if (fromNotification) closeThread();
       messageListRef.current?.scrollToEventId(eventId, highlight, fromNotification);
     }
-  }, [openThread, closeThread]);
+  }, [openThread, closeThread, threadRoomId]);
+
+  useEffect(() => {
+    if (!pendingThreadJump) return;
+    if (pendingThreadJump.roomId !== threadRoomId) {
+      setPendingThreadJump(null);
+    } else if (!roomThreads.resolving || roomThreads.rootByReply.has(pendingThreadJump.eventId)) {
+      scrollToMessage(pendingThreadJump.eventId, pendingThreadJump.highlight, pendingThreadJump.fromNotification);
+    }
+  }, [pendingThreadJump, threadRoomId, roomThreads, scrollToMessage]);
 
   const handleReplyPreviewClick = useCallback(
     (eventId: string, sourceRoomId?: string) => {
@@ -695,6 +745,17 @@ export default function ChatView({
         caption={caption}
         style={rssFeed ? { flex: "0 1 auto", maxWidth: "55%" } : undefined}
       />
+      {unreadThreads.size > 0 && (
+        <button type="button" className="inbox-icon" onClick={openUnreadThread}
+          disabled={!!openingRoot || (!!rssRoomId && !rssProvider)}
+          title={failedRoot && unreadThreads.has(failedRoot) ? "Couldn’t load that thread. Try again." : unreadLabel}
+          aria-label={`Open next unread thread (${unreadLabel})`}
+          style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, color: palette.accent,
+            padding: spacing.unit, fontSize: typography.fontSizeSmall, fontWeight: 600 }}>
+          <MessageSquare size={16} aria-hidden />
+          {openingRoot ? "…" : isMobile ? unreadThreads.size : unreadLabel}
+        </button>
+      )}
       {rssFeed && (
         <>
           <span aria-hidden="true" style={{
@@ -875,11 +936,12 @@ export default function ChatView({
           <MessageList
             ref={messageListRef}
             messages={timeline}
-            rssArticles={rssRoomId ? rssThreads.articles : undefined}
-            rssReplies={rssThreads.replies}
-            rssReplyCounts={replyCounts}
-            activeRssThreadId={activeThread?.root.eventId}
-            onOpenRssThread={rssRoomId ? openThread : undefined}
+            threads={roomThreads.threads}
+            isRssRoom={!!rssRoomId}
+            threadReplies={roomThreads.replies}
+            replyCounts={replyCounts}
+            activeThreadId={activeThread?.root.eventId}
+            onOpenThread={openThread}
             loadingOlder={loadingOlder || history.loading}
             initialLoading={initialLoading}
             hasOlder={hasOlder || history.hasOlder}
@@ -888,7 +950,7 @@ export default function ChatView({
             isAtLatest={isAtLatest}
             latestEventId={latestEventId}
             latestPageRequestedAt={latestPageRequestedAt}
-            automaticReadBlocked={!initialFetchFinished || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread}
+            automaticReadBlocked={!initialFetchFinished || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread || roomThreads.resolving}
             privateReadOnly={unavailable.privateOnly}
             acknowledgedThrough={unavailable.acknowledgedThrough}
             onLoadOlder={hasOlder ? loadOlder : history.loadOlder}
@@ -954,7 +1016,7 @@ export default function ChatView({
             />
           </div>
           {activeThread && (
-            <RssThreadDrawer
+            <ThreadDrawer
               key={activeThread.root.eventId}
               thread={activeThread}
               roomId={activeRoom.id}
@@ -963,9 +1025,9 @@ export default function ChatView({
               userId={userId}
               userName={selfProfile.displayName}
               userAvatar={selfProfile.avatarUrl}
-              windowReplies={rssThreads.replies.get(activeThread.root.eventId) ?? NO_THREAD_REPLIES}
+              windowReplies={roomThreads.replies.get(activeThread.root.eventId) ?? NO_THREAD_REPLIES}
               composerPermission={
-                canSendMessages === null
+                activeRoom.upgradePending ? "forbidden" : canSendMessages === null
                   ? "loading"
                   : canSendMessages ? "allowed" : "forbidden"
               }

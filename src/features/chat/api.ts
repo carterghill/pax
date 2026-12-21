@@ -135,17 +135,17 @@ export function getRoomMessage(request: MessageEventRequest): Promise<Message | 
   return invoke("get_room_message", invokeArgs(request));
 }
 
-export function getRssThreadReplies(request: MessageEventRequest & { from?: string | null }): Promise<MessageBatch> {
-  return invoke("get_rss_thread_replies", { ...request, from: request.from ?? null });
+export function getThreadReplies(request: MessageEventRequest & { includeArticleReplies: boolean; from?: string | null }): Promise<MessageBatch> {
+  return invoke("get_thread_replies", { ...request, from: request.from ?? null });
 }
 
-export function sendRssThreadReply(request: {
+export function sendThreadReply(request: {
   expectedDmPeerUserId?: string;
   roomId: string;
   thread: MessageThreadTarget;
   body: string;
 } & MessageFormatting): Promise<string> {
-  return invoke("send_rss_thread_reply", invokeArgs(request));
+  return invoke("send_thread_reply", invokeArgs(request));
 }
 
 export function sendMessage(request: SendMessageRequest): Promise<void> {

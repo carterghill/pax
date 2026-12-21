@@ -104,6 +104,7 @@ pub(super) fn thread_summary_from_bundle(bundle: &BundledThread) -> MessageThrea
         count: bundle.count.into(),
         ignore_list_revision: None,
         latest_event_id: bundle.latest_event.get_field("event_id").ok().flatten(),
+        latest_sender: bundle.latest_event.get_field("sender").ok().flatten(),
         latest_timestamp: bundle
             .latest_event
             .get_field("origin_server_ts")

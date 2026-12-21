@@ -78,6 +78,14 @@ Open their profile and choose **Verify**, or select the shield in an encrypted d
 
 Encrypted chats show a warning when a member’s known identity changes or a previous verification is lost. Choose **Review** to check their current fingerprint. A reset can be legitimate, but if the fingerprint differs or you cannot confirm the change, close the dialog and avoid sharing sensitive information. Closing the dialog leaves the warning in place. The warning itself does not block sending.
 
+## Room threads
+
+Open a message's three-dot menu and choose **Start thread**. Send the first reply to create the thread. Select the reply count under a message or choose **Open thread** to continue the discussion. The regular **Reply** button keeps replies in the main conversation, except on RSS articles.
+
+Reading to the bottom of a room clears the main conversation. The speech bubble beside the room name counts threads with unread replies. Select the bubble in the room header to open an unread thread, even if the original message has scrolled out of view. Reading to the bottom of that thread clears its indicator. To clear the conversation and all its threads together, right-click the room and choose **Mark room as read**.
+
+Native Matrix threads use separate read receipts and respect your public receipt setting. Pax also groups ordinary replies to articles into threads. For those replies, Pax remembers which ones you have read on this device.
+
 ## Unavailable encrypted messages
 
 Encrypted events that cannot currently be decrypted remain in the timeline as **Message unavailable on this device**, with their sender and timestamp. Opening a chat with such messages shows a notice rather than silently hiding a reply.
@@ -85,7 +93,7 @@ Encrypted events that cannot currently be decrypted remain in the timeline as **
 - **Clear notification** sends a private Matrix read receipt through the newest observed server event, independently of decryption. It clears the room, sidebar and tray counts without publishing a read receipt. The placeholders remain, and new incoming messages still notify normally. Jump to recent first if viewing older history.
 - **Try recovery** opens the existing encryption recovery controls. Restored keys replace the placeholders with readable content.
 - **Ignore** hides the warning for that conversation on this device, including after reopening it or restarting Pax. It does not clear notifications or remove message placeholders.
-- Selecting a room with a red badge clears its notification, including when the room is already open. You can also right-click a room and choose **Clear notification**. Tapping an Android message notification opens the originating room at that message.
+- Selecting a room with a red badge clears its notification, including when the room is already open. When threads are unread, opening the room leaves them unread. Right-click a room and choose **Mark room as read** to clear everything. Tapping an Android message notification opens the originating room at that message.
 
 Unacknowledged unavailable incoming messages block automatic read receipts. A timeline containing unavailable messages uses private receipts even when public receipts are enabled. Acknowledged event IDs are stored in private room account data and survive reopening the chat or using another installation. No message contents or encryption keys are stored in that record.
 

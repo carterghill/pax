@@ -5,18 +5,18 @@ import type { Message, RssProvider } from "../../../types/matrix";
 import type { RoomFeedSubscription } from "../../rss/api";
 import { useIgnoredUsers } from "../../../context/IgnoredUsersContext";
 import { rssArticleCandidate } from "./rssArticle";
-import { partitionRssTimeline, type RssThread } from "./rssThreads";
+import { partitionRoomTimeline, type RoomThread } from "./roomThreads";
 
 const empty = new Map<string, Message | null>();
 
-export function useRssThreads(
+export function useRoomThreads(
   roomId: string | null,
   provider: RssProvider | undefined,
   messages: Message[],
   subscriptions?: readonly RoomFeedSubscription[],
 ) {
   const { userIds: ignoredUsers, revision } = useIgnoredUsers();
-  const key = roomId && provider ? JSON.stringify([roomId, provider.botUserId, revision]) : null;
+  const key = roomId ? JSON.stringify([roomId, provider?.botUserId, revision]) : null;
   const [loaded, setLoaded] = useState<{ key: string; messages: Map<string, Message | null> } | null>(null);
   const extraMessages = loaded?.key === key ? loaded.messages : empty;
 
@@ -25,11 +25,11 @@ export function useRssThreads(
     const byId = new Set(messages.map((message) => message.eventId));
     const missingIds = new Set<string>();
     for (const message of messages) {
-      const id = message.threadRootId ?? message.replyTo?.eventId;
+      const id = message.threadRootId ?? (provider ? message.replyTo?.eventId : undefined);
       if (id && !byId.has(id) && !extraMessages.has(id)) missingIds.add(id);
     }
     return [...missingIds].slice(0, 4);
-  }, [extraMessages, key, messages]);
+  }, [extraMessages, key, messages, provider]);
 
   // Replies and their roots can end up in separate timeline pages.
   const lookup = JSON.stringify(missing);
@@ -66,22 +66,20 @@ export function useRssThreads(
   }, [key, roomId]);
 
   return useMemo(() => {
-    const articles = new Map<string, RssThread>();
-    if (!key || !provider) {
-      return { articles, ...partitionRssTimeline(messages, articles) };
-    }
-    const add = (root: Message) => {
-      const article = ignoredUsers.has(root.sender) ? null : rssArticleCandidate(root, provider, subscriptions);
-      if (article) {
-        articles.set(root.eventId, { root, article });
-      } else {
-        articles.delete(root.eventId);
-      }
-    };
+    const articles = new Map<string, RoomThread>();
+    const roots = new Map<string, Message>();
     for (const message of extraMessages.values()) {
-      if (message) add(message);
+      if (message && !ignoredUsers.has(message.sender)) roots.set(message.eventId, message);
     }
-    for (const message of messages) add(message);
-    return { articles, ...partitionRssTimeline(messages, articles, extraMessages) };
-  }, [extraMessages, ignoredUsers, key, messages, provider, subscriptions]);
+    if (provider) {
+      const add = (root: Message) => {
+        const article = ignoredUsers.has(root.sender) ? null : rssArticleCandidate(root, provider, subscriptions);
+        if (article) articles.set(root.eventId, { root, article });
+        else articles.delete(root.eventId);
+      };
+      for (const root of roots.values()) add(root);
+      for (const message of messages) add(message);
+    }
+    return { resolving: missing.length > 0, ...partitionRoomTimeline(messages, articles, roots) };
+  }, [extraMessages, ignoredUsers, messages, provider, subscriptions, missing.length]);
 }

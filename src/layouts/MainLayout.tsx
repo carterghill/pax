@@ -23,6 +23,7 @@ import { useCallNotifications } from "../hooks/useCallNotifications";
 import { ROOM_RECOVERY_MS, VOICE_RECOVERY_REFRESH_MS, useVoiceRecovery } from "../hooks/useVoiceRecovery";
 import { useVoiceParticipantStates } from "../hooks/useVoiceParticipantStates";
 import { useAudioControls } from "../hooks/useAudioControls";
+import { useThreadInbox } from "../context/ThreadReadsContext";
 import { useUnreadRooms, useSpaceUnreadRollup } from "../hooks/useUnreadRooms";
 import {
   useNotificationSettings,
@@ -920,20 +921,21 @@ export default function MainLayout({
     else void disconnectVoice(roomId);
   }, [directCall, disconnectVoice, endDirectCall, forgetVoice, getRoom, targetVoiceRoomId]);
 
+  const { store: threadReads } = useThreadInbox();
   const [badgeError, setBadgeError] = useState<{ roomId: string; message: string } | null>(null);
   const clearSelectedBadge = useCallback((room: Room) => {
     setBadgeError(null);
     if (roomBadgeCount(room) === 0) return;
     if (room.membership === "invited") {
       markInviteSeen(room.id);
-    } else if (room.membership === "joined") {
+    } else if (room.membership === "joined" && !room.isRss && !threadReads.snapshot(room.id).size) {
       void clearRoomNotification(room.id, userId).catch((error) => {
         setBadgeError({ roomId: room.id, message: String(error) });
       });
     }
-  }, [markInviteSeen, roomBadgeCount, userId]);
+  }, [markInviteSeen, roomBadgeCount, userId, threadReads]);
 
-  // A deliberate room selection acknowledges its badge, including a re-selection.
+  // Rooms with unread threads rely on the visible timeline receipt instead of a room-wide clear.
   const handleSelectRoom = useCallback((roomId: string) => {
     dmLookup.current++;
     setOpeningDm(null);
