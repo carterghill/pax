@@ -133,9 +133,9 @@ function VerificationDialog({ onClose, ...peer }: Peer & { onClose: () => void }
     </h2>
     <bdi dir="ltr" style={{ display: "block", overflowWrap: "anywhere", marginTop: 6 }}>{peer.userId}</bdi>
     {error ? <p role="alert">{error}</p> : identity === undefined ? <p role="status">Checking identity…</p>
-      : !identity ? <p>No encryption fingerprint is available for this account yet.</p> : <>
+      : !identity ? <p>No encryption identity is available for this account yet. Pax can only send them new room keys after they set up encryption and verify a device.</p> : <>
         {changed && <p role="alert">{identity.trust === "verificationLost"
-          ? "You previously verified this person. Pax can no longer confirm their identity."
+          ? "You previously verified this person. To resume sending encrypted messages, verify their new identity."
           : "This person’s encryption key has changed."} They may have reset encryption. Check with them before sharing sensitive information.</p>}
         {!verified && <p>Compare this fingerprint in person or over a trusted call. Ask them to read <strong>Your fingerprint</strong> from Settings → Encryption. If any character differs, close this window.</p>}
         <p style={{ marginBottom: 4, color: palette.textSecondary }}>Their fingerprint</p>
@@ -164,6 +164,9 @@ function VerificationDialog({ onClose, ...peer }: Peer & { onClose: () => void }
 
 export function RoomIdentityWarnings({ roomId, accountId }: Pick<Peer, "roomId" | "accountId">) {
   const { palette, typography } = useTheme();
+  const { status } = useEncryption();
+  // The backend exposes our fingerprint only when the SDK trusts our own identity.
+  const needsSetup = status && !status.fingerprint;
   const [warnings, setWarnings] = useState<Warning[]>([]);
   const [review, setReview] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -208,18 +211,22 @@ export function RoomIdentityWarnings({ roomId, accountId }: Pick<Peer, "roomId" 
     };
   }, [roomId, retry]);
 
-  if (!warnings.length && !review && !failed) return null;
+  if (!needsSetup && !warnings.length && !review && !failed) return null;
   const button: CSSProperties = { color: palette.textPrimary, font: "inherit", fontWeight: 600, cursor: "pointer",
     borderRadius: 6, padding: "5px 10px", background: palette.bgSecondary, border: `1px solid ${palette.border}` };
   return <>
-    {(failed || warnings.length > 0) && <div role="alert" style={{ maxHeight: "25%", overflowY: "auto", flexShrink: 0,
+    {(needsSetup || failed || warnings.length > 0) && <div role="alert" style={{ maxHeight: "25%", overflowY: "auto", flexShrink: 0,
       borderBottom: `1px solid ${palette.border}`, background: "rgba(235, 157, 38, .13)", color: palette.textPrimary,
       fontSize: typography.fontSizeSmall, padding: "8px 14px", lineHeight: 1.5 }}>
+      {needsSetup && <div>Before sending encrypted messages, {status.hasIdentity
+        ? "verify this device or restore your keys" : "set up encryption"} in Settings → Encryption.</div>}
       {warnings.map(({ userId, trust }) => <div key={userId} style={{ display: "flex", alignItems: "center", gap: 10, padding: "3px 0" }}>
         <TrustIcon trust={trust} />
         <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
           <strong>{labels[trust]}</strong> · <bdi dir="ltr">{userId}</bdi>
-          <div>Check with this person before sharing sensitive information.</div>
+          <div>{trust === "verificationLost"
+            ? "Verify their new fingerprint to resume sending encrypted messages."
+            : "Check with this person before sharing sensitive information."}</div>
         </div>
         <button type="button" style={button} aria-label={`Review identity for ${userId}`} onClick={() => setReview(userId)}>Review</button>
       </div>)}

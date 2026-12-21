@@ -59,7 +59,7 @@ fn room(client: &Client) -> Room {
     client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap()
 }
 
-async fn setup(server: &Server, dir: &TestDir) -> Client {
+async fn setup_without_identity(server: &Server, dir: &TestDir) -> Client {
     let client = open(server, dir).await;
     let mut data = joined_room(&[(USER, "Alice")]);
     let events = data["state"]["events"].as_array_mut().unwrap();
@@ -82,6 +82,15 @@ async fn setup(server: &Server, dir: &TestDir) -> Client {
     client
 }
 
+async fn setup(server: &Server, dir: &TestDir) -> Client {
+    let client = setup_without_identity(server, dir).await;
+    server.state.lock().unwrap().credential = Some("password".into());
+    crate::commands::pax_auth::bootstrap_identity(&client, "password")
+        .await
+        .unwrap();
+    client
+}
+
 async fn send(server: &Server, client: &Client, id: &str) -> Value {
     let path = format!("/_matrix/client/v3/rooms/{ROOM}/send/m.room.encrypted/{id}");
     server.state.lock().unwrap().route_overrides.insert(
@@ -101,6 +110,126 @@ async fn send(server: &Server, client: &Client, id: &str) -> Value {
         .unwrap();
     assert!(body["session_id"].is_string());
     body.clone()
+}
+
+#[tokio::test]
+async fn automatic_forwarding_cannot_bypass_the_recipient_policy() {
+    // Cargo features are additive. Catch dependencies that re-enable the SDK's
+    // independent reply path for m.room_key_request.
+    let machine = OlmMachine::new(&UserId::parse(USER).unwrap(), "SENDER".into()).await;
+    assert!(!machine.is_room_key_forwarding_enabled());
+}
+
+#[tokio::test]
+async fn encrypted_send_requires_our_own_identity() {
+    let server = Server::start().await;
+    let dir = TestDir::new();
+    let client = setup_without_identity(&server, &dir).await;
+    let error = room(&client)
+        .send(RoomMessageEventContent::text_plain("blocked"))
+        .await
+        .unwrap_err();
+    assert!(super::fmt_error_chain(&error).contains("Settings → Encryption"), "{error:?}");
+    assert!(!server.state.lock().unwrap().requests.iter().any(|(_, path, _)| {
+        path.contains("/send/m.room.encrypted/") || path.contains("/sendToDevice/m.room.encrypted/")
+    }));
+}
+
+#[tokio::test]
+async fn room_keys_only_go_to_devices_cross_signed_by_their_owner() {
+    let server = Server::start().await;
+    let dir = TestDir::new();
+    let client = setup(&server, &dir).await;
+    room(&client).sync_members().await.unwrap();
+    sync(
+        &server,
+        &client,
+        "joined",
+        json!({"timeline":{"events":[member("bob", "join")]}}),
+    )
+    .await;
+
+    // Both devices have valid device signatures and can establish Olm sessions.
+    let user = UserId::parse(BOB).unwrap();
+    let phone = OlmMachine::new(&user, "PHONE".into()).await;
+    let laptop = OlmMachine::new(&user, "LAPTOP".into()).await;
+    let mut devices = json!({});
+    let mut claims = json!({});
+    for device in [&phone, &laptop] {
+        let (_, keys) = device.upload_device_keys().await.unwrap().unwrap();
+        let id = device.device_id().as_str();
+        devices[id] = json!(keys.device_keys.unwrap());
+        let (key_id, key) = keys.one_time_keys.iter().next().unwrap();
+        claims[id] = json!({(key_id.as_str()):key});
+    }
+    {
+        let mut state = server.state.lock().unwrap();
+        state.peer_devices.insert(BOB.into(), devices.clone());
+        state.route_overrides.insert(
+            ("POST".into(), "/_matrix/client/v3/keys/claim".into()),
+            (200, json!({"one_time_keys":{BOB:claims},"failures":{}})),
+        );
+    }
+    let encryption = client.encryption();
+    let identity = encryption.request_user_identity(&user).await.unwrap();
+    assert!(identity.is_none());
+    send(&server, &client, "no-identity").await;
+    {
+        let mut state = server.state.lock().unwrap();
+        for device in ["PHONE", "LAPTOP"] {
+            assert!(state.requests.iter().any(|(_, path, body)| {
+                path.contains("/sendToDevice/m.room_key.withheld/")
+                    && body["messages"][BOB][device]["code"] == "m.unverified"
+            }));
+        }
+        assert!(!state.requests.iter().any(|(_, path, body)| {
+            path.contains("/sendToDevice/m.room.encrypted/") && body["messages"].get(BOB).is_some()
+        }));
+        state.requests.clear();
+    }
+
+    // Bob publishes an identity and cross-signs only his phone. Alice has
+    // never manually verified Bob. Preserve the phone's original signature.
+    let bootstrap = phone.bootstrap_cross_signing(true).await.unwrap();
+    let signatures = json!(bootstrap.upload_signatures_req.signed_keys);
+    let owner = signatures[BOB]["PHONE"]["signatures"][BOB].as_object().unwrap();
+    devices["PHONE"]["signatures"][BOB].as_object_mut().unwrap().extend(owner.clone());
+    {
+        let mut state = server.state.lock().unwrap();
+        state.peer_devices.insert(BOB.into(), devices);
+        state.peer_keys = Some(json!({
+            "master_key": bootstrap.upload_signing_keys_req.master_key,
+            "self_signing_key": bootstrap.upload_signing_keys_req.self_signing_key,
+        }));
+    }
+    let identity = encryption.request_user_identity(&user).await.unwrap().unwrap();
+    assert!(!identity.is_verified());
+    let before = send(&server, &client, "signed-phone").await;
+    {
+        let mut state = server.state.lock().unwrap();
+        let recipients: Vec<_> = state.requests.iter()
+            .filter(|(_, path, _)| path.contains("/sendToDevice/m.room.encrypted/"))
+            .filter_map(|(_, _, body)| body["messages"][BOB].as_object())
+            .flat_map(|messages| messages.keys().map(String::as_str))
+            .collect();
+        assert_eq!(recipients, ["PHONE"]);
+        state.requests.clear();
+    }
+
+    // A new owner identity makes the old phone signature obsolete. Reusing
+    // the existing session would still let the phone read the next message.
+    let reset = laptop.bootstrap_cross_signing(true).await.unwrap();
+    server.state.lock().unwrap().peer_keys = Some(json!({
+        "master_key": reset.upload_signing_keys_req.master_key,
+        "self_signing_key": reset.upload_signing_keys_req.self_signing_key,
+    }));
+    encryption.request_user_identity(&user).await.unwrap().unwrap();
+    let after = send(&server, &client, "new-identity").await;
+    assert_ne!(before["session_id"], after["session_id"]);
+    let state = server.state.lock().unwrap();
+    assert!(!state.requests.iter().any(|(_, path, body)| {
+        path.contains("/sendToDevice/m.room.encrypted/") && body["messages"].get(BOB).is_some()
+    }));
 }
 
 #[tokio::test]

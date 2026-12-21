@@ -67,7 +67,25 @@ pub(crate) use crate::file_cache::temp_dir;
 pub use crate::file_cache::TEMP_DIR as TAURI_TEMP_DIR;
 
 /// Format an error with its full source chain so we see the real cause (e.g. TLS, timeout).
-pub(crate) fn fmt_error_chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn fmt_error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    if let Some(matrix_sdk::Error::OlmError(error)) = e.downcast_ref::<matrix_sdk::Error>() {
+        use matrix_sdk_crypto::{OlmError, SessionRecipientCollectionError as RecipientError};
+
+        if let OlmError::SessionRecipientCollectionError(reason) = error.as_ref() {
+            match reason {
+                RecipientError::CrossSigningNotSetup => {
+                    return "Set up encryption in Settings → Encryption before sending encrypted messages.".into();
+                }
+                RecipientError::SendingFromUnverifiedDevice => {
+                    return "Verify this device or restore your keys in Settings → Encryption before sending encrypted messages.".into();
+                }
+                RecipientError::VerifiedUserChangedIdentity(_) => {
+                    return "A verified member’s encryption identity changed. Review and verify their new fingerprint before sending.".into();
+                }
+                _ => {}
+            }
+        }
+    }
     let mut s = e.to_string();
     let mut current: &dyn std::error::Error = e;
     while let Some(source) = current.source() {

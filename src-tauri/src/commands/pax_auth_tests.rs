@@ -104,6 +104,7 @@ pub(crate) struct ServerState {
     devices: serde_json::Map<String, Value>,
     pub signing: serde_json::Map<String, Value>,
     pub peer_keys: Option<Value>,
+    pub peer_devices: serde_json::Map<String, Value>,
     pub backup: Option<Value>,
     pub backup_archives: HashMap<String, (Value, serde_json::Map<String, Value>)>,
     rooms: serde_json::Map<String, Value>,
@@ -414,6 +415,9 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
             response["device_keys"][id] = json!({});
             response["master_keys"][id] = keys["master_key"].clone();
             response["self_signing_keys"][id] = keys["self_signing_key"].clone();
+        }
+        for (id, devices) in &s.peer_devices {
+            response["device_keys"][id] = devices.clone();
         }
         for (field, request_field) in [
             ("master_keys", "master_key"),

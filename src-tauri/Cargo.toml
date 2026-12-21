@@ -38,11 +38,12 @@ tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Keep the SDK, crypto and store versions together.
+# Keep the SDK, crypto and store versions together. Leave automatic-room-key-forwarding
+# off. SDK 0.21 can re-share keys based on past delivery or local device trust
+# without rechecking the owner's cross-signature.
 matrix-sdk = { version = "=0.21.0", default-features = false, features = [
   "e2e-encryption",
   "experimental-send-custom-to-device",
-  "automatic-room-key-forwarding",
   "sqlite",
   "rustls-aws-lc-rs",
 ] }

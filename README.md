@@ -74,9 +74,13 @@ For an existing room, open **Room Settings → General → Enable encryption**. 
 
 ## Verify someone’s encryption identity
 
-Open their profile and choose **Verify**, or select the shield in an encrypted direct chat. Check the full Matrix ID. In person or over a trusted call, ask them to read **Settings → Encryption → Your fingerprint** from their own device. Compare every character with **Their fingerprint**. If they match, tick the checkbox and choose **Verify identity**. For mutual verification, switch roles and repeat. Never share a recovery key for this comparison.
+Pax shares room keys only with devices signed by their owner’s Matrix encryption identity. You can send encrypted messages without manually verifying every contact. Anyone without a signed device will need to set up encryption or verify a device to receive new keys. For your own account, open **Settings → Encryption** to set up encryption, verify this device or restore your keys.
 
-Encrypted chats show a warning when a member’s known identity changes or a previous verification is lost. Choose **Review** to check their current fingerprint. A reset can be legitimate, but if the fingerprint differs or you cannot confirm the change, close the dialog and avoid sharing sensitive information. Closing the dialog leaves the warning in place. The warning itself does not block sending.
+Pax no longer automatically requests missing room keys from other devices or forwards keys in response to those requests. To recover older messages, use encrypted backup or import a history backup file. Devices that already received a key can still read messages encrypted with it.
+
+To verify a contact, open their profile and choose **Verify**, or select the shield in an encrypted direct chat. Check the full Matrix ID. In person or over a trusted call, ask them to read **Settings → Encryption → Your fingerprint** from their own device. Compare every character with **Their fingerprint**. If they match, tick the checkbox and choose **Verify identity**. For mutual verification, switch roles and repeat. Never share a recovery key for this comparison.
+
+Encrypted chats show a warning when a member’s known identity changes. If you previously verified that member, Pax pauses encrypted sends until you verify their new identity. Choose **Review** to check their current fingerprint. If the fingerprint differs or you cannot confirm the change, close the dialog and avoid sharing sensitive information. Closing the dialog leaves the warning in place.
 
 ## Room threads
 

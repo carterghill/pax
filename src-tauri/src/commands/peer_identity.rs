@@ -211,6 +211,7 @@ mod tests {
             tests::{client, client_without_sync, Server, TestDir, USER},
         },
     };
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
     use matrix_sdk_crypto::OlmMachine;
     use serde_json::json;
 
@@ -326,7 +327,23 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].user_id, BOB);
         assert_eq!(alerts[0].trust, Trust::VerificationLost);
+        let error = room
+            .send(RoomMessageEventContent::text_plain("blocked after reset"))
+            .await
+            .unwrap_err();
+        assert!(fmt_error_chain(&error).contains("verify their new fingerprint"), "{error:?}");
+        assert!(!server.state.lock().unwrap().requests.iter().any(|(_, path, _)| {
+            path.contains("/send/m.room.encrypted/") || path.contains("/sendToDevice/m.room.encrypted/")
+        }));
         verify(&alice, &peer, &third).await.unwrap();
         assert!(warnings(&room).await.unwrap().is_empty());
+        server.state.lock().unwrap().route_overrides.insert(
+            ("PUT".into(), format!("/_matrix/client/v3/rooms/{ROOM}/send/m.room.encrypted/resumed")),
+            (200, json!({"event_id":"$resumed"})),
+        );
+        room.send(RoomMessageEventContent::text_plain("after verification"))
+            .with_transaction_id("resumed".into())
+            .await
+            .unwrap();
     }
 }

@@ -835,8 +835,11 @@ fn reusable_login_store(
 
 /// Keep foreground, recovery and background clients on the same privacy and TLS settings.
 pub(crate) fn client_builder() -> Result<matrix_sdk::ClientBuilder, String> {
-    // Preserve Pax's pre-0.17 policy when inviting someone to an encrypted room.
-    let builder = Client::builder().with_enable_share_history_on_invite(false);
+    let builder = Client::builder()
+        // Only share room keys with devices cross-signed by their owner's identity.
+        // Let the SDK recheck recipients and rotate overshared sessions on send.
+        .with_room_key_recipient_strategy(matrix_sdk_crypto::CollectStrategy::IdentityBasedStrategy)
+        .with_enable_share_history_on_invite(false);
 
     // reqwest 0.13 defaults to a JVM verifier on Android. Use the bundled
     // Mozilla roots as before, including for cold notification starts.

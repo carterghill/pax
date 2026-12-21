@@ -241,6 +241,10 @@ async fn megolm_sticky_roundtrip_binds_to_the_encrypting_device_and_rejects_plai
     sync(&server, "first", data);
     let mut cursor = SpaceChildSync::default();
     cursor.sync_once(&client, Default::default()).await.unwrap();
+    server.state.lock().unwrap().credential = Some("password".into());
+    crate::commands::pax_auth::bootstrap_identity(&client, "password")
+        .await
+        .unwrap();
     let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
     let session = Session {
         room: room.clone(),
