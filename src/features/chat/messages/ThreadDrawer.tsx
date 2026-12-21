@@ -4,10 +4,8 @@ import { ExternalLink, MessageSquare, X } from "lucide-react";
 import MessageInput, { type ComposerPermission, type EditingMessageRef, type MessageFileSendBridge } from "../../../components/MessageInput";
 import MessageList, { type MessageListHandle } from "../../../components/MessageList";
 import {
-  applyMessageEdit,
+  useMessageProjection,
   applyReactionDelta,
-  type MessageEditPayload,
-  type MessageRedactedPayload,
   type RoomMessagePayload,
   type RoomMessageReactionPayload,
 } from "../../../hooks/useMessages";
@@ -80,8 +78,7 @@ export default function ThreadDrawer({
   const { resolveMemberLabel } = useResolveMemberLabel(roomId);
   const [fetched, setFetched] = useState<Message[]>([]);
   const [live, setLive] = useState<Message[]>([]);
-  const [edits, setEdits] = useState(new Map<string, MessageEditPayload>());
-  const [removed, setRemoved] = useState(new Set<string>());
+  const project = useMessageProjection(roomId);
   const [reactions, setReactions] = useState<RoomMessageReactionPayload[]>([]);
   const [nextPage, setNextPage] = useState<string | null | undefined>();
   const [loading, setLoading] = useState(false);
@@ -121,10 +118,6 @@ export default function ThreadDrawer({
     };
   }, [load]);
 
-  const removeReply = useCallback((eventId: string) => {
-    setRemoved((previous) => new Set([...previous, eventId]));
-  }, []);
-
   useEffect(() => {
     const subscriptions = [
       listen<RoomMessagePayload>("room-message", ({ payload }) => {
@@ -134,14 +127,6 @@ export default function ThreadDrawer({
           setLive((previous) => mergeThreadReplies(previous, [msg]));
         }
       }),
-      listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
-        if (payload.roomId !== roomId) return;
-        if (payload.redactedEventId === rootId) onClose();
-        else removeReply(payload.redactedEventId);
-      }),
-      listen<MessageEditPayload>("room-message-edit", ({ payload }) => {
-        if (payload.roomId === roomId) setEdits((previous) => new Map(previous).set(payload.targetEventId, payload));
-      }),
       listen<RoomMessageReactionPayload>("room-message-reaction", ({ payload }) => {
         if (payload.roomId === roomId) setReactions((previous) => [...previous, payload]);
       }),
@@ -149,25 +134,20 @@ export default function ThreadDrawer({
     return () => {
       for (const sub of subscriptions) void sub.then((stop) => stop(), () => {});
     };
-  }, [onClose, removeReply, roomId, rootId, includeArticleReplies]);
+  }, [roomId, rootId, includeArticleReplies]);
 
   const replies = useMemo(() => {
     // A synced attachment can arrive before the upload row has been reconciled.
     const confirmedIds = new Set([...fetched, ...live].map((message) => message.eventId));
     const window = windowReplies.filter((message) => !message.localFileUpload || !confirmedIds.has(message.eventId));
-    let next = mergeThreadReplies(fetched, live, window)
-      .filter((message) => !removed.has(message.eventId));
-    for (const message of next) {
-      const edit = edits.get(message.eventId);
-      if (edit) next = applyMessageEdit(next, edit);
-    }
+    let next = project(mergeThreadReplies(fetched, live, window));
     // The room timeline has already applied reaction sync for replies in its window.
     const windowIds = new Set(windowReplies.map((message) => message.eventId));
     for (const reaction of reactions) {
       if (!windowIds.has(reaction.targetEventId)) next = applyReactionDelta(next, reaction, userId, null);
     }
     return projectMessages(next, ignoredUsers, ignoreListRevision);
-  }, [edits, fetched, ignoredUsers, ignoreListRevision, live, reactions, removed, userId, windowReplies]);
+  }, [project, fetched, ignoredUsers, ignoreListRevision, live, reactions, userId, windowReplies]);
 
   const sentReplies = replies.filter((reply) => !reply.eventId.startsWith("local:"));
   const replyCount = nextPage === null ? sentReplies.length : threadReplyCount(thread.root, sentReplies);
@@ -325,10 +305,7 @@ export default function ThreadDrawer({
           onReplyPreviewClick={() => {}}
           allowReply={false}
           onMessagesMutated={onRoomMessagesMutated}
-          onMessageRemoved={(eventId) => {
-            onRoomMessageRemoved(eventId);
-            removeReply(eventId);
-          }}
+          onMessageRemoved={onRoomMessageRemoved}
           onLocalReactionFromChip={() => {}}
           onOpenSenderProfile={onOpenSenderProfile}
           onSenderContextMenu={onSenderContextMenu}

@@ -70,6 +70,10 @@ use super::{
     fmt_error_chain, get_client, resolve_room,
 };
 
+#[path = "message_edits.rs"]
+mod message_edits;
+use message_edits::TimelineEdits;
+
 const TIMELINE_KEY_WAIT: Duration = Duration::from_millis(750);
 
 pub(crate) async fn retry_timeline_decryption(
@@ -163,6 +167,7 @@ pub(super) fn unavailable_message(raw: &serde_json::value::RawValue) -> Option<M
         timestamp: event["origin_server_ts"].as_u64()?,
         avatar_url: None,
         edited: false,
+        edit: None,
         reply_to: None,
         thread_root_id: (event["content"]["m.relates_to"]["rel_type"] == "m.thread")
             .then(|| event["content"]["m.relates_to"]["event_id"].as_str())
@@ -307,11 +312,13 @@ enum ReactionFoldOp {
     },
 }
 
-/// Build per-target reaction summaries from timeline events (chronological fold with redactions).
-fn aggregate_reactions_from_timeline(
+/// Scan all events before sender filtering. Even an ignored moderator can
+/// redact another user's edit or reaction.
+fn collect_reactions_and_redactions(
     events: &[TimelineEvent],
     my_user_id: Option<&UserId>,
     ignored_users: &IgnoredUserIds,
+    edits: &mut TimelineEdits,
 ) -> HashMap<String, Vec<MessageReactionSummary>> {
     let mut ops: Vec<ReactionFoldOp> = Vec::new();
     for ev in events {
@@ -319,6 +326,7 @@ fn aggregate_reactions_from_timeline(
             Ok(e) => e,
             Err(_) => continue,
         };
+        edits.note_redaction(&raw);
         match raw {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(r)) => {
                 if let SyncMessageLikeEvent::Original(o) = r {
@@ -470,7 +478,6 @@ pub async fn get_messages(
         sender: String,
         timestamp: u64,
         display: MessageDisplayExtract,
-        bundled_edit_ts: Option<u64>,
         reply_to: Option<MessageReplyTo>,
         thread_root_id: Option<String>,
         thread_summary: Option<MessageThreadSummary>,
@@ -481,8 +488,7 @@ pub async fn get_messages(
     let mut call_signal_count = 0;
     let mut unique_senders = Vec::new();
     let mut seen_senders = std::collections::HashSet::new();
-    // target event id -> replacement fields + origin_server_ts; keep latest edit per target
-    let mut latest_replacement: HashMap<(String, String), (u64, MessageDisplayExtract)> = HashMap::new();
+    let mut edits = TimelineEdits::default();
 
     let mut current_from = from.clone();
     let mut pages_scanned: usize = 0;
@@ -605,15 +611,7 @@ pub async fn get_messages(
                         continue;
                     }
                 }
-                if let Some(Relation::Replacement(repl)) = &original.content.relates_to {
-                    let target = (repl.event_id.to_string(), original.sender.to_string());
-                    let ext = extract_message_display(&RoomMessageEventContent::from(
-                        repl.new_content.clone(),
-                    ));
-                    let ts: u64 = original.origin_server_ts.0.into();
-                    if latest_replacement.get(&target).is_none_or(|(previous_ts, _)| ts >= *previous_ts) {
-                        latest_replacement.insert(target, (ts, ext));
-                    }
+                if edits.collect(room.room_id().as_str(), &original) {
                     continue;
                 }
 
@@ -622,7 +620,7 @@ pub async fn get_messages(
                     unique_senders.push(original.sender.clone());
                 }
 
-                let (ext, bundled_edit_ts) = bundled_message_display(&original);
+                let ext = extract_message_display(&original.content);
                 let reply_to = reply_to_from_message_relation(&original.content.relates_to);
                 raw_msgs.push(RawMsg {
                     position,
@@ -630,7 +628,6 @@ pub async fn get_messages(
                     sender: sender_str,
                     timestamp: original.origin_server_ts.0.into(),
                     display: ext,
-                    bundled_edit_ts,
                     reply_to,
                     thread_root_id: thread_root_from_message_relation(&original.content.relates_to),
                     thread_summary: original
@@ -670,7 +667,7 @@ pub async fn get_messages(
     }
 
     let reaction_map =
-        aggregate_reactions_from_timeline(&events_for_reactions, client.user_id(), &ignored);
+        collect_reactions_and_redactions(&events_for_reactions, client.user_id(), &ignored, &mut edits);
 
     // Second pass: resolve display name + avatar once per unique sender
     let mut sender_meta: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
@@ -692,11 +689,7 @@ pub async fn get_messages(
         .map(|m| {
             let (sender_name, avatar_url) =
                 sender_meta.get(&m.sender).cloned().unwrap_or((None, None));
-            let replacement = latest_replacement
-                .get(&(m.event_id.clone(), m.sender.clone()))
-                .filter(|(ts, _)| m.bundled_edit_ts.is_none_or(|bundled_ts| *ts >= bundled_ts));
-            let edited = replacement.is_some() || m.bundled_edit_ts.is_some();
-            let display = replacement.map(|(_, display)| display.clone()).unwrap_or(m.display);
+            let (display, edit) = edits.resolve(&m.event_id, &m.sender, m.display);
             let reactions = reaction_map.get(&m.event_id).cloned();
             let message = MessageInfo {
                 decryption_failed: false,
@@ -708,7 +701,8 @@ pub async fn get_messages(
                 body: display.body,
                 timestamp: m.timestamp,
                 avatar_url,
-                edited,
+                edited: edit.is_some(),
+                edit,
                 reply_to: m.reply_to,
                 thread_root_id: m.thread_root_id,
                 thread_summary: m.thread_summary,
@@ -739,7 +733,8 @@ pub async fn get_messages(
         state.unread_projection.note_threads(&room).await;
     }
     let elapsed = t0.elapsed();
-    let msg_count = messages.len();
+    let batch = edits.finish(messages);
+    let msg_count = batch.messages.len();
     log::info!(
         "[get_messages] room=…{} DONE in {:?}: pages_scanned={} chunk_events_total={} actual_msgs={} edits={} prev_batch={} skipped_empty_pages={}",
         short_room,
@@ -747,13 +742,12 @@ pub async fn get_messages(
         pages_scanned,
         timeline_event_count_total,
         msg_count,
-        latest_replacement.len(),
+        batch.messages.iter().filter(|m| m.edited).count(),
         prev_batch.as_deref().map(|t| if t.len() > 16 { &t[..16] } else { t }).unwrap_or("null"),
         pages_scanned.saturating_sub(1),
     );
 
     Ok(MessageBatch {
-        messages,
         prev_batch,
         latest_event_id: if from.is_none() {
             events_for_reactions
@@ -769,23 +763,8 @@ pub async fn get_messages(
         } else {
             None
         },
+        ..batch
     })
-}
-
-fn bundled_message_display(
-    event: &OriginalSyncRoomMessageEvent,
-) -> (MessageDisplayExtract, Option<u64>) {
-    if let Some(edit) = &event.unsigned.relations.replace {
-        if edit.sender == event.sender {
-            if let Some(Relation::Replacement(replacement)) = &edit.content.relates_to {
-                if replacement.event_id == event.event_id {
-                    let content = RoomMessageEventContent::from(replacement.new_content.clone());
-                    return (extract_message_display(&content), Some(edit.origin_server_ts.0.into()));
-                }
-            }
-        }
-    }
-    (extract_message_display(&event.content), None)
 }
 
 fn extend_timeline_entries(
@@ -1028,14 +1007,13 @@ pub(super) async fn build_message_infos_from_timeline_events(
     mut timeline_events: Vec<TimelineEvent>,
     avatars: &std::sync::Arc<crate::avatars::AvatarService>,
     ignored: &IgnoredUserIds,
-) -> Result<Vec<MessageInfo>, String> {
+) -> Result<MessageBatch, String> {
     struct RawMsg {
         position: usize,
         event_id: String,
         sender: String,
         timestamp: u64,
         display: MessageDisplayExtract,
-        bundled_edit_ts: Option<u64>,
         reply_to: Option<MessageReplyTo>,
         thread_root_id: Option<String>,
         thread_summary: Option<MessageThreadSummary>,
@@ -1043,7 +1021,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
 
     let mut raw_msgs = Vec::new();
     let mut other_entries = Vec::new();
-    let mut latest_replacement: HashMap<(String, String), (u64, MessageDisplayExtract)> = HashMap::new();
+    let mut edits = TimelineEdits::default();
     let mut unique_senders = Vec::new();
     let mut seen_senders = HashSet::new();
 
@@ -1051,7 +1029,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
     let me = client.user_id();
     let encrypted_room = room.encryption_state().is_encrypted();
     retry_timeline_decryption(room, &mut timeline_events, ignored, &mut None).await;
-    let reaction_map = aggregate_reactions_from_timeline(&timeline_events, me, ignored);
+    let reaction_map = collect_reactions_and_redactions(&timeline_events, me, ignored, &mut edits);
     let mut rss = super::rss::activity::Filter::for_room(room).await;
     if let Some(filter) = &mut rss {
         filter.remember_commands(&timeline_events);
@@ -1094,15 +1072,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
                             continue;
                         }
                     }
-                    if let Some(Relation::Replacement(repl)) = &original.content.relates_to {
-                        let target = (repl.event_id.to_string(), original.sender.to_string());
-                        let ext = extract_message_display(&RoomMessageEventContent::from(
-                            repl.new_content.clone(),
-                        ));
-                        let ts: u64 = original.origin_server_ts.0.into();
-                        if latest_replacement.get(&target).is_none_or(|(previous_ts, _)| ts >= *previous_ts) {
-                            latest_replacement.insert(target, (ts, ext));
-                        }
+                    if edits.collect(room.room_id().as_str(), &original) {
                         continue;
                     }
 
@@ -1111,7 +1081,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
                         unique_senders.push(original.sender.clone());
                     }
 
-                    let (ext, bundled_edit_ts) = bundled_message_display(&original);
+                    let ext = extract_message_display(&original.content);
                     let reply_to = reply_to_from_message_relation(&original.content.relates_to);
                     raw_msgs.push(RawMsg {
                         position,
@@ -1119,7 +1089,6 @@ pub(super) async fn build_message_infos_from_timeline_events(
                         sender: sender_str,
                         timestamp: original.origin_server_ts.0.into(),
                         display: ext,
-                        bundled_edit_ts,
                         reply_to,
                         thread_root_id: thread_root_from_message_relation(
                             &original.content.relates_to,
@@ -1155,11 +1124,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
         .map(|m| {
             let (sender_name, avatar_url) =
                 sender_meta.get(&m.sender).cloned().unwrap_or((None, None));
-            let replacement = latest_replacement
-                .get(&(m.event_id.clone(), m.sender.clone()))
-                .filter(|(ts, _)| m.bundled_edit_ts.is_none_or(|bundled_ts| *ts >= bundled_ts));
-            let edited = replacement.is_some() || m.bundled_edit_ts.is_some();
-            let display = replacement.map(|(_, display)| display.clone()).unwrap_or(m.display);
+            let (display, edit) = edits.resolve(&m.event_id, &m.sender, m.display);
             let reactions = reaction_map.get(&m.event_id).cloned();
             let message = MessageInfo {
                 decryption_failed: false,
@@ -1171,7 +1136,8 @@ pub(super) async fn build_message_infos_from_timeline_events(
                 body: display.body,
                 timestamp: m.timestamp,
                 avatar_url,
-                edited,
+                edited: edit.is_some(),
+                edit,
                 reply_to: m.reply_to,
                 thread_root_id: m.thread_root_id,
                 thread_summary: m.thread_summary,
@@ -1197,7 +1163,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
 
     extend_timeline_entries(&mut messages, other_entries, &sender_meta);
     messages.sort_by_key(|(position, message)| (message.timestamp, *position));
-    Ok(messages.into_iter().map(|(_, message)| message).collect())
+    Ok(edits.finish(messages.into_iter().map(|(_, message)| message).collect()))
 }
 
 #[tauri::command]
@@ -1402,15 +1368,11 @@ pub async fn get_messages_around_event(
     ordered.extend(response.events_after);
 
     let avatars = state.avatars.clone();
-    let mut messages =
+    let mut batch =
         build_message_infos_from_timeline_events(&room, ordered, &avatars, &ignored).await?;
-    messages.reverse();
-
-    Ok(MessageBatch {
-        messages,
-        prev_batch: response.prev_batch_token,
-        latest_event_id: None,
-    })
+    batch.messages.reverse();
+    batch.prev_batch = response.prev_batch_token;
+    Ok(batch)
 }
 
 #[tauri::command]
@@ -1427,10 +1389,10 @@ pub async fn get_room_message(
         .await
         .map_err(|e| format!("Failed to load message: {}", fmt_error_chain(&e)))?;
     let ignored = state.ignored_users.users(&client).await;
-    let messages =
+    let batch =
         build_message_infos_from_timeline_events(&room, vec![event], &state.avatars, &ignored)
             .await?;
-    Ok(messages.into_iter().next())
+    Ok(batch.messages.into_iter().next())
 }
 
 #[tauri::command]
@@ -1482,11 +1444,11 @@ pub async fn get_thread_replies(
         })
         .collect();
     let ignored = state.ignored_users.users(&client).await;
-    let mut messages =
+    let mut batch =
         build_message_infos_from_timeline_events(&room, events, &state.avatars, &ignored).await?;
-    messages.sort_by_key(|message| message.timestamp);
+    batch.messages.sort_by_key(|message| message.timestamp);
     let mut reply_ids = HashSet::from([event_id.clone()]);
-    messages.retain(|message| {
+    batch.messages.retain(|message| {
         let belongs = if let Some(thread_id) = &message.thread_root_id {
             thread_id == &event_id
         } else {
@@ -1501,11 +1463,10 @@ pub async fn get_thread_replies(
         belongs
     });
     Ok(MessageBatch {
-        messages,
         prev_batch: response
             .next_batch_token
             .filter(|next| Some(next) != from.as_ref()),
-        latest_event_id: None,
+        ..batch
     })
 }
 
@@ -1811,69 +1772,12 @@ fn register_room_message_handler(
             let room_id = room.room_id().to_string();
             let short_room = if room_id.len() > 6 { &room_id[room_id.len()-6..] } else { &room_id };
 
-            if let Some(Relation::Replacement(repl)) = &ev.content.relates_to {
-                log::debug!("[sync] room-message-edit room=…{} target={}", short_room, repl.event_id);
-                let ext = extract_message_display(&RoomMessageEventContent::from(
-                    repl.new_content.clone(),
-                ));
-                let image_media_request = ext
-                    .image_media_request
-                    .clone()
-                    .unwrap_or(serde_json::Value::Null);
-                let video_media_request = ext
-                    .video_media_request
-                    .clone()
-                    .unwrap_or(serde_json::Value::Null);
-                let file_media_request = ext
-                    .file_media_request
-                    .clone()
-                    .unwrap_or(serde_json::Value::Null);
-                let file_mime = ext
-                    .file_mime
-                    .clone()
-                    .map(serde_json::Value::String)
-                    .unwrap_or(serde_json::Value::Null);
-                let file_display_name = ext
-                    .file_display_name
-                    .clone()
-                    .map(serde_json::Value::String)
-                    .unwrap_or(serde_json::Value::Null);
-                let json_u32 = |v: Option<u32>| {
-                    v.map(|n| serde_json::Value::Number(serde_json::Number::from(n)))
-                        .unwrap_or(serde_json::Value::Null)
-                };
-                let unsupported_matrix_msgtype = ext
-                    .unsupported_matrix_msgtype
-                    .clone()
-                    .map(serde_json::Value::String)
-                    .unwrap_or(serde_json::Value::Null);
-                let image_blurhash = ext
-                    .image_blurhash
-                    .clone()
-                    .map(serde_json::Value::String)
-                    .unwrap_or(serde_json::Value::Null);
-                let payload = MessageEditPayload {
-                    room_id,
-                    target_event_id: repl.event_id.to_string(),
-                    sender: ev.sender.to_string(),
-                    body: ext.body,
-                    formatted_body: ext.formatted_body,
-                    mentioned_user_ids: ext.mentioned_user_ids,
-                    mentions_room: ext.mentions_room,
-                    image_media_request,
-                    video_media_request,
-                    file_media_request,
-                    file_mime,
-                    file_display_name,
-                    image_width: json_u32(ext.image_width),
-                    image_height: json_u32(ext.image_height),
-                    image_blurhash,
-                    video_width: json_u32(ext.video_width),
-                    video_height: json_u32(ext.video_height),
-                    unsupported_matrix_msgtype,
-                };
+            if let Some(payload) = message_edits::replacement(&room_id, &ev) {
                 publish(RoomMessageUpdate::Edit(payload));
                 return;
+            }
+            if let Some(edit) = message_edits::bundled_edit(&room_id, &ev) {
+                publish(RoomMessageUpdate::Edit(edit));
             }
 
             let ext = extract_message_display(&ev.content);
@@ -1927,6 +1831,7 @@ fn register_room_message_handler(
                     timestamp,
                     avatar_url,
                     edited: false,
+                    edit: None,
                     reply_to,
                     thread_root_id: thread_root_from_message_relation(&ev.content.relates_to),
                     thread_summary: ev.unsigned.relations.thread.as_deref().map(thread_summary_from_bundle),

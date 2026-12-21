@@ -23,7 +23,7 @@ import RoomDownloadsButton from "../components/RoomDownloadsButton";
 import AppUpdateButton from "../components/AppUpdateButton";
 import RoomHeaderTitle, { RoomHeaderIcon } from "../components/RoomHeaderTitle";
 import SideDrawer from "../components/SideDrawer";
-import { useMessages } from "../hooks/useMessages";
+import { useMessageProjection, useMessages } from "../hooks/useMessages";
 import { useRoomUpgradeHistory } from "../hooks/useRoomUpgradeHistory";
 import { useMatrixUserProfile } from "../hooks/useMatrixUserProfile";
 import { useTheme } from "../theme/ThemeContext";
@@ -345,15 +345,19 @@ export default function ChatView({
     ignoredUsers: ReadonlySet<string>;
     counts: Map<string, number>;
   } | null>(null);
-  const activeThread = selectedThread && selectedThread.roomId === threadRoomId
-    && (!selectedThread.thread.article || selectedThread.thread.root.sender === rssProvider?.botUserId)
-    && !ignoredUsers.has(selectedThread.thread.root.sender)
-    ? {
-      ...selectedThread.thread,
-      root: roomThreads.threads.get(selectedThread.thread.root.eventId)?.root
-        ?? messages.find(m => m.eventId === selectedThread.thread.root.eventId) ?? selectedThread.thread.root,
-    }
-    : null;
+  const project = useMessageProjection(threadRoomId);
+  const activeThread = useMemo(() => {
+    if (!selectedThread || selectedThread.roomId !== threadRoomId) return null;
+    const { root, article } = selectedThread.thread;
+    if ((article && root.sender !== rssProvider?.botUserId) || ignoredUsers.has(root.sender)) return null;
+    const current = roomThreads.threads.get(root.eventId)?.root
+      ?? messages.find(m => m.eventId === root.eventId) ?? project([root])[0];
+    if (!current) return null;
+    return {
+      root: current,
+      article: article ? rssArticleCandidate(current, rssProvider, rssSubscriptions) ?? undefined : undefined,
+    };
+  }, [selectedThread, threadRoomId, roomThreads, messages, project, rssProvider, rssSubscriptions, ignoredUsers]);
   const closeThread = useCallback(() => setSelectedThread(null), []);
   const openThread = useCallback((root: Message, article?: RssArticleCandidate, jumpEventId?: string, fromNotification = false) => {
     if (threadRoomId) setSelectedThread({ roomId: threadRoomId, thread: { root, article }, jumpEventId, fromNotification });

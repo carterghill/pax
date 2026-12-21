@@ -6,6 +6,7 @@ use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 use matrix_sdk::ruma::{OwnedEventId, UInt};
 
+pub(super) use crate::types::MessageDisplayExtract;
 use crate::types::{
     MembershipNotice, MembershipNoticeAction, MessageInfo, MessageReplyTo, MessageThreadSummary,
 };
@@ -122,26 +123,6 @@ fn is_reply_plain_strip_context(
         Some(Relation::Thread(t)) => t.in_reply_to.is_some() && !t.is_falling_back,
         _ => false,
     }
-}
-
-/// Body text for the timeline plus optional image / video / file download descriptors (`m.room.message`).
-#[derive(Clone, Default)]
-pub(super) struct MessageDisplayExtract {
-    pub(super) body: String,
-    pub(super) formatted_body: Option<String>,
-    pub(super) mentioned_user_ids: Option<Vec<String>>,
-    pub(super) mentions_room: bool,
-    pub(super) image_media_request: Option<serde_json::Value>,
-    pub(super) video_media_request: Option<serde_json::Value>,
-    pub(super) file_media_request: Option<serde_json::Value>,
-    pub(super) file_mime: Option<String>,
-    pub(super) file_display_name: Option<String>,
-    pub(super) image_width: Option<u32>,
-    pub(super) image_height: Option<u32>,
-    pub(super) image_blurhash: Option<String>,
-    pub(super) video_width: Option<u32>,
-    pub(super) video_height: Option<u32>,
-    pub(super) unsupported_matrix_msgtype: Option<String>,
 }
 
 /// Matrix `info.w` / `info.h` when present and non-zero (for inline layout / loading placeholder).

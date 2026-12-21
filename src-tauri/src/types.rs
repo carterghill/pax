@@ -197,6 +197,8 @@ pub struct MessageInfo {
     pub avatar_url: Option<String>,
     pub edited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Box<AppliedEdit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageReplyTo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_root_id: Option<String>,
@@ -257,6 +259,11 @@ pub struct MessageReactionDeltaPayload {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageBatch {
+    /// Revisions other than the displayed one, including edits whose target is on another page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<MessageEditPayload>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redacted_event_ids: Vec<String>,
     pub messages: Vec<MessageInfo>,
     pub prev_batch: Option<String>,
     /// Newest observed server event; timestamps can be skewed between devices.
@@ -372,32 +379,46 @@ pub struct RoomTimelineNoticePayload {
     pub message: MessageInfo,
 }
 
-/// Live edit: merge into the existing timeline row with `target_event_id` (do not append).
+/// Body text for the timeline plus optional image / video / file download descriptors (`m.room.message`).
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDisplayExtract {
+    pub body: String,
+    pub formatted_body: Option<String>,
+    pub mentioned_user_ids: Option<Vec<String>>,
+    pub mentions_room: bool,
+    pub image_media_request: Option<serde_json::Value>,
+    pub video_media_request: Option<serde_json::Value>,
+    pub file_media_request: Option<serde_json::Value>,
+    pub file_mime: Option<String>,
+    pub file_display_name: Option<String>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
+    pub image_blurhash: Option<String>,
+    pub video_width: Option<u32>,
+    pub video_height: Option<u32>,
+    pub unsupported_matrix_msgtype: Option<String>,
+}
+
+/// Keep the unmodified display so redacting the last edit is reversible.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedEdit {
+    pub event_id: String,
+    pub timestamp: u64,
+    pub original: MessageDisplayExtract,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageEditPayload {
     pub room_id: String,
     pub target_event_id: String,
+    pub edit_event_id: String,
+    pub edit_timestamp: u64,
     pub sender: String,
-    pub body: String,
-    pub formatted_body: Option<String>,
-    pub mentioned_user_ids: Option<Vec<String>>,
-    pub mentions_room: bool,
-    /// `null` when the edited event is no longer an image; otherwise the same shape as `MessageInfo.image_media_request`.
-    pub image_media_request: serde_json::Value,
-    /// `null` when the edited event is no longer a video; otherwise the same shape as `MessageInfo.video_media_request`.
-    pub video_media_request: serde_json::Value,
-    /// `null` when the edited event is no longer a file attachment.
-    pub file_media_request: serde_json::Value,
-    pub file_mime: serde_json::Value,
-    pub file_display_name: serde_json::Value,
-    pub image_width: serde_json::Value,
-    pub image_height: serde_json::Value,
-    pub image_blurhash: serde_json::Value,
-    pub video_width: serde_json::Value,
-    pub video_height: serde_json::Value,
-    /// `null` when the edited event is not an unsupported `msgtype` row.
-    pub unsupported_matrix_msgtype: serde_json::Value,
+    #[serde(flatten)]
+    pub display: MessageDisplayExtract,
 }
 
 /// Remove a timeline row when an event is redacted (e.g. message deleted).

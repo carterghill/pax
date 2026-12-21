@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getMessages, getMessagesAroundEvent } from "../features/chat/api";
 import type { Message } from "../types/matrix";
-import type { MessageRedactedPayload } from "./useMessages";
+import { useMessageProjection } from "./useMessages";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import { projectMessages } from "../features/chat/messages/ignoredUsers";
 
@@ -38,27 +37,7 @@ export function useRoomUpgradeHistory(
     return () => { activeRequest.current = null; };
   }, [roomId]);
 
-  useEffect(() => {
-    if (predecessorIds.length === 0) return;
-    const unlisten = listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
-      setHistory((current) => {
-        const page = current.pages[payload.roomId];
-        if (!page) return current;
-        return {
-          ...current,
-          pages: {
-            ...current.pages,
-            [payload.roomId]: {
-              ...page,
-              messages: page.messages.filter((message) => message.eventId !== payload.redactedEventId),
-            },
-          },
-        };
-      });
-    });
-    return () => { void unlisten.then((stop) => stop()); };
-  }, [predecessorIds]);
-
+  const project = useMessageProjection(predecessorIds);
   const pages = history.roomId === roomId ? history.pages : NO_PAGES;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -116,8 +95,8 @@ export function useRoomUpgradeHistory(
   }, [load, predecessorIds]);
 
   const messages = useMemo(() => {
-    const earlier = predecessorIds.slice().reverse().flatMap((id) => pages[id]?.messages ?? []);
+    const earlier = predecessorIds.slice().reverse().flatMap((id) => project(pages[id]?.messages ?? [], id));
     return projectMessages(earlier, ignoredUsers, ignoreListRevision);
-  }, [predecessorIds, pages, ignoredUsers, ignoreListRevision]);
+  }, [project, predecessorIds, pages, ignoredUsers, ignoreListRevision]);
   return { messages, hasOlder: !!nextRoom, loadOlder, loadAround, loading, error };
 }

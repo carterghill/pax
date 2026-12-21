@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { getMessages, getMessagesAroundEvent } from "../features/chat/api";
 import { listen } from "@tauri-apps/api/event";
 import { useUserAvatarStoreOptional } from "../context/UserAvatarStore";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
-import { MessageCache } from "../features/chat/messages/messageCache";
+import { MessageCache, sessionCache } from "../features/chat/messages/messageCache";
 import { projectMessages } from "../features/chat/messages/ignoredUsers";
 import { isTimelineNotice } from "../features/chat/messages/messageListUtils";
 import { projectCallHistory, trimTimelineWindow } from "../features/chat/messages/callHistory";
-import { Message, MessageBatch } from "../types/matrix";
+import type { Message, MessageEditPayload } from "../types/matrix";
 
 /* ------------------------------------------------------------------ */
 /*  Payload types for sync events                                      */
@@ -22,27 +22,6 @@ interface LatestTimelineFetch {
   roomId: string;
   updates: Map<string, Message>;
   latestEventId: string | null;
-}
-
-export interface MessageEditPayload {
-  roomId: string;
-  targetEventId: string;
-  sender: string;
-  body: string;
-  formattedBody: string | null;
-  mentionedUserIds: string[] | null;
-  mentionsRoom: boolean;
-  imageMediaRequest: unknown | null;
-  videoMediaRequest: unknown | null;
-  fileMediaRequest: unknown | null;
-  fileMime: unknown | null;
-  fileDisplayName: unknown | null;
-  imageWidth: unknown | null;
-  imageHeight: unknown | null;
-  imageBlurhash: unknown | null;
-  videoWidth: unknown | null;
-  videoHeight: unknown | null;
-  unsupportedMatrixMsgtype: unknown | null;
 }
 
 export interface MessageRedactedPayload {
@@ -261,122 +240,32 @@ export function applyReactionDelta(
   });
 }
 
-function editPayloadDimension(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
-}
-
-function editPayloadUnsupportedMatrixMsgtype(v: unknown): string | null {
-  if (v == null) return null;
-  if (typeof v === "string" && v.length > 0) return v;
-  return null;
-}
-
-export function applyMessageEdit(arr: Message[], payload: MessageEditPayload): Message[] {
-  const idx = arr.findIndex((m) => m.eventId === payload.targetEventId);
-  if (idx === -1) return arr;
-
-  const current = arr[idx];
-  if (isTimelineNotice(current) || current.sender !== payload.sender) return arr;
-  const {
-    body,
-    imageMediaRequest,
-    videoMediaRequest,
-    fileMediaRequest,
-    fileMime,
-    fileDisplayName,
-  } = payload;
-
-  const {
-    imageMediaRequest: _oi,
-    videoMediaRequest: _ov,
-    fileMediaRequest: _of,
-    fileMime: _ofm,
-    fileDisplayName: _ofd,
-    imageWidth: _oiw,
-    imageHeight: _oih,
-    imageBlurhash: _oibh,
-    videoWidth: _ovw,
-    videoHeight: _ovh,
-    unsupportedMatrixMsgtype: _ou,
-    ...otherFields
-  } = current;
-  const rest = {
-    ...otherFields,
-    formattedBody: payload.formattedBody ?? undefined,
-    mentionedUserIds: payload.mentionedUserIds ?? undefined,
-    mentionsRoom: payload.mentionsRoom,
-  };
-
-  const unsupportedMatrixMsgtype =
-    payload.unsupportedMatrixMsgtype !== undefined
-      ? editPayloadUnsupportedMatrixMsgtype(payload.unsupportedMatrixMsgtype)
-      : current.unsupportedMatrixMsgtype ?? null;
-
-  let nextMessage: Message;
-  if (imageMediaRequest != null) {
-    nextMessage = {
-      ...rest,
-      body,
-      edited: true,
-      unsupportedMatrixMsgtype,
-      imageMediaRequest,
-      imageWidth: editPayloadDimension(payload.imageWidth),
-      imageHeight: editPayloadDimension(payload.imageHeight),
-      imageBlurhash:
-        typeof payload.imageBlurhash === "string"
-          ? payload.imageBlurhash
-          : undefined,
-    };
-  } else if (videoMediaRequest != null) {
-    nextMessage = {
-      ...rest,
-      body,
-      edited: true,
-      unsupportedMatrixMsgtype,
-      videoMediaRequest,
-      videoWidth: editPayloadDimension(payload.videoWidth),
-      videoHeight: editPayloadDimension(payload.videoHeight),
-    };
-  } else if (fileMediaRequest != null) {
-    nextMessage = {
-      ...rest,
-      body,
-      edited: true,
-      unsupportedMatrixMsgtype,
-      fileMediaRequest,
-      fileMime: typeof fileMime === "string" ? fileMime : null,
-      fileDisplayName: typeof fileDisplayName === "string" ? fileDisplayName : null,
-    };
-  } else {
-    nextMessage = { ...rest, body, edited: true, unsupportedMatrixMsgtype };
-  }
-
-  nextMessage = { ...nextMessage, reactions: current.reactions };
-
-  const next = arr.slice();
-  next[idx] = nextMessage;
-  return next;
-}
-
-/* ------------------------------------------------------------------ */
-/*  Session-wide redactions                                           */
-/* ------------------------------------------------------------------ */
-
-let sessionCache = new MessageCache();
+export { clearMessageCache } from "../features/chat/messages/messageCache";
 
 // Keep listening even when no chat is mounted.
-export function useMessageRedactions() {
+export function useMessageUpdates() {
   useEffect(() => {
     const unlisten = listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
       sessionCache.redact(payload.roomId, payload.redactedEventId);
     });
-    return () => { void unlisten.then((stop) => stop()); };
+    const unEdit = listen<MessageEditPayload>("room-message-edit", ({ payload }) => {
+      sessionCache.edit(payload);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+      void unEdit.then((stop) => stop());
+    };
   }, []);
 }
 
-export function clearMessageCache() {
-  // Pending requests from the old account can only write to its old cache.
-  sessionCache = new MessageCache();
+/** Re-evaluate all copies of a row, including search hits and off-window thread replies. */
+export function useMessageProjection(roomId: string | null | readonly string[]) {
+  const cache = sessionCache;
+  const revision = useSyncExternalStore(cache.subscribeChanges, () =>
+    typeof roomId === "string" ? cache.revision(roomId)
+      : roomId?.reduce((sum, id) => sum + cache.revision(id), 0) ?? 0);
+  return useCallback((messages: Message[], source = typeof roomId === "string" ? roomId : null) =>
+    source ? cache.project(source, messages) : messages, [cache, roomId, revision]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -457,7 +346,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     const fetch: LatestTimelineFetch = { roomId: target, updates: new Map(), latestEventId: null };
     latestFetchRef.current = fetch;
     try {
-      const batch = await invoke<MessageBatch>("get_messages", {
+      const batch = await getMessages({
         roomId: target,
         from: null,
         limit: INITIAL_LOAD_SIZE,
@@ -662,15 +551,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     const unMsg = listen<RoomMessagePayload>("room-message", ({ payload }) => onTimelineEntry(payload));
     const unNotice = listen<RoomMessagePayload>("room-timeline-notice", ({ payload }) => onTimelineEntry(payload));
 
-    const unEdit = listen<MessageEditPayload>("room-message-edit", (event) => {
-      if (event.payload.roomId !== roomId) return;
-      const next = applyMessageEdit(messagesRef.current, event.payload);
-      if (next !== messagesRef.current) {
-        messagesRef.current = next;
-        setMessages(next);
-      }
-    });
-
     const unReact = listen<RoomMessageReactionPayload>(
       "room-message-reaction",
       (event) => {
@@ -689,7 +569,6 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     return () => {
       unMsg.then((fn) => fn());
       unNotice.then((fn) => fn());
-      unEdit.then((fn) => fn());
       unReact.then((fn) => fn());
     };
   }, [roomId, currentUserId, cache]);
@@ -714,7 +593,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     setLoadingOlder(true);
 
     try {
-      const batch = await invoke<MessageBatch>("get_messages", {
+      const batch = await getMessages({
         roomId: target,
         from: fromToken,
         limit: PAGE_SIZE,
@@ -810,7 +689,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     const target = roomId;
 
     try {
-      const batch = await invoke<MessageBatch>("get_messages", {
+      const batch = await getMessages({
         roomId: target,
         from: null,
         limit: PAGE_SIZE,
@@ -857,8 +736,9 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         const snapshot = messagesRef.current;
         const anchor = [...snapshot].reverse().find((message) => !message.eventId.startsWith("local:"));
         try {
-          const batch = await invoke<MessageBatch>(atLatest || !anchor ? "get_messages" : "get_messages_around_event",
-            atLatest || !anchor ? { roomId, from: null, limit: INITIAL_LOAD_SIZE } : { roomId, eventId: anchor.eventId });
+          const batch = atLatest || !anchor
+            ? await getMessages({ roomId, from: null, limit: INITIAL_LOAD_SIZE })
+            : await getMessagesAroundEvent({ roomId, eventId: anchor.eventId });
           if (cancelled || activeRoomIdRef.current !== roomId || isAtLatestRef.current !== atLatest) return;
           if (atLatest) setLatestCursor({ roomId, eventId: batch.latestEventId ?? null });
           const recovered = cache.withoutRedacted(roomId, batch.messages).filter((message) => atLatest || snapshot.length === 0
@@ -1067,7 +947,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       loadingLockRef.current = true;
       setLoadingOlder(true);
       try {
-        const batch = await invoke<MessageBatch>("get_messages_around_event", {
+        const batch = await getMessagesAroundEvent({
           roomId: target,
           eventId,
         });
@@ -1096,9 +976,10 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
   const hasOlder = olderToken !== null;
   const showJumpToRecent = !isAtLatest || pendingRecentCount > 0;
+  const project = useMessageProjection(roomId);
   const visibleMessages = useMemo(
-    () => projectMessages(messages, ignoredUsers, ignoreListRevision),
-    [messages, ignoredUsers, ignoreListRevision],
+    () => projectMessages(project(messages), ignoredUsers, ignoreListRevision),
+    [messages, ignoredUsers, ignoreListRevision, project],
   );
 
   return {

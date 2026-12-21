@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useMessageProjection } from "../../../hooks/useMessages";
 import { getRoomMessage } from "../api";
 import type { Message, RssProvider } from "../../../types/matrix";
 import type { RoomFeedSubscription } from "../../rss/api";
@@ -52,24 +52,13 @@ export function useRoomThreads(
     return () => { disposed = true; };
   }, [key, lookup, roomId]);
 
-  useEffect(() => {
-    if (!roomId || !key) return;
-    const unlisten = listen<{ roomId: string; redactedEventId: string }>("room-message-redacted", ({ payload }) => {
-      if (payload.roomId !== roomId) return;
-      setLoaded((previous) => {
-        const next = new Map(previous?.key === key ? previous.messages : []);
-        next.set(payload.redactedEventId, null);
-        return { key, messages: next };
-      });
-    });
-    return () => { void unlisten.then((stop) => stop(), () => {}); };
-  }, [key, roomId]);
-
+  const project = useMessageProjection(roomId);
   return useMemo(() => {
     const articles = new Map<string, RoomThread>();
     const roots = new Map<string, Message>();
-    for (const message of extraMessages.values()) {
-      if (message && !ignoredUsers.has(message.sender)) roots.set(message.eventId, message);
+    const loadedRoots = [...extraMessages.values()].filter((m): m is Message => m !== null);
+    for (const message of project(loadedRoots)) {
+      if (!ignoredUsers.has(message.sender)) roots.set(message.eventId, message);
     }
     if (provider) {
       const add = (root: Message) => {
@@ -81,5 +70,5 @@ export function useRoomThreads(
       for (const message of messages) add(message);
     }
     return { resolving: missing.length > 0, ...partitionRoomTimeline(messages, articles, roots) };
-  }, [extraMessages, ignoredUsers, messages, provider, subscriptions, missing.length]);
+  }, [project, extraMessages, ignoredUsers, messages, provider, subscriptions, missing.length]);
 }

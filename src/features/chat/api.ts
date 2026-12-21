@@ -1,3 +1,4 @@
+import { sessionCache } from "./messages/messageCache.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { androidMessageNotifications } from "../../utils/androidMessageNotifications.ts";
 import type {
@@ -118,25 +119,37 @@ function invokeArgs<T extends object>(request: T): Record<string, unknown> {
   return { ...request } as Record<string, unknown>;
 }
 
+// Capture the session before awaiting IPC. Late results must never update a new account.
+async function messageBatch<T extends { roomId: string }>(command: string, request: T) {
+  const cache = sessionCache;
+  const batch = await invoke<MessageBatch>(command, invokeArgs(request));
+  return cache.ingest(request.roomId, batch);
+}
+
 export function getMessages(request: GetMessagesRequest): Promise<MessageBatch> {
-  return invoke<MessageBatch>("get_messages", invokeArgs(request));
+  return messageBatch("get_messages", request);
 }
 
 /** A null page requests local search because the native encryption check ruled out server search. */
-export function searchRoomMessages(roomId: string, term: string, sender: string, nextBatch: string | null) {
-  return invoke<MessageBatch | null>("search_room_messages", { roomId, term, sender: sender || null, nextBatch });
+export async function searchRoomMessages(roomId: string, term: string, sender: string, nextBatch: string | null) {
+  const cache = sessionCache;
+  const batch = await invoke<MessageBatch | null>("search_room_messages", { roomId, term, sender: sender || null, nextBatch });
+  return batch && cache.ingest(roomId, batch);
 }
 
 export function getMessagesAroundEvent(request: MessageEventRequest): Promise<MessageBatch> {
-  return invoke<MessageBatch>("get_messages_around_event", invokeArgs(request));
+  return messageBatch("get_messages_around_event", request);
 }
 
-export function getRoomMessage(request: MessageEventRequest): Promise<Message | null> {
-  return invoke("get_room_message", invokeArgs(request));
+export async function getRoomMessage(request: MessageEventRequest): Promise<Message | null> {
+  const cache = sessionCache;
+  const message = await invoke<Message | null>("get_room_message", invokeArgs(request));
+  if (!message) return null;
+  return cache.ingest(request.roomId, { messages: [message], prevBatch: null }).messages[0] ?? null;
 }
 
 export function getThreadReplies(request: MessageEventRequest & { includeArticleReplies: boolean; from?: string | null }): Promise<MessageBatch> {
-  return invoke("get_thread_replies", { ...request, from: request.from ?? null });
+  return messageBatch("get_thread_replies", { ...request, from: request.from ?? null });
 }
 
 export function sendThreadReply(request: {

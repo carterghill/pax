@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MessageCache } from "./messageCache.ts";
+import { clearMessageCache, MessageCache, sessionCache } from "./messageCache.ts";
+import { getMessages, getMessagesAroundEvent, getRoomMessage, getThreadReplies, searchRoomMessages } from "../api.ts";
 
 const roomA = "!a:example.org";
 const roomB = "!b:example.org";
@@ -70,4 +71,154 @@ test("reading a snapshot still protects it from eviction and isolates mutable re
   cache.put(roomB, snapshot(kept));
   assert.equal(cache.get("0"), undefined);
   assert.equal(cache.get(roomA).messages[0].reactions[0].count, 1);
+});
+
+const original = {
+  eventId: "$message", sender: "@alice:example.org", timestamp: 1, body: "photo",
+  imageMediaRequest: { source: "mxc://example.org/image" }, imageWidth: 70, imageHeight: 40,
+  formattedBody: "<b>photo</b>", mentionedUserIds: ["@bob:example.org"], mentionsRoom: true,
+  replyTo: { eventId: "$parent" }, threadRootId: "$root", reactions: [{ key: "A", count: 1 }],
+};
+const edit = (editEventId, editTimestamp, extra = {}) => ({
+  roomId: roomA, targetEventId: original.eventId, sender: original.sender,
+  editEventId, editTimestamp, body: editEventId, mentionsRoom: false, ...extra,
+});
+const history = (eventId, timestamp) => ({
+  ...original, edited: true, body: eventId, formattedBody: undefined, mentionsRoom: false,
+  mentionedUserIds: undefined, imageMediaRequest: undefined, imageWidth: undefined, imageHeight: undefined,
+  edit: { eventId, timestamp, original },
+});
+
+test("edits before the target use server time, then event ID, regardless of arrival order", () => {
+  for (const reverse of [false, true]) {
+    const cache = new MessageCache();
+    const edits = [edit("$z", 4), edit("$a", 4), edit("$older", 3), edit("$z", 4)];
+    for (const payload of reverse ? edits.reverse() : edits) cache.edit(payload);
+    const [latest] = cache.project(roomA, [original]);
+    assert.equal(latest.body, "$z");
+    assert.equal(latest.edit.timestamp, 4);
+    assert.equal(latest.timestamp, original.timestamp);
+    assert.equal(latest.eventId, original.eventId);
+    assert.equal(latest.imageMediaRequest, undefined);
+    assert.equal(latest.mentionedUserIds, undefined);
+    assert.equal(latest.mentionsRoom, false);
+    assert.equal(latest.formattedBody, undefined);
+    assert.equal(latest.reactions, original.reactions);
+    assert.equal(latest.threadRootId, original.threadRootId);
+    assert.equal(latest.replyTo, original.replyTo);
+    assert.equal(cache.project(roomA, [latest])[0], latest);
+    cache.redact(roomA, "$older");
+    assert.equal(cache.project(roomA, [latest])[0], latest);
+    cache.redact(roomA, "$z");
+    const [previous] = cache.project(roomA, [latest]);
+    assert.equal(previous.body, "$a");
+    cache.redact(roomA, "$a");
+    const [restored] = cache.project(roomA, [previous]);
+    assert.equal(restored.edited, false);
+    assert.equal(restored.edit, undefined);
+    for (const key of Object.keys(original)) assert.deepEqual(restored[key], original[key], key);
+  }
+});
+
+test("history, search and cached copies roll back together, including after delayed refreshes", () => {
+  const cache = new MessageCache();
+  const stale = history("$middle", 4);
+  cache.edit(edit("$latest", 5, { videoMediaRequest: { source: "video" }, videoWidth: 200 }));
+  const batch = cache.ingest(roomA, {
+    messages: [stale], prevBatch: "older",
+    edits: [edit("$first", 3, { fileMediaRequest: { source: "file" }, fileDisplayName: "report" })],
+  });
+  assert.equal(batch.messages[0].body, "$latest");
+  cache.put(roomA, snapshot(...batch.messages));
+  cache.redact(roomA, "$latest");
+  assert.equal(cache.get(roomA).messages[0].body, "$middle");
+  assert.equal(cache.get(roomA).messages[0].videoMediaRequest, undefined);
+  cache.ingest(roomA, { messages: [], redactedEventIds: ["$middle"], prevBatch: null });
+  cache.edit(edit("$middle", 4));
+  cache.put(roomA, snapshot(stale));
+  for (const row of [cache.get(roomA).messages[0], cache.project(roomA, batch.messages)[0],
+    cache.ingest(roomA, { messages: [stale], prevBatch: null }).messages[0]]) {
+    assert.equal(row.body, "$first");
+    assert.equal(row.fileDisplayName, "report");
+    assert.equal(row.videoWidth, undefined);
+  }
+  cache.redact(roomA, "$first");
+  assert.equal(cache.get(roomA).messages[0].body, "photo");
+  assert.equal(cache.get(roomA).messages[0].fileMediaRequest, undefined);
+  assert.equal(cache.get(roomA).messages[0].edited, false);
+});
+
+test("a redaction before a bundled edit blocks stale history, sync echoes, and snapshot writes", () => {
+  const cache = new MessageCache();
+  cache.redact(roomA, "$gone");
+  cache.edit(edit("$gone", 9));
+  const stale = history("$gone", 9);
+  const { messages } = cache.ingest(roomA, { messages: [stale], prevBatch: null });
+  assert.equal(messages[0].body, "photo");
+  cache.invalidateSnapshots();
+  cache.put(roomA, snapshot(stale));
+  assert.equal(cache.get(roomA).messages[0].edited, false);
+  assert.equal(cache.project(roomB, [stale])[0], stale);
+  cache.redact(roomA, original.eventId);
+  cache.edit(edit("$new", 10));
+  assert.deepEqual(cache.project(roomA, [stale]), []);
+  assert.deepEqual(cache.get(roomA).messages, []);
+});
+
+test("a newer bundled edit survives a stale sync and falls back to the previous page's edit", () => {
+  const cache = new MessageCache();
+  cache.ingest(roomA, { messages: [], edits: [edit("$first", 3)], prevBatch: "older" });
+  cache.ingest(roomA, { messages: [history("$new", 5)], prevBatch: null });
+  cache.edit(edit("$old", 2));
+  assert.equal(cache.project(roomA, [original])[0].body, "$new");
+  cache.redact(roomA, "$new");
+  assert.equal(cache.project(roomA, [original])[0].body, "$first");
+});
+
+test("replacements are room-, sender- and session-scoped and never modify notices", () => {
+  const cache = new MessageCache();
+  cache.edit(edit("$spoof", 100, { sender: "@other:example.org" }));
+  assert.equal(cache.project(roomA, [original])[0], original);
+  cache.edit(edit("$real", 5));
+  assert.equal(cache.project(roomA, [original])[0].body, "$real");
+  assert.equal(cache.project(roomB, [original])[0], original);
+  assert.equal(new MessageCache().project(roomA, [original])[0], original);
+  for (const flags of [{ membershipNotice: {} }, { directCallNotice: {} }, { decryptionFailed: true }]) {
+    const row = { ...original, ...flags };
+    assert.equal(cache.project(roomA, [row])[0], row);
+  }
+});
+
+test("delayed IPC results share edit state across views and stay in the requesting account", async (t) => {
+  const { promise, resolve } = Promise.withResolvers();
+  const stale = history("$stale", 2);
+  const commands = [];
+  globalThis.window = { __TAURI_INTERNALS__: {
+    invoke: async (command) => {
+      commands.push(command);
+      await promise;
+      return command === "get_room_message" ? stale : { messages: [stale], prevBatch: null };
+    },
+  } };
+  t.after(() => { delete globalThis.window; clearMessageCache(); });
+  const request = { roomId: roomA, eventId: original.eventId };
+  const requests = [
+    getMessages({ roomId: roomA, limit: 50 }),
+    getMessagesAroundEvent(request),
+    getRoomMessage(request),
+    getThreadReplies({ ...request, includeArticleReplies: false }),
+    searchRoomMessages(roomA, "photo", "", null),
+  ];
+  sessionCache.redact(roomA, "$stale");
+  sessionCache.edit(edit("$recent", 3));
+  clearMessageCache();
+  resolve();
+  const results = await Promise.all(requests);
+  assert.equal(new Set(commands).size, 5);
+  for (const result of results) {
+    const row = result.messages ? result.messages[0] : result;
+    assert.equal(row.body, "$recent");
+  }
+  assert.equal(sessionCache.revision(roomA), 0);
+  assert.equal(sessionCache.project(roomA, [original])[0], original);
 });

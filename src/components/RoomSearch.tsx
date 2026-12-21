@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Search, X } from "lucide-react";
-import { listen } from "@tauri-apps/api/event";
 import { getMessages, searchRoomMessages } from "../features/chat/api";
 import { emptySearchFilters, matchesRoomSearch, resultSnippet, type SearchFilters } from "../features/chat/messages/roomSearch";
-import { applyMessageEdit, type MessageEditPayload, type MessageRedactedPayload } from "../hooks/useMessages";
+import { useMessageProjection } from "../hooks/useMessages";
 import { useRoomMembers } from "../hooks/useRoomMembers";
 import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
 import MemberName from "./MemberName";
@@ -24,10 +23,10 @@ interface Props {
 
 /** Remounted for each server query, so a late response cannot replace a newer search. */
 function Results({ room, userId, term, filters, localRows, localComplete, historyBusy, historyError,
-  loadHistory, edits, redactions, onSelect }: {
+  loadHistory, onSelect }: {
   room: Room; userId: string; term: string; filters: SearchFilters; localRows: Message[];
   localComplete: boolean; historyBusy: boolean; historyError: string; loadHistory: () => void;
-  edits: Map<string, MessageEditPayload>; redactions: Set<string>; onSelect: Props["onSelect"];
+  onSelect: Props["onSelect"];
 }) {
   const { userIds: ignored } = useIgnoredUsers();
   const { resolveMemberLabel } = useResolveMemberLabel(room.id);
@@ -63,24 +62,23 @@ function Results({ room, userId, term, filters, localRows, localComplete, histor
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [room.id, term, sender, request, localOnly]);
 
+  const project = useMessageProjection(room.id);
   const results = useMemo(() => {
     const byId = new Map(remote.map(message => [message.eventId, message]));
-    const serverHits = new Set(byId.keys());
+    const serverHits = new Set(remote.filter(message => !message.edited).map(message => message.eventId));
     for (const message of localRows) {
       const previous = byId.get(message.eventId);
       if (!previous || !message.decryptionFailed || previous.decryptionFailed) byId.set(message.eventId, message);
     }
     const matches: Message[] = [];
-    for (const [id, original] of byId) {
-      if (ignored.has(original.sender) || redactions.has(id)) continue;
-      const edit = edits.get(id);
-      const message = edit ? applyMessageEdit([original], edit)[0] : original;
+    for (const message of project([...byId.values()])) {
+      if (ignored.has(message.sender)) continue;
       // The homeserver can use stemming. Recheck text locally for edited results.
-      const localTerm = !message.edited && serverHits.has(id) ? "" : term;
+      const localTerm = !message.edited && serverHits.has(message.eventId) ? "" : term;
       if (matchesRoomSearch(message, filters, userId, localTerm)) matches.push(message);
     }
     return matches.sort((a, b) => b.timestamp - a.timestamp || a.eventId.localeCompare(b.eventId));
-  }, [remote, localRows, ignored, redactions, edits, term, filters, userId]);
+  }, [remote, localRows, ignored, project, term, filters, userId]);
 
   return <>
     <div className="room-search-status" role="status">
@@ -127,8 +125,6 @@ export default function RoomSearch({ room, userId, loaded, historyCursor, onSele
   const inFlight = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState("");
-  const [redactions, setRedactions] = useState(() => new Set<string>());
-  const [edits, setEdits] = useState(() => new Map<string, MessageEditPayload>());
   const localRows = useMemo(() => pages.concat(loaded), [pages, loaded]);
   const term = text.trim();
   const active = Boolean(term || filters.sender || filters.after || filters.before || filters.has || filters.mentionsMe);
@@ -164,18 +160,6 @@ export default function RoomSearch({ room, userId, loaded, historyCursor, onSele
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, [onClose]);
-
-  useEffect(() => {
-    const subscriptions = [
-      listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
-        if (payload.roomId === room.id) setRedactions(prev => new Set(prev).add(payload.redactedEventId));
-      }),
-      listen<MessageEditPayload>("room-message-edit", ({ payload }) => {
-        if (payload.roomId === room.id) setEdits(prev => new Map(prev).set(payload.targetEventId, payload));
-      }),
-    ];
-    return () => { for (const sub of subscriptions) void sub.then(stop => stop(), () => {}); };
-  }, [room.id]);
 
   async function loadHistory() {
     if (inFlight.current || reachedStart) return;
@@ -239,7 +223,7 @@ export default function RoomSearch({ room, userId, loaded, historyCursor, onSele
         : active && <Results key={JSON.stringify([term, filters.sender, room.isEncrypted])}
           room={room} userId={userId} term={term} filters={filters} localRows={localRows}
           localComplete={reachedStart} historyBusy={historyBusy} historyError={historyError}
-          loadHistory={loadHistory} edits={edits} redactions={redactions} onSelect={onSelect} />}
+          loadHistory={loadHistory} onSelect={onSelect} />}
     </div>
   </section>;
 }

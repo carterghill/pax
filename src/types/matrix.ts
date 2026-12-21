@@ -139,6 +139,8 @@ export interface Message {
   mentionsRoom?: boolean;
   /** True when the latest content comes from an m.replace edit */
   edited?: boolean;
+  /** The replacement has its own identity. The timeline row keeps the original event ID and time. */
+  edit?: { eventId: string; timestamp: number; original: MessageDisplay };
   /** Matrix `m.image` payload: serialized `MediaRequestParameters` for authenticated download. */
   imageMediaRequest?: unknown;
   /** From Matrix `m.image` `info` when present (inline layout / loading placeholder). */
@@ -174,7 +176,35 @@ export interface Message {
   localPipelineUploadId?: string;
 }
 
+export interface MessageDisplay {
+  body: string;
+  formattedBody?: string | null;
+  mentionedUserIds?: string[] | null;
+  mentionsRoom?: boolean;
+  imageMediaRequest?: unknown;
+  imageWidth?: number | null;
+  imageHeight?: number | null;
+  imageBlurhash?: string | null;
+  videoMediaRequest?: unknown;
+  videoWidth?: number | null;
+  videoHeight?: number | null;
+  fileMediaRequest?: unknown;
+  fileMime?: string | null;
+  fileDisplayName?: string | null;
+  unsupportedMatrixMsgtype?: string | null;
+}
+
+export interface MessageEditPayload extends MessageDisplay {
+  roomId: string;
+  targetEventId: string;
+  sender: string;
+  editEventId: string;
+  editTimestamp: number;
+}
+
 export interface MessageBatch {
+  edits?: MessageEditPayload[];
+  redactedEventIds?: string[];
   messages: Message[];
   prevBatch: string | null;
   latestEventId?: string | null;

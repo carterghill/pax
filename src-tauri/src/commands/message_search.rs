@@ -49,13 +49,10 @@ pub async fn search_room_messages(
         return Ok(None);
     };
     let ignored = state.ignored_users.users(&client).await;
-    let messages =
+    let mut batch =
         build_message_infos_from_timeline_events(&room, events, &state.avatars, &ignored).await?;
-    Ok(Some(MessageBatch {
-        messages,
-        prev_batch: next,
-        latest_event_id: None,
-    }))
+    batch.prev_batch = next;
+    Ok(Some(batch))
 }
 
 async fn search_events(
