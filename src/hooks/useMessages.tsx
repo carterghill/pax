@@ -119,7 +119,7 @@ function removeMatchingLocalEchoes(
   incoming: Message,
   currentUserId: string | null | undefined,
 ): Message[] {
-  if (!currentUserId || incoming.sender !== currentUserId) return prev;
+  if (incoming.sticker || !currentUserId || incoming.sender !== currentUserId) return prev;
 
   const toRemove = prev.filter((m) => {
     if (!m.eventId.startsWith("local:")) return false;

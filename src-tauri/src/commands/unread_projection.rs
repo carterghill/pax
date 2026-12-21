@@ -59,6 +59,18 @@ impl Counts {
     }
 }
 
+fn is_thread_reply(event: &TimelineEvent) -> bool {
+    match event.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            SyncMessageLikeEvent::Original(m),
+        ))) => matches!(m.content.relates_to, Some(Relation::Thread(_))),
+        Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(
+            SyncMessageLikeEvent::Original(m),
+        ))) => matches!(m.content.relates_to, Some(Relation::Thread(_))),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct UnreadScan {
     complete: bool,
@@ -175,9 +187,7 @@ async fn scan_unread(
             if handled_call {
                 scan.contains_handled_call = true;
                 scan.hidden.count(&event);
-            } else if super::rss::activity::original_message(&event)
-                .is_some_and(|m| matches!(m.content.relates_to, Some(Relation::Thread(_))))
-            {
+            } else if is_thread_reply(&event) {
                 scan.hidden.count(&event);
             } else if let Some(filter) = &mut rss {
                 let in_thread = match super::rss::activity::original_message(&event) {

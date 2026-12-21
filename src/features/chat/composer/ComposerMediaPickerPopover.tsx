@@ -6,10 +6,11 @@ import type {
   ThemeSpacing,
   ThemeTypography,
 } from "../../../theme/types";
+import StickerPicker, { type StickerChoice } from "./StickerPicker";
 import GiphyPicker from "./GiphyPicker";
 import type { ImageDimensions } from "../../../utils/directImageUrl";
 
-export type ComposerPickerTab = "emoji" | "gif";
+export type ComposerPickerTab = "emoji" | "gif" | "stickers";
 
 interface ComposerMediaPickerPopoverProps {
   open: boolean;
@@ -23,6 +24,9 @@ interface ComposerMediaPickerPopoverProps {
   resolvedColorScheme: ResolvedColorScheme;
   zIndex: number;
   onPickerTabChange: (tab: ComposerPickerTab) => void;
+  stickerRoomId: string | null;
+  stickerDisabled: boolean;
+  onStickerSelect: (choice: StickerChoice) => void;
   onGifSelect: (gifUrl: string, dimensions?: ImageDimensions) => void;
 }
 
@@ -48,11 +52,16 @@ export default function ComposerMediaPickerPopover({
   zIndex,
   onPickerTabChange,
   onGifSelect,
+  stickerRoomId,
+  stickerDisabled,
+  onStickerSelect,
 }: ComposerMediaPickerPopoverProps) {
   if (!open || !popoverPos) return null;
 
   return createPortal(
     <div
+      role="dialog"
+      aria-label="Emoji, GIF & Stickers"
       data-pax-composer-popover
       style={{
         ...fixedPopoverStyle(popoverPos.bottom, popoverPos.right, zIndex),
@@ -67,6 +76,10 @@ export default function ComposerMediaPickerPopover({
         display: "flex",
         flexDirection: "column",
         width: 352,
+        ...(pickerTab === "stickers" && {
+          maxWidth: `calc(100vw - ${popoverPos.right + spacing.unit * 2}px)`,
+          maxHeight: `calc(100vh - ${popoverPos.bottom + spacing.unit * 2}px)`,
+        }),
       }}
     >
       <div
@@ -76,11 +89,12 @@ export default function ComposerMediaPickerPopover({
           flexShrink: 0,
         }}
       >
-        {(["emoji", "gif"] as const).map((tab) => {
+        {(["emoji", "gif", "stickers"] as const).map((tab) => {
           const active = pickerTab === tab;
           return (
             <button
               key={tab}
+              aria-pressed={active}
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => onPickerTabChange(tab)}
@@ -107,13 +121,13 @@ export default function ComposerMediaPickerPopover({
                 if (!active) e.currentTarget.style.color = palette.textSecondary;
               }}
             >
-              {tab === "emoji" ? "Emoji" : "GIF"}
+              {tab === "emoji" ? "Emoji" : tab === "gif" ? "GIF" : "Stickers"}
             </button>
           );
         })}
       </div>
 
-      {/* Both panels stay mounted so the imperative emoji picker DOM remains stable. */}
+      {/* Keep the emoji mount point stable when switching tabs. */}
       <div
         ref={emojiPickerMountRef}
         style={{ display: pickerTab === "emoji" ? "block" : "none" }}
@@ -141,6 +155,9 @@ export default function ComposerMediaPickerPopover({
           </div>
         )}
       </div>
+      {pickerTab === "stickers" && (
+        <StickerPicker key={stickerRoomId} roomId={stickerRoomId} disabled={stickerDisabled} onSelect={onStickerSelect} />
+      )}
     </div>,
     document.body,
   );

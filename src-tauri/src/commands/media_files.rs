@@ -428,13 +428,13 @@ type RoomFileUpload = (String, u64, Option<EncryptedFile>);
 #[path = "media_files_tests.rs"]
 mod tests;
 
-enum AttachmentMode {
+pub(super) enum AttachmentMode {
     Plain,
     Encrypted,
 }
 
 impl AttachmentMode {
-    async fn for_room(room: &Room) -> Result<Self, String> {
+    pub(super) async fn for_room(room: &Room) -> Result<Self, String> {
         if super::room_encryption::checked_encryption(room).await? {
             Ok(Self::Encrypted)
         } else {
@@ -442,7 +442,7 @@ impl AttachmentMode {
         }
     }
 
-    fn media_source(
+    pub(super) fn media_source(
         self,
         content_uri: &str,
         encrypted_file: Option<EncryptedFile>,
@@ -627,7 +627,7 @@ async fn upload_room_file_from_staging_path(
     }
 }
 
-async fn upload_room_file_staged_impl(
+pub(super) async fn upload_room_file_staged_impl(
     app: &AppHandle,
     state: &Arc<AppState>,
     room_id: &str,

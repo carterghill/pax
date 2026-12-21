@@ -72,7 +72,7 @@ async fn search_events(
     let mut criteria = Criteria::new(term);
     criteria.keys = Some(vec![SearchKeys::ContentBody]);
     criteria.filter.rooms = Some(vec![room.room_id().to_owned()]);
-    criteria.filter.types = Some(vec!["m.room.message".into()]);
+    criteria.filter.types = Some(vec!["m.room.message".into(), "m.sticker".into()]);
     criteria.filter.limit = Some(30u32.into());
     criteria.filter.senders = sender
         .map(UserId::parse)

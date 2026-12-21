@@ -204,6 +204,8 @@ pub struct MessageInfo {
     pub thread_root_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_summary: Option<MessageThreadSummary>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sticker: bool,
     /// When set, the message is an image; the frontend fetches a temp path via `get_matrix_image_path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_media_request: Option<serde_json::Value>,

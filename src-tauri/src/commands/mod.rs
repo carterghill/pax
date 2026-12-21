@@ -50,6 +50,7 @@ pub mod rss_search;
 pub mod sessions;
 pub mod space_order;
 pub mod space_tree;
+pub mod stickers;
 mod sync_handlers;
 pub mod tray_indicator;
 pub mod unread;

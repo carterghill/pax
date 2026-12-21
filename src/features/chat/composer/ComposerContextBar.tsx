@@ -20,6 +20,7 @@ interface ComposerContextBarProps {
 
 function replyTargetSummary(msg: Message, resolveMemberLabel: MemberLabelResolver): string {
   const who = resolveMemberLabel(msg.sender, msg.senderName);
+  if (msg.sticker) return `${who} · Sticker`;
   if (msg.imageMediaRequest) return `${who} · Image`;
   if (msg.localImagePreviewObjectUrl) return `${who} · Image`;
   if (msg.videoMediaRequest) return `${who} · Video`;

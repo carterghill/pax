@@ -353,7 +353,7 @@ export default function MessageInput({
 
   // ─── Send / key handling ──────────────────────────────────────────────────
 
-  const { handleSend } = useComposerSubmit({
+  const { handleSend, handleStickerSelect } = useComposerSubmit({
     roomId,
     interactionLocked: interactionLocked || recordingActive || cameraActive,
     sending,
@@ -672,6 +672,9 @@ export default function MessageInput({
         zIndex={COMPOSER_POPOVER_Z}
         onPickerTabChange={setPickerTab}
         onGifSelect={handleGifSelect}
+        stickerRoomId={draftDmPeerUserId ? null : roomId}
+        stickerDisabled={!!editingMessage || sending || interactionLocked || recordingActive || cameraActive}
+        onStickerSelect={handleStickerSelect}
       />
     </>
   );

@@ -294,6 +294,9 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
         s.unread_count = 0;
         return (200, json!({}));
     }
+    if method == "PUT" && path.contains("/send/m.sticker/") {
+        return (200, json!({"event_id":"$sent-sticker"}));
+    }
     if path.contains("/rooms/") && path.ends_with("/messages") {
         return (200, json!({"start":"start", "chunk":s.timeline.iter().rev().cloned().collect::<Vec<_>>(),"end":null,"state":[]}));
     }

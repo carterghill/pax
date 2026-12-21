@@ -212,8 +212,8 @@ export default function ComposerInputRow({
           <button
             ref={pickerAnchorRef}
             type="button"
-            title="Emoji & GIF"
-            aria-label="Emoji & GIF"
+            title="Emoji, GIF & Stickers"
+            aria-label="Emoji, GIF & Stickers"
             aria-expanded={pickerOpen}
             aria-haspopup="dialog"
             disabled={interactionLocked}

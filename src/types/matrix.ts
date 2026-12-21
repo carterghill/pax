@@ -141,7 +141,9 @@ export interface Message {
   edited?: boolean;
   /** The replacement has its own identity. The timeline row keeps the original event ID and time. */
   edit?: { eventId: string; timestamp: number; original: MessageDisplay };
-  /** Matrix `m.image` payload: serialized `MediaRequestParameters` for authenticated download. */
+  /** For m.sticker, body is an accessible description, not a caption. */
+  sticker?: boolean;
+  /** Matrix `m.image` or `m.sticker` payload: serialized `MediaRequestParameters` for authenticated download. */
   imageMediaRequest?: unknown;
   /** From Matrix `m.image` `info` when present (inline layout / loading placeholder). */
   imageWidth?: number;

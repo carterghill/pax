@@ -46,8 +46,9 @@ interface MessageMatrixImageProps {
   metaWidth?: number;
   metaHeight?: number;
   blurhash?: string;
+  stickerAlt?: string;
   onExpand?: () => void;
-  inline?: { alt: string; title?: string };
+  inline?: { alt: string; title?: string; fitTile?: boolean };
 }
 
 export default function MessageMatrixImage({
@@ -55,6 +56,7 @@ export default function MessageMatrixImage({
   metaWidth,
   metaHeight,
   blurhash,
+  stickerAlt,
   onExpand,
   inline,
 }: MessageMatrixImageProps) {
@@ -119,9 +121,11 @@ export default function MessageMatrixImage({
     };
   }, [src]);
 
-  const frame = inlineMediaAspectBoxStyle(metaWidth ?? 0, metaHeight ?? 0, INLINE_IMAGE_MAX_HEIGHT);
+  const maxSize = stickerAlt ? 160 : INLINE_IMAGE_MAX_HEIGHT;
+  const frame = inlineMediaAspectBoxStyle(metaWidth ?? 0, metaHeight ?? 0, maxSize);
   if (inline) {
     if (failed || !src) {
+      if (inline.fitTile) return failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />;
       return <span title={inline.title} style={frame ? { ...frame, display: "inline-block", verticalAlign: "middle" } : undefined}>
         {inline.alt || (failed ? "Image unavailable" : null)}
       </span>;
@@ -137,7 +141,9 @@ export default function MessageMatrixImage({
         decoding="async"
         draggable={false}
         onError={() => setFailed(true)}
-        style={{ maxWidth: "100%", maxHeight: INLINE_IMAGE_MAX_HEIGHT, ...frame, height: "auto", objectFit: "contain", verticalAlign: "middle" }}
+        style={inline.fitTile
+          ? { position: "absolute", inset: "5%", width: "90%", height: "90%", objectFit: "contain" }
+          : { maxWidth: "100%", maxHeight: INLINE_IMAGE_MAX_HEIGHT, ...frame, height: "auto", objectFit: "contain", verticalAlign: "middle" }}
       />
     );
   }
@@ -152,7 +158,7 @@ export default function MessageMatrixImage({
             fontSize: typography.fontSizeSmall,
           }}
         >
-          Could not load image.
+          {stickerAlt ? `Sticker unavailable · ${stickerAlt}` : "Could not load image."}
         </p>
         {errorDetail ? (
           <p
@@ -181,7 +187,8 @@ export default function MessageMatrixImage({
   const imgProps = {
     ref: imgRef,
     src: src ?? undefined,
-    alt: "",
+    alt: stickerAlt ?? "",
+    title: stickerAlt,
     width: metaWidth,
     height: metaHeight,
     decoding: "async" as const,
@@ -193,7 +200,7 @@ export default function MessageMatrixImage({
   const imgStyle: React.CSSProperties = {
     width: "auto",
     maxWidth: "100%",
-    maxHeight: INLINE_IMAGE_MAX_HEIGHT,
+    maxHeight: maxSize,
     height: "auto",
     borderRadius: spacing.unit,
     display: "block",
@@ -219,8 +226,8 @@ export default function MessageMatrixImage({
       {...wrapperProps}
       style={{
         display: "inline-block",
-        maxWidth: "100%",
-        ...(frame ?? (!loaded ? { width: INLINE_IMAGE_MAX_HEIGHT, aspectRatio: "1" } : {})),
+        ...(frame ?? (!loaded ? { width: maxSize, aspectRatio: "1" } : {})),
+        maxWidth: stickerAlt ? `min(100%, ${maxSize}px)` : "100%",
         marginTop: spacing.unit,
         marginBottom: spacing.unit,
         borderRadius: spacing.unit,

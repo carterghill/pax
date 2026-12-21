@@ -222,3 +222,13 @@ test("delayed IPC results share edit state across views and stay in the requesti
   assert.equal(sessionCache.revision(roomA), 0);
   assert.equal(sessionCache.project(roomA, [original])[0], original);
 });
+
+test("stickers retain their media across message edits and disappear on redaction", () => {
+  const cache = new MessageCache();
+  const sticker = { ...original, sticker: true, body: "Waving" };
+  cache.put(roomA, snapshot(sticker));
+  cache.edit(edit("$edit", 2));
+  assert.deepEqual(cache.get(roomA).messages, [sticker]);
+  cache.redact(roomA, sticker.eventId);
+  assert.deepEqual(cache.get(roomA).messages, []);
+});

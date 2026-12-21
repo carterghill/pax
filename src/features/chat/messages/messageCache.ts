@@ -151,7 +151,7 @@ export class MessageCache {
   }
 
   private resolve(roomId: string, message: Message): Message {
-    if (message.membershipNotice || message.directCallNotice || message.decryptionFailed) return message;
+    if (message.sticker || message.membershipNotice || message.directCallNotice || message.decryptionFailed) return message;
     const latest = this.edits.get(roomId)?.latest(message);
     const current = message.edit;
     if (current && !this.isRedacted(roomId, current.eventId) &&

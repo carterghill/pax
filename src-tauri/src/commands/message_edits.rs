@@ -57,6 +57,11 @@ impl TimelineEdits {
             )) => {
                 self.redacted.insert(ev.event_id.to_string());
             }
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(
+                SyncMessageLikeEvent::Redacted(ev),
+            )) => {
+                self.redacted.insert(ev.event_id.to_string());
+            }
             _ => {}
         }
     }

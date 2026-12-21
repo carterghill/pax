@@ -43,6 +43,36 @@ export interface SendMessageRequest extends MessageFormatting {
   replyToEventId?: string | null;
 }
 
+export interface PackSticker {
+  shortcode: string;
+  body: string;
+  url: string;
+  info: Record<string, unknown>;
+}
+
+export interface StickerPack {
+  name: string;
+  stickers: PackSticker[];
+}
+
+export type StickerSelection =
+  | ({ kind: "pack" } & PackSticker)
+  | { kind: "upload"; uploadId: string; body: string; mimetype: string; width: number; height: number };
+
+export function getStickerPacks(roomId: string | null): Promise<StickerPack[]> {
+  return invoke("get_sticker_packs", { roomId });
+}
+
+export function sendSticker(request: {
+  roomId: string | null;
+  expectedDmPeerUserId?: string;
+  sticker: StickerSelection;
+  thread?: MessageThreadTarget;
+  replyToEventId?: string;
+}): Promise<[roomId: string, eventId: string]> {
+  return invoke("send_sticker", invokeArgs(request));
+}
+
 export interface SendFirstDirectMessageRequest extends MessageFormatting {
   peerUserId: string;
   body: string;
@@ -303,6 +333,8 @@ export const chatApi = {
   getMessages,
   getMessagesAroundEvent,
   sendMessage,
+  getStickerPacks,
+  sendSticker,
   findDirectMessageRoom,
   sendFirstDirectMessage,
   editMessage,

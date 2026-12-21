@@ -65,8 +65,8 @@ fn strip_rich_reply_plain_text(s: &str) -> String {
 }
 
 /// `m.in_reply_to` or a thread with `m.in_reply_to` (Matrix SDK `ForwardThread` / thread replies).
-pub(super) fn reply_to_from_message_relation(
-    rel: &Option<Relation<RoomMessageEventContentWithoutRelation>>,
+pub(super) fn reply_to_from_message_relation<C>(
+    rel: &Option<Relation<C>>,
 ) -> Option<MessageReplyTo> {
     let event_id: String = match rel {
         Some(Relation::Reply(reply)) => reply.in_reply_to.event_id.to_string(),
@@ -76,8 +76,8 @@ pub(super) fn reply_to_from_message_relation(
     Some(MessageReplyTo { event_id })
 }
 
-pub(super) fn thread_root_from_message_relation(
-    rel: &Option<Relation<RoomMessageEventContentWithoutRelation>>,
+pub(super) fn thread_root_from_message_relation<C>(
+    rel: &Option<Relation<C>>,
 ) -> Option<String> {
     match rel {
         Some(Relation::Thread(thread)) => Some(thread.event_id.to_string()),
@@ -93,9 +93,13 @@ pub struct MessageThreadTarget {
 }
 
 impl MessageThreadTarget {
-    pub(super) fn apply(self, mut content: RoomMessageEventContent) -> RoomMessageEventContent {
+    pub(super) fn into_thread(self) -> Thread {
         let latest = self.latest_event_id.unwrap_or_else(|| self.root_event_id.clone());
-        content.relates_to = Some(Relation::Thread(Thread::plain(self.root_event_id, latest)));
+        Thread::plain(self.root_event_id, latest)
+    }
+
+    pub(super) fn apply(self, mut content: RoomMessageEventContent) -> RoomMessageEventContent {
+        content.relates_to = Some(Relation::Thread(self.into_thread()));
         content
     }
 }
@@ -126,7 +130,7 @@ fn is_reply_plain_strip_context(
 }
 
 /// Matrix `info.w` / `info.h` when present and non-zero (for inline layout / loading placeholder).
-fn matrix_media_width_height(
+pub(super) fn matrix_media_width_height(
     width: Option<UInt>,
     height: Option<UInt>,
 ) -> (Option<u32>, Option<u32>) {

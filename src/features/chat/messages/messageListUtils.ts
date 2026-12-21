@@ -65,6 +65,7 @@ export function replySnippetForMessage(m: Message): string {
   if (m.membershipNotice) return "Room membership changed";
   if (m.directCallNotice) return "Voice call";
   if (m.decryptionFailed) return "Message unavailable on this device";
+  if (m.sticker) return m.body.trim() ? `Sticker · ${m.body.trim().slice(0, 100)}` : "Sticker";
   if (m.imageMediaRequest || m.localImagePreviewObjectUrl) return "Image";
   if (m.videoMediaRequest) return "Video";
   if (m.fileMediaRequest) return m.fileDisplayName?.trim() || "File";

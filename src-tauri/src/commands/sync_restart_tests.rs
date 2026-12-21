@@ -161,3 +161,68 @@ async fn room_thread_sync_delivers_the_reply_without_counting_it_as_main_chat() 
     assert_eq!(payload.message.reply_to.unwrap().event_id, "$previous");
     assert!(raw.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn sticker_sync_and_history_show_the_same_media_and_reply() {
+    let server = Server::start().await;
+    server.state.lock().unwrap().joined_test_room = true;
+    let dir = TestDir::new();
+    let sdk = client(
+        &server.home,
+        &dir.0,
+        SavedSession {
+            user_id: USER.into(),
+            device_id: "ONE".into(),
+            access_token: "one".into(),
+            refresh_token: None,
+        },
+    ).await;
+    let room = resolve_room(&sdk, "!test:example.org").unwrap();
+    let avatars = Arc::new(crate::avatars::AvatarService::new(Arc::new(
+        crate::file_cache::FileCache::new(),
+    )));
+    let raw: RawUnreadMessageCounts = Default::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handlers = SyncHandlers::new(&sdk);
+    register_room_message_handler(
+        &mut handlers, avatars.clone(), raw.clone(), Arc::default(),
+        Arc::default(), Arc::default(), move |update| { tx.send(update).ok(); },
+    );
+
+    let event = json!({
+        "type": "m.sticker", "sender": "@bob:example.org",
+        "event_id": "$sticker", "origin_server_ts": 123,
+        "content": {
+            "url": "mxc://example.org/wave", "body": "Waving",
+            "info": { "w": 128, "h": 64, "mimetype": "image/webp" },
+            "m.relates_to": { "m.in_reply_to": { "event_id": "$parent" } }
+        }
+    });
+    server.state.lock().unwrap().route_overrides.insert(
+        ("GET".into(), "/_matrix/client/v3/sync".into()),
+        (200, json!({
+            "next_batch": "sticker-sync",
+            "rooms": {"join": {"!test:example.org": {"timeline": {"events": [event]}}}}
+        })),
+    );
+    sdk.sync_once(SyncSettings::default()).await.unwrap();
+    let RoomMessageUpdate::Message(payload) = rx.try_recv().unwrap() else {
+        panic!("expected a room message");
+    };
+    assert_eq!(raw.lock().await[room.room_id()].count(), 1);
+    let live = serde_json::to_value(payload.message).unwrap();
+    assert_eq!(live["sticker"], true);
+    assert_eq!(live["body"], "Waving");
+    assert_eq!(live["replyTo"]["eventId"], "$parent");
+    assert_eq!(live["imageWidth"], 128);
+    assert_eq!(live["imageHeight"], 64);
+    assert_eq!(live["imageMediaRequest"], json!({
+        "source": {"url": "mxc://example.org/wave"}, "format": "File"
+    }));
+
+    let timeline = TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap());
+    let batch = build_message_infos_from_timeline_events(
+        &room, vec![timeline], &avatars, &HashSet::new(),
+    ).await.unwrap();
+    assert_eq!(serde_json::to_value(&batch.messages).unwrap(), json!([live]));
+}

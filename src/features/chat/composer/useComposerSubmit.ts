@@ -6,6 +6,7 @@ import {
   sendFileMessage,
   sendFirstDirectMessage,
   sendMessage,
+  sendSticker,
   sendThreadReply,
   uploadRoomFile,
   type MessageThreadTarget,
@@ -22,6 +23,7 @@ import {
   serializeComposerEditor,
   type ComposerMessageContent,
 } from "../../../utils/composerEditorDom";
+import type { StickerChoice } from "./StickerPicker";
 import { formatInvokeErr } from "../formatInvokeErr";
 
 export type EditingMessageRef = Pick<Message,
@@ -394,5 +396,41 @@ export function useComposerSubmit({
     thread,
   ]);
 
-  return { handleSend };
+  // Stickers are standalone events. Leave the text and any staged attachment intact.
+  async function handleStickerSelect(choice: StickerChoice) {
+    if (interactionLocked || sending || editingMessage) return;
+    setPickerOpen(false);
+    setSending(true);
+    onSendError?.(null);
+    let uploadId: string | undefined;
+    try {
+      let sticker;
+      if ("file" in choice) {
+        const { file, body, width, height } = choice;
+        uploadId = crypto.randomUUID();
+        await streamFileToStaging(file, uploadId, () => {});
+        sticker = { kind: "upload" as const, uploadId, body, mimetype: file.type, width, height };
+      } else {
+        sticker = { kind: "pack" as const, ...choice };
+      }
+      const [sentRoomId] = await sendSticker({
+        roomId: draftDmPeerUserId ? null : roomId,
+        expectedDmPeerUserId: draftDmPeerUserId ?? expectedDmPeerUserId,
+        sticker,
+        thread,
+        replyToEventId: replyDraft?.eventId,
+      });
+      if (draftDmPeerUserId) await onDraftDmFirstMessage?.(sentRoomId);
+      if (replyDraft) onCancelReply?.();
+      onMessageSent();
+      editorRef.current?.focus();
+    } catch (err) {
+      if (uploadId) void roomFileStagingRemove(uploadId).catch(() => {});
+      onSendError?.(formatInvokeErr(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return { handleSend, handleStickerSelect };
 }

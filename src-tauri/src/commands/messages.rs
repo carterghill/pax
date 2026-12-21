@@ -26,6 +26,7 @@ use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+use matrix_sdk::ruma::events::sticker::OriginalSyncStickerEvent;
 use matrix_sdk::ruma::events::typing::SyncTypingEvent;
 use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
 use matrix_sdk::ruma::events::AnySyncMessageLikeEvent;
@@ -175,6 +176,7 @@ pub(super) fn unavailable_message(raw: &serde_json::value::RawValue) -> Option<M
             .and_then(|id| EventId::parse(id).ok())
             .map(|id| id.to_string()),
         thread_summary: None,
+        sticker: false,
         image_media_request: None,
         image_width: None,
         image_height: None,
@@ -441,6 +443,137 @@ fn collect_reactions_and_redactions(
     out
 }
 
+struct RawMsg {
+    position: usize,
+    event_id: String,
+    sender: OwnedUserId,
+    sticker: bool,
+    timestamp: u64,
+    display: MessageDisplayExtract,
+    reply_to: Option<MessageReplyTo>,
+    thread_root_id: Option<String>,
+    thread_summary: Option<MessageThreadSummary>,
+}
+
+impl RawMsg {
+    fn message(position: usize, event: OriginalSyncRoomMessageEvent) -> Self {
+        Self {
+            position,
+            event_id: event.event_id.to_string(),
+            sender: event.sender,
+            timestamp: event.origin_server_ts.0.into(),
+            sticker: false,
+            display: extract_message_display(&event.content),
+            reply_to: reply_to_from_message_relation(&event.content.relates_to),
+            thread_root_id: thread_root_from_message_relation(&event.content.relates_to),
+            thread_summary: event.unsigned.relations.thread.as_deref().map(thread_summary_from_bundle),
+        }
+    }
+
+    fn sticker(position: usize, event: OriginalSyncStickerEvent) -> Self {
+        let content = event.content;
+        let (image_width, image_height) = super::message_display::matrix_media_width_height(
+            content.info.width, content.info.height,
+        );
+        // Fetch the original to preserve transparency and animated WebP/GIF frames.
+        let request = matrix_sdk::media::MediaRequestParameters {
+            source: content.source.into(),
+            format: matrix_sdk::media::MediaFormat::File,
+        };
+        Self {
+            position,
+            event_id: event.event_id.to_string(),
+            sender: event.sender,
+            timestamp: event.origin_server_ts.0.into(),
+            sticker: true,
+            display: MessageDisplayExtract {
+                body: content.body,
+                image_media_request: serde_json::to_value(request).ok(),
+                image_width,
+                image_height,
+                image_blurhash: content.info.blurhash,
+                ..Default::default()
+            },
+            reply_to: reply_to_from_message_relation(&content.relates_to),
+            thread_root_id: thread_root_from_message_relation(&content.relates_to),
+            thread_summary: event.unsigned.relations.thread.as_deref().map(thread_summary_from_bundle),
+        }
+    }
+
+    async fn from_history(
+        position: usize,
+        event: AnySyncTimelineEvent,
+        room: &Room,
+        rss: &mut Option<super::rss::activity::Filter>,
+        edits: &mut TimelineEdits,
+    ) -> Option<Self> {
+        match event {
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(
+                SyncMessageLikeEvent::Original(event),
+            )) => Some(Self::sticker(position, event)),
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                SyncMessageLikeEvent::Original(event),
+            )) => {
+                if let Some(filter) = rss {
+                    if filter.hides_message(room, &event).await {
+                        return None;
+                    }
+                }
+                if edits.collect(room.room_id().as_str(), &event) {
+                    return None;
+                }
+                Some(Self::message(position, event))
+            }
+            _ => None,
+        }
+    }
+
+    fn finish(
+        self,
+        (sender_name, avatar_url): (Option<String>, Option<String>),
+        reactions: Option<Vec<MessageReactionSummary>>,
+        edits: Option<&mut TimelineEdits>,
+    ) -> MessageInfo {
+        let m = self;
+        let (display, edit) = match edits {
+            Some(edits) if !m.sticker => edits.resolve(&m.event_id, m.sender.as_str(), m.display),
+            _ => (m.display, None),
+        };
+        MessageInfo {
+            decryption_failed: false,
+            membership_notice: None,
+            direct_call_notice: None,
+            event_id: m.event_id,
+            sender: m.sender.to_string(),
+            sender_name,
+            body: display.body,
+            timestamp: m.timestamp,
+            avatar_url,
+            edited: edit.is_some(),
+            edit,
+            reply_to: m.reply_to,
+            thread_root_id: m.thread_root_id,
+            thread_summary: m.thread_summary,
+            sticker: m.sticker,
+            image_media_request: display.image_media_request,
+            image_width: display.image_width,
+            image_height: display.image_height,
+            image_blurhash: display.image_blurhash,
+            video_media_request: display.video_media_request,
+            video_width: display.video_width,
+            video_height: display.video_height,
+            file_media_request: display.file_media_request,
+            file_mime: display.file_mime,
+            file_display_name: display.file_display_name,
+            unsupported_matrix_msgtype: display.unsupported_matrix_msgtype,
+            reactions,
+            formatted_body: display.formatted_body,
+            mentioned_user_ids: display.mentioned_user_ids,
+            mentions_room: display.mentions_room,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn get_messages(
     state: State<'_, Arc<AppState>>,
@@ -472,16 +605,6 @@ pub async fn get_messages(
     let mut rss = super::rss::activity::Filter::for_room(&room).await;
 
     // First pass: extract message data and collect unique senders
-    struct RawMsg {
-        position: usize,
-        event_id: String,
-        sender: String,
-        timestamp: u64,
-        display: MessageDisplayExtract,
-        reply_to: Option<MessageReplyTo>,
-        thread_root_id: Option<String>,
-        thread_summary: Option<MessageThreadSummary>,
-    }
     let mut raw_msgs = Vec::new();
     let mut other_entries = Vec::new();
     let mut visible_calls = HashSet::new();
@@ -597,50 +720,14 @@ pub async fn get_messages(
                 continue;
             }
 
-            if let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(
-                matrix_sdk::ruma::events::AnySyncMessageLikeEvent::RoomMessage(msg),
-            ) = raw
-            {
-                let original = match msg {
-                    matrix_sdk::ruma::events::SyncMessageLikeEvent::Original(o) => o,
-                    _ => continue,
-                };
-
-                if let Some(filter) = &mut rss {
-                    if filter.hides_message(&room, &original).await {
-                        continue;
-                    }
+            if let Some(mut msg) = RawMsg::from_history(position, raw, &room, &mut rss, &mut edits).await {
+                if seen_senders.insert(msg.sender.to_string()) {
+                    unique_senders.push(msg.sender.clone());
                 }
-                if edits.collect(room.room_id().as_str(), &original) {
-                    continue;
+                if let Some(summary) = &mut msg.thread_summary {
+                    summary.ignore_list_revision = Some(ignore_list_revision);
                 }
-
-                let sender_str = original.sender.to_string();
-                if seen_senders.insert(sender_str.clone()) {
-                    unique_senders.push(original.sender.clone());
-                }
-
-                let ext = extract_message_display(&original.content);
-                let reply_to = reply_to_from_message_relation(&original.content.relates_to);
-                raw_msgs.push(RawMsg {
-                    position,
-                    event_id: original.event_id.to_string(),
-                    sender: sender_str,
-                    timestamp: original.origin_server_ts.0.into(),
-                    display: ext,
-                    reply_to,
-                    thread_root_id: thread_root_from_message_relation(&original.content.relates_to),
-                    thread_summary: original
-                        .unsigned
-                        .relations
-                        .thread
-                        .as_deref()
-                        .map(|bundle| {
-                            let mut summary = thread_summary_from_bundle(bundle);
-                            summary.ignore_list_revision = Some(ignore_list_revision);
-                            summary
-                        }),
-                });
+                raw_msgs.push(msg);
             }
         }
 
@@ -687,42 +774,9 @@ pub async fn get_messages(
     let mut messages: Vec<_> = raw_msgs
         .into_iter()
         .map(|m| {
-            let (sender_name, avatar_url) =
-                sender_meta.get(&m.sender).cloned().unwrap_or((None, None));
-            let (display, edit) = edits.resolve(&m.event_id, &m.sender, m.display);
+            let meta = sender_meta.get(m.sender.as_str()).cloned().unwrap_or_default();
             let reactions = reaction_map.get(&m.event_id).cloned();
-            let message = MessageInfo {
-                decryption_failed: false,
-                membership_notice: None,
-                direct_call_notice: None,
-                event_id: m.event_id,
-                sender: m.sender,
-                sender_name,
-                body: display.body,
-                timestamp: m.timestamp,
-                avatar_url,
-                edited: edit.is_some(),
-                edit,
-                reply_to: m.reply_to,
-                thread_root_id: m.thread_root_id,
-                thread_summary: m.thread_summary,
-                image_media_request: display.image_media_request,
-                image_width: display.image_width,
-                image_height: display.image_height,
-                image_blurhash: display.image_blurhash,
-                video_media_request: display.video_media_request,
-                video_width: display.video_width,
-                video_height: display.video_height,
-                file_media_request: display.file_media_request,
-                file_mime: display.file_mime,
-                file_display_name: display.file_display_name,
-                unsupported_matrix_msgtype: display.unsupported_matrix_msgtype,
-                reactions,
-                formatted_body: display.formatted_body,
-                mentioned_user_ids: display.mentioned_user_ids,
-                mentions_room: display.mentions_room,
-            };
-            (m.position, message)
+            (m.position, m.finish(meta, reactions, Some(&mut edits)))
         })
         .collect();
 
@@ -1008,16 +1062,6 @@ pub(super) async fn build_message_infos_from_timeline_events(
     avatars: &std::sync::Arc<crate::avatars::AvatarService>,
     ignored: &IgnoredUserIds,
 ) -> Result<MessageBatch, String> {
-    struct RawMsg {
-        position: usize,
-        event_id: String,
-        sender: String,
-        timestamp: u64,
-        display: MessageDisplayExtract,
-        reply_to: Option<MessageReplyTo>,
-        thread_root_id: Option<String>,
-        thread_summary: Option<MessageThreadSummary>,
-    }
 
     let mut raw_msgs = Vec::new();
     let mut other_entries = Vec::new();
@@ -1064,45 +1108,11 @@ pub(super) async fn build_message_infos_from_timeline_events(
             continue;
         }
 
-        if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(msg)) = raw {
-            match msg {
-                SyncMessageLikeEvent::Original(original) => {
-                    if let Some(filter) = &mut rss {
-                        if filter.hides_message(room, &original).await {
-                            continue;
-                        }
-                    }
-                    if edits.collect(room.room_id().as_str(), &original) {
-                        continue;
-                    }
-
-                    let sender_str = original.sender.to_string();
-                    if seen_senders.insert(sender_str.clone()) {
-                        unique_senders.push(original.sender.clone());
-                    }
-
-                    let ext = extract_message_display(&original.content);
-                    let reply_to = reply_to_from_message_relation(&original.content.relates_to);
-                    raw_msgs.push(RawMsg {
-                        position,
-                        event_id: original.event_id.to_string(),
-                        sender: sender_str,
-                        timestamp: original.origin_server_ts.0.into(),
-                        display: ext,
-                        reply_to,
-                        thread_root_id: thread_root_from_message_relation(
-                            &original.content.relates_to,
-                        ),
-                        thread_summary: original
-                            .unsigned
-                            .relations
-                            .thread
-                            .as_deref()
-                            .map(thread_summary_from_bundle),
-                    });
-                }
-                _ => {}
+        if let Some(msg) = RawMsg::from_history(position, raw, room, &mut rss, &mut edits).await {
+            if seen_senders.insert(msg.sender.to_string()) {
+                unique_senders.push(msg.sender.clone());
             }
+            raw_msgs.push(msg);
         }
     }
 
@@ -1122,42 +1132,9 @@ pub(super) async fn build_message_infos_from_timeline_events(
     let mut messages: Vec<_> = raw_msgs
         .into_iter()
         .map(|m| {
-            let (sender_name, avatar_url) =
-                sender_meta.get(&m.sender).cloned().unwrap_or((None, None));
-            let (display, edit) = edits.resolve(&m.event_id, &m.sender, m.display);
+            let meta = sender_meta.get(m.sender.as_str()).cloned().unwrap_or_default();
             let reactions = reaction_map.get(&m.event_id).cloned();
-            let message = MessageInfo {
-                decryption_failed: false,
-                membership_notice: None,
-                direct_call_notice: None,
-                event_id: m.event_id,
-                sender: m.sender,
-                sender_name,
-                body: display.body,
-                timestamp: m.timestamp,
-                avatar_url,
-                edited: edit.is_some(),
-                edit,
-                reply_to: m.reply_to,
-                thread_root_id: m.thread_root_id,
-                thread_summary: m.thread_summary,
-                image_media_request: display.image_media_request,
-                image_width: display.image_width,
-                image_height: display.image_height,
-                image_blurhash: display.image_blurhash,
-                video_media_request: display.video_media_request,
-                video_width: display.video_width,
-                video_height: display.video_height,
-                file_media_request: display.file_media_request,
-                file_mime: display.file_mime,
-                file_display_name: display.file_display_name,
-                unsupported_matrix_msgtype: display.unsupported_matrix_msgtype,
-                reactions,
-                formatted_body: display.formatted_body,
-                mentioned_user_ids: display.mentioned_user_ids,
-                mentions_room: display.mentions_room,
-            };
-            (m.position, message)
+            (m.position, m.finish(meta, reactions, Some(&mut edits)))
         })
         .collect();
 
@@ -1269,6 +1246,13 @@ pub async fn get_pinned_message_previews(
                     }
                 }
             }
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Sticker(msg)) => match msg {
+                SyncMessageLikeEvent::Original(o) => (
+                    o.sender.to_string(),
+                    format!("Sticker · {}", o.content.body.chars().take(120).collect::<String>()),
+                ),
+                SyncMessageLikeEvent::Redacted(_) => (String::new(), "Deleted message".into()),
+            },
             _ => (String::new(), "Unsupported message".to_string()),
         };
 
@@ -1718,14 +1702,77 @@ fn register_room_message_handler(
     projection: Arc<super::unread_projection::UnreadProjectionCache>,
     publish: impl Fn(RoomMessageUpdate) + Clone + Send + Sync + 'static,
 ) {
-    let self_user_id = handlers.client.user_id().map(ToOwned::to_owned);
+    let deliver = {
+        let publish = publish.clone();
+        move |msg: RawMsg, room: Room, article_root: Option<OwnedEventId>| {
+            let publish = publish.clone();
+            let projection = projection.clone();
+            let avatars = avatars.clone();
+            let raw_unread = raw_unread.clone();
+            let pending_reads = pending_reads.clone();
+            async move {
+                let room_id = room.room_id().to_string();
+                let own = room.own_user_id();
+                if msg.sender != own {
+                    let root = msg.thread_root_id.as_deref()
+                        .or_else(|| article_root.as_ref().map(|id| id.as_str()));
+                    if let Some(root) = root {
+                        projection.note_threads(&room).await;
+                        publish(RoomMessageUpdate::ThreadReply(serde_json::json!({
+                            "roomId": room_id, "userId": own, "rootId": root,
+                            "eventId": msg.event_id, "timestamp": msg.timestamp,
+                        })));
+                    } else {
+                        super::unavailable_messages::note_incoming(&pending_reads, &room).await;
+                        let mut map = raw_unread.lock().await;
+                        map.entry(room.room_id().to_owned()).or_default().record_message();
+                    }
+                }
+                let meta = match room.get_member_no_sync(&msg.sender).await {
+                    Ok(Some(member)) => (
+                        member.display_name().map(str::to_owned),
+                        avatars.cached(member.avatar_url()).await,
+                    ),
+                    _ => (None, None),
+                };
+                let mentions_me = msg.display.mentioned_user_ids.as_ref()
+                    .is_some_and(|ids| ids.iter().any(|id| id == own.as_str()));
+                let room_ping = msg.display.mentions_room && can_notify_room(&room, &msg.sender).await;
+                let is_dm = room.is_direct().await.unwrap_or(false);
+                let notification_sender =
+                    super::notifications::notification_sender_label(&room, &msg.sender).await;
+                log::debug!(
+                    "[sync] room-message event={} sender={} mentions_me={} room_ping={} is_dm={}",
+                    msg.event_id, msg.sender, mentions_me, room_ping, is_dm,
+                );
+                publish(RoomMessageUpdate::Message(RoomMessagePayload {
+                    room_id,
+                    mentions_me,
+                    room_ping,
+                    is_dm,
+                    notification_sender,
+                    message: msg.finish(meta, None, None),
+                }));
+            }
+        }
+    };
+
+    {
+        let deliver = deliver.clone();
+        let ignored = ignored.clone();
+        handlers.add(move |ev: OriginalSyncStickerEvent, room: Room| {
+            let deliver = deliver.clone();
+            let ignored = ignored.clone();
+            async move {
+                if !ignored.users(&room.client()).await.contains(&ev.sender) {
+                    deliver(RawMsg::sticker(0, ev), room, None).await;
+                }
+            }
+        });
+    }
     handlers.add(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
         let publish = publish.clone();
-        let projection = projection.clone();
-        let avatars = avatars.clone();
-        let raw_unread = raw_unread.clone();
-        let pending_reads = pending_reads.clone();
-        let self_uid = self_user_id.clone();
+        let deliver = deliver.clone();
         let ignored = ignored.clone();
         async move {
             if ignored.users(&room.client()).await.contains(&ev.sender) {
@@ -1740,119 +1787,24 @@ fn register_room_message_handler(
                     return;
                 }
             }
-            // Native replies belong to the thread even when the root is off-page.
-            // Only RSS articles also group ordinary replies by ancestry.
-            let is_self = self_uid.as_deref().is_some_and(|u| u == ev.sender);
-            let is_edit = matches!(
-                &ev.content.relates_to,
-                Some(Relation::Replacement(_))
-            );
-            if !is_self && !is_edit {
-                let root = match (&ev.content.relates_to, rss) {
-                    (Some(Relation::Thread(thread)), _) => Some(thread.event_id.clone()),
-                    (Some(Relation::Reply(_)), Some(mut filter)) => tokio::time::timeout(
-                        std::time::Duration::from_secs(3),
-                        filter.thread_root(&room, &ev),
-                    ).await.ok().flatten(),
-                    _ => None,
-                };
-                if let Some(root) = root {
-                    projection.note_threads(&room).await;
-                    publish(RoomMessageUpdate::ThreadReply(serde_json::json!({
-                        "roomId": room.room_id(), "userId": room.own_user_id(), "rootId": root,
-                        "eventId": ev.event_id, "timestamp": ev.origin_server_ts,
-                    })));
-                } else {
-                    super::unavailable_messages::note_incoming(&pending_reads, &room).await;
-                    let mut map = raw_unread.lock().await;
-                    map.entry(room.room_id().to_owned()).or_default().record_message();
-                }
-            }
-
-            let room_id = room.room_id().to_string();
-            let short_room = if room_id.len() > 6 { &room_id[room_id.len()-6..] } else { &room_id };
-
-            if let Some(payload) = message_edits::replacement(&room_id, &ev) {
+            let room_id = room.room_id().as_str();
+            if let Some(payload) = message_edits::replacement(room_id, &ev) {
                 publish(RoomMessageUpdate::Edit(payload));
                 return;
             }
-            if let Some(edit) = message_edits::bundled_edit(&room_id, &ev) {
+            if let Some(edit) = message_edits::bundled_edit(room_id, &ev) {
                 publish(RoomMessageUpdate::Edit(edit));
             }
-
-            let ext = extract_message_display(&ev.content);
-            let reply_to = reply_to_from_message_relation(&ev.content.relates_to);
-            let sender = ev.sender.to_string();
-
-            let (sender_name, avatar_url) = match room.get_member_no_sync(&ev.sender).await {
-                Ok(Some(member)) => {
-                    let name = member.display_name().map(|n| n.to_string());
-                    let avatar = avatars.cached(member.avatar_url()).await;
-                    (name, avatar)
-                }
-                _ => (None, None),
+            // Only RSS articles also group ordinary replies by ancestry.
+            let article_root = match (&ev.content.relates_to, rss) {
+                (Some(Relation::Reply(_)), Some(mut filter)) if ev.sender != room.own_user_id() =>
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        filter.thread_root(&room, &ev),
+                    ).await.ok().flatten(),
+                _ => None,
             };
-
-            let timestamp: u64 = ev.origin_server_ts.0.into();
-
-            let mentions_me = self_uid.as_ref().is_some_and(|uid| {
-                ev.content.mentions.as_ref().is_some_and(|mentions| mentions.user_ids.contains(uid))
-            });
-            let room_ping = ext.mentions_room && can_notify_room(&room, &ev.sender).await;
-
-            let is_dm = room.is_direct().await.unwrap_or(false);
-            let notification_sender =
-                super::notifications::notification_sender_label(&room, &ev.sender).await;
-
-            log::debug!(
-                "[sync] room-message room=…{} event={} sender={} mentions_me={} room_ping={} is_dm={}",
-                short_room,
-                ev.event_id,
-                sender,
-                mentions_me,
-                room_ping,
-                is_dm,
-            );
-
-            let payload = RoomMessagePayload {
-                room_id,
-                mentions_me,
-                room_ping,
-                is_dm,
-                notification_sender,
-                message: MessageInfo {
-                    decryption_failed: false,
-                    membership_notice: None,
-                    direct_call_notice: None,
-                    event_id: ev.event_id.to_string(),
-                    sender,
-                    sender_name,
-                    body: ext.body,
-                    timestamp,
-                    avatar_url,
-                    edited: false,
-                    edit: None,
-                    reply_to,
-                    thread_root_id: thread_root_from_message_relation(&ev.content.relates_to),
-                    thread_summary: ev.unsigned.relations.thread.as_deref().map(thread_summary_from_bundle),
-                    image_media_request: ext.image_media_request,
-                    image_width: ext.image_width,
-                    image_height: ext.image_height,
-                    image_blurhash: ext.image_blurhash,
-                    video_media_request: ext.video_media_request,
-                    video_width: ext.video_width,
-                    video_height: ext.video_height,
-                    file_media_request: ext.file_media_request,
-                    file_mime: ext.file_mime,
-                    file_display_name: ext.file_display_name,
-                    unsupported_matrix_msgtype: ext.unsupported_matrix_msgtype,
-                    reactions: None,
-                    formatted_body: ext.formatted_body,
-                    mentioned_user_ids: ext.mentioned_user_ids,
-                    mentions_room: ext.mentions_room,
-                },
-            };
-            publish(RoomMessageUpdate::Message(payload));
+            deliver(RawMsg::message(0, ev), room, article_root).await;
         }
     });
 }

@@ -156,6 +156,7 @@ export default function MessageContent({
       <div>
         <MessageMatrixImage
           request={msg.imageMediaRequest}
+          stickerAlt={msg.sticker ? msg.body.trim() || "Sticker" : undefined}
           metaWidth={msg.imageWidth}
           metaHeight={msg.imageHeight}
           blurhash={msg.imageBlurhash}
@@ -177,10 +178,12 @@ export default function MessageContent({
         style={previewButtonStyle}
       >
         <Eye size={15} aria-hidden />
-        <span>Show image preview{msg.fileDisplayName ? ` (${msg.fileDisplayName})` : ""}</span>
+        <span>{msg.sticker
+          ? `Show sticker${msg.body ? ` (${msg.body})` : ""}`
+          : `Show image preview${msg.fileDisplayName ? ` (${msg.fileDisplayName})` : ""}`}</span>
       </button>
     );
-    showCaption = shouldShowCaptionBelowMedia(msg);
+    showCaption = !msg.sticker && shouldShowCaptionBelowMedia(msg);
   } else if (
     msg.fileMime?.startsWith("video/") &&
     msg.localFileUpload &&

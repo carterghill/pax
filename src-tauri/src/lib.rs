@@ -668,6 +668,8 @@ pub fn run() {
             commands::voice_matrix::voice_set_participant_volume,
             commands::voice_matrix::voice_list_audio_devices,
             commands::messages::send_message,
+            commands::stickers::get_sticker_packs,
+            commands::stickers::send_sticker,
             commands::direct_messages::find_direct_message_room,
             commands::direct_messages::create_group_dm,
             commands::messages::send_first_direct_message,
