@@ -40,8 +40,40 @@ fn entry(base: &Path, purpose: Purpose) -> Result<keyring::Entry, String> {
     keyring::Entry::new(service, &format!("{id:x}")).map_err(vault_error)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn load_key(base: &Path, create: bool, purpose: Purpose) -> Result<Key, String> {
+    run_keyring(|| load_keyring_key(base, create, purpose))
+}
+
+// Linux Secret Service uses zbus's blocking API, which starts its own Tokio
+// runtime. Keep the entire operation, including cleanup, outside Pax's runtime.
+#[cfg(target_os = "linux")]
+fn run_keyring(operation: impl FnOnce() -> Result<Key, String> + Send) -> Result<Key, String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("pax-keyring".into())
+            .spawn_scoped(scope, operation)
+            .map_err(|_| "Could not start the system credential store worker.")?
+            .join()
+            .map_err(|_| "The system credential store worker stopped unexpectedly.")?
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn keyring_runs_outside_tokio_during_session_restore() {
+    let result = run_keyring(|| {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        Err("credential store locked".into())
+    });
+    assert_eq!(result.unwrap_err(), "credential store locked");
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+use load_keyring_key as load_key;
+
+#[cfg(not(target_os = "android"))]
+fn load_keyring_key(base: &Path, create: bool, purpose: Purpose) -> Result<Key, String> {
     use chacha20poly1305::aead::rand_core::{OsRng, RngCore};
 
     let entry = entry(base, purpose)?;
