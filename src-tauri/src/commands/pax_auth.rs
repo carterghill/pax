@@ -217,6 +217,12 @@ impl RecoveryEnvelope {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub struct MappedSignup {
+    pub requested_id: String,
+    pub credential_pending: bool,
+}
+
 /// No secret fields: this file is both a setup journal and a local pin against
 /// downgrading a previously enrolled account to ordinary password authentication.
 #[derive(Clone, Deserialize, Serialize)]
@@ -225,22 +231,29 @@ pub struct Enrollment {
     pub homeserver: String,
     pub store_dir: String,
     pub device_id: Option<String>,
+    /// Keep the requested ID as a hint until the assigned account is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped_signup: Option<MappedSignup>,
     pub registered: bool,
     pub ready: bool,
 }
 
-fn record_path(app: &tauri::AppHandle, home: &str, user_id: &str) -> Result<PathBuf, String> {
+pub(super) fn record_name(home: &str, user_id: &str) -> String {
     let name = uuid::Uuid::new_v5(
         &uuid::Uuid::NAMESPACE_URL,
         format!("{}\0{user_id}", home.trim_end_matches('/')).as_bytes(),
     );
+    format!("{name}.json")
+}
+
+fn record_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("pax_accounts");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{name}.json")))
+    Ok(dir)
 }
 
 pub fn read_enrollment(
@@ -248,13 +261,19 @@ pub fn read_enrollment(
     home: &str,
     user_id: &str,
 ) -> Result<Option<Enrollment>, String> {
-    let path = record_path(app, home, user_id)?;
+    let path = record_dir(app)?.join(record_name(home, user_id));
     match std::fs::read(path) {
         Ok(bytes) => {
             let record: Enrollment = serde_json::from_slice(&bytes)
                 .map_err(|_| "Could not read account setup progress")?;
             if record.user_id != user_id
                 || record.homeserver.trim_end_matches('/') != home.trim_end_matches('/')
+                || record.mapped_signup.as_ref().is_some_and(|mapping| {
+                    !record.registered
+                        || record.ready
+                        || mapping.requested_id == user_id
+                        || matrix_sdk::ruma::UserId::parse(&mapping.requested_id).is_err()
+                })
                 || Path::new(&record.store_dir).is_absolute()
                 || Path::new(&record.store_dir)
                     .components()
@@ -269,8 +288,43 @@ pub fn read_enrollment(
     }
 }
 
+/// An interrupted signup may be the only place the assigned ID is known,
+/// especially with Remember me off. Never use an alias as a login identity.
+pub(super) fn password_enrollment(
+    app: &tauri::AppHandle,
+    home: &str,
+    user: &str,
+) -> Result<Option<Enrollment>, String> {
+    let exact = read_enrollment(app, home, user)?;
+    if !exact.as_ref().is_some_and(|r| r.registered || r.ready) {
+        if let Some(assigned) = pending_assignment(&record_dir(app)?, home, user) {
+            return Err(format!(
+                "Your homeserver assigned {assigned} to your unfinished signup. Sign in with that full ID and your Pax password on this device."
+            ));
+        }
+    }
+    Ok(exact)
+}
+
+pub(super) fn pending_assignment(dir: &Path, home: &str, requested: &str) -> Option<String> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.extension()? != "json" || !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let r: Enrollment = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        (r.registered && !r.ready
+            && r.homeserver.trim_end_matches('/') == home.trim_end_matches('/')
+            && r.mapped_signup.as_ref()?.requested_id == requested
+            && r.user_id != requested
+            && matrix_sdk::ruma::UserId::parse(&r.user_id).is_ok()
+            && path == dir.join(record_name(home, &r.user_id)))
+            .then_some(r.user_id)
+    })
+}
+
 pub fn save_enrollment(app: &tauri::AppHandle, record: &Enrollment) -> Result<(), String> {
-    let path = record_path(app, &record.homeserver, &record.user_id)?;
+    let path = record_dir(app)?.join(record_name(&record.homeserver, &record.user_id));
     atomic_write(
         &path,
         &serde_json::to_vec(record).map_err(|e| e.to_string())?,

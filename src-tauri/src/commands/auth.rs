@@ -4,6 +4,9 @@ mod credentials;
 pub(crate) use credentials::read_only as read_credentials_for_smoke_test;
 pub mod discovery;
 pub(crate) mod interaction;
+pub(super) mod password_change;
+mod signup;
+pub use signup::RegistrationError;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -1159,7 +1162,7 @@ pub async fn register(
     account_mode: Option<AccountMode>,
     server_name: Option<String>,
     persist_session: bool,
-) -> Result<String, String> {
+) -> Result<String, RegistrationError> {
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
@@ -1212,7 +1215,7 @@ pub async fn register(
         if persist_session {
             save_client_session(&app, &client, &rel, mode)?;
         }
-        return install_session(&state, client, mode, rel, false).await;
+        return Ok(install_session(&state, client, mode, rel, false).await?);
     }
     pax_auth::ensure_trusted(&homeserver, &state.auth_config)?;
     if password.chars().count() < 12 {
@@ -1224,7 +1227,7 @@ pub async fn register(
     progress(&app, "Checking homeserver…");
     pax_auth::check_profile_support(&state.http_client, &homeserver).await?;
     let user = pax_auth::resolved_account(&state, &homeserver, &username, server_name.as_deref()).await?;
-    let existing = pax_auth::read_enrollment(&app, &homeserver, &user)?;
+    let existing = pax_auth::password_enrollment(&app, &homeserver, &user)?;
     if existing.as_ref().is_some_and(|e| e.registered || e.ready) {
         return Err(
             "This account was already created. Sign in with the same password to continue setup."
@@ -1233,15 +1236,6 @@ pub async fn register(
     }
     progress(&app, "Protecting your password…");
     let keys = pax_auth::derive(&user, &password).await?;
-    let mut record = Enrollment {
-        user_id: user.clone(),
-        homeserver: homeserver.clone(),
-        store_dir: rel.clone(),
-        device_id: None,
-        registered: false,
-        ready: false,
-    };
-    pax_auth::save_enrollment(&app, &record)?;
     progress(&app, "Creating account…");
     let session = register_with_steps(
         Some(&app),
@@ -1252,42 +1246,29 @@ pub async fn register(
         registration_token,
     )
     .await?;
-    let finish: Result<Client, String> = async {
-        if session.user_id != user {
-            return Err("The server returned a different account domain. Account creation succeeded, but Pax setup stopped to protect your keys. Check PAX_SERVER_NAME before continuing.".into());
-        }
-        record.registered = true;
-        record.device_id = Some(session.device_id.clone());
-        // Save the original device before any fallible crypto/network work. A
-        // normal sign-in can resume using exactly this device's encryption store.
-        pax_auth::save_enrollment(&app, &record)?;
-        stage_password_session(
-            &credentials_path(&app)?,
-            &homeserver,
-            &session,
-            &rel,
-            mode,
-            persist_session,
-        )?;
-        stop_previous_session(&state).await;
-        let client =
-            restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
-                .await?;
-        pax_auth::publish(&state.http_client, &client, &Descriptor::new(&user, mode, false)).await?;
-        initial_sync(&client).await?;
-        progress(&app, "Setting up encrypted history…");
-        pax_auth::complete_enrollment(&state.http_client, &client, &keys, true).await?;
-        record.ready = true;
-        pax_auth::save_enrollment(&app, &record)?;
-        if persist_session {
-            save_client_session(&app, &client, &rel, mode)?;
-        }
-        Ok(client)
-    }.await;
-    let client = finish.map_err(|e| {
-        format!("Your account was created. Sign in with the same password to finish setup. {e}")
-    })?;
-    install_session(&state, client, mode, rel, false).await
+    let record = signup::registered(&homeserver, &user, &session, rel);
+    if record.mapped_signup.is_some()
+        && (pax_auth::read_enrollment(&app, &homeserver, &record.user_id)?
+            .is_some_and(|r| r.registered || r.ready)
+            || super::account_conversion::read_journal(&app, &homeserver, &record.user_id)?.is_some())
+    {
+        return Err(format!(
+            "The server returned an existing account ({}). Pax preserved its setup. Contact the homeserver administrator.",
+            record.user_id
+        ).into());
+    }
+    let assigned = record.user_id.clone();
+    let created = |message: String| RegistrationError::Created {
+        user_id: assigned.clone(),
+        message,
+    };
+    // Persist the actual account and original device before deriving its
+    // permanent credential or attempting any further network operation.
+    pax_auth::save_enrollment(&app, &record).map_err(created)?;
+    signup::finish(
+        &state, &app, record, session, signup::Credential::Registration(keys),
+        &password, persist_session, server_name.as_deref(),
+    ).await.map_err(created)
 }
 
 pub(super) struct PasswordAuthentication {
@@ -1395,6 +1376,20 @@ pub(super) async fn authenticate_password(
             (session, Some(keys))
         }
     };
+    validate_password_session(&session, user, device)?;
+    Ok(PasswordAuthentication {
+        session,
+        mode,
+        keys,
+        descriptor,
+    })
+}
+
+fn validate_password_session(
+    session: &SavedSession,
+    user: &str,
+    device: Option<&str>,
+) -> Result<(), String> {
     if session.user_id != user {
         return Err(
             "The homeserver authenticated a different account. Sign-in was stopped.".into(),
@@ -1403,12 +1398,7 @@ pub(super) async fn authenticate_password(
     if device.is_some_and(|device| device != session.device_id) {
         return Err("The homeserver returned a different device. Your original encryption store has been preserved.".into());
     }
-    Ok(PasswordAuthentication {
-        session,
-        mode,
-        keys,
-        descriptor,
-    })
+    Ok(())
 }
 
 #[tauri::command]
@@ -1440,7 +1430,7 @@ pub async fn login(
     } else {
         pax_auth::resolved_account(&state, &homeserver, &username, server_name.as_deref()).await?
     };
-    let record = pax_auth::read_enrollment(&app, &homeserver, &user)?;
+    let record = pax_auth::password_enrollment(&app, &homeserver, &user)?;
     if super::account_conversion::read_journal(&app, &homeserver, &user)?
         .is_some_and(|j| !j.record.complete)
     {
@@ -1457,6 +1447,20 @@ pub async fn login(
                 .as_ref()
                 .is_some_and(|ended| ended.reason == SessionEnd::Revoked && ended.user_id == user)
     });
+    if let Some(pending) = record.as_ref().filter(|r| {
+        r.mapped_signup.as_ref().is_some_and(|m| m.credential_pending)
+    }) {
+        if revoked {
+            return Err("The original signup device was revoked. Contact your homeserver administrator.".into());
+        }
+        let (session, credential) = signup::resume(
+            &state.http_client, pending, &password, server_name.as_deref(), &state.auth_config,
+        ).await?;
+        return signup::finish(
+            &state, &app, pending.clone(), session, credential,
+            &password, persist_session, server_name.as_deref(),
+        ).await;
+    }
     let reusable = reusable
         .or_else(|| {
             record.as_ref().filter(|_| !revoked).and_then(|r| {
@@ -1512,6 +1516,7 @@ pub async fn login(
             homeserver: homeserver.clone(),
             store_dir: rel.clone(),
             device_id: Some(session.device_id.clone()),
+            mapped_signup: None,
             registered: false,
             ready: true,
         });
@@ -1562,6 +1567,7 @@ pub async fn login(
             }
         }
         if let Some(pin) = pin.as_mut() {
+            pin.mapped_signup = None;
             pin.ready = true;
             pax_auth::save_enrollment(&app, pin)?;
         }

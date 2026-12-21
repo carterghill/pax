@@ -120,13 +120,15 @@ Eligible password signups default to **Pax sign-in**. The password unlocks backe
 
 Pax signup needs stable custom public profile fields, private account data, password authentication, and key backup. The profile feature is detected from Matrix 1.16+ support or the explicit `uk.tcpip.msc4133.stable` capability flag, which is also advertised by Synapse versions that claim an earlier Matrix specification. No custom homeserver code is used. It requires HTTPS and uses the configured `PAX_HOMESERVER`. Account IDs are resolved using `/_matrix/key/v2/server`; if that endpoint is unavailable at the client URL, set `PAX_SERVER_NAME` in the app's build environment to the Matrix account domain (which may differ from the URL host). Builds without a configured homeserver trust the HTTPS server explicitly entered by the user. Discovery is unsigned in this first version and trusts that server.
 
+The homeserver can assign a different username during registration. Pax shows the assigned Matrix ID for future sign-ins. Servers that change usernames need to allow Matrix password changes so Pax can finish setting up the account.
+
 To test Pax signup with a dummy account:
 
 1. Choose **Create account**, leave **Pax (recommended)** selected, and use a new username and a password of at least 12 characters.
 2. Create the account and confirm **Settings → Encryption** shows recovery ready, without asking you to save a recovery key.
 3. Exchange encrypted messages and wait for message keys to finish backing up (or use **Back up keys now**).
 4. Sign out, sign back in using the same password, and open older encrypted messages. Repeat on another computer or a separate app installation, with no recovery key and with the first device offline.
-5. If signup says the account was created but setup was interrupted, use **Sign in to finish setup** on that original installation with the same password.
+5. If the account was created but setup was interrupted, sign in on that original installation with the assigned Matrix ID and the same Pax password.
 
 To test conversion, sign into a standard Matrix dummy account and open **Settings → Account → Switch to Pax sign-in**. Enter its current Matrix password and choose a different new Pax password. No registration token or separate recovery-key ceremony is needed when the existing encryption secrets are unlocked. If Pax asks you to unlock recovery or verify the device first, do that under **Encryption**, then retry. The switch preserves the current identity, backup, SDK store, and available message keys; it cannot recover keys already lost. Test older encrypted messages, sign out/in with the new password, and repeat on a separate installation. If interrupted, use **Finish switching** with the same new Pax password (and the old Matrix password if the change has not taken effect yet). After the password change takes effect, another installation can also finish using the new Pax password alone.
 

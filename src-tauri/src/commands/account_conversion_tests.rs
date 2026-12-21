@@ -1,3 +1,4 @@
+use std::time::Duration;
 use super::*;
 use crate::commands::pax_auth::tests::{client, client_without_sync, Server, TestDir, USER};
 

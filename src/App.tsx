@@ -231,6 +231,7 @@ function App() {
   const [checkingServer, setCheckingServer] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
+  const [assignedId, setAssignedId] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
   const [savedLoginUnreadable, setSavedLoginUnreadable] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -354,6 +355,7 @@ function App() {
     setPassword("");
     setConfirmPassword("");
     setUserId(null);
+    setAssignedId(null);
     setMethods(null);
     setServerInput("");
     setServerError(null);
@@ -487,8 +489,9 @@ function App() {
     setAuthProgress(null);
     setLoading(true);
     setError(null);
+    let registeredId: string | undefined;
     try {
-      const id = await invoke<string>("register", {
+      registeredId = await invoke<string>("register", {
         homeserver,
         username,
         password,
@@ -496,11 +499,26 @@ function App() {
         persistSession: rememberMe,
         serverName: methods?.serverName,
       });
-      await enterSession(id);
+      await enterSession(registeredId);
+      if (localpartFromUserId(registeredId) !== username) setAssignedId(registeredId);
       setPassword("");
       setConfirmPassword("");
     } catch (e) {
-      setError(String(e));
+      const pending = e && typeof e === "object" && "userId" in e && typeof e.userId === "string"
+        && "message" in e && typeof e.message === "string" ? e : null;
+      const id = registeredId ?? pending?.userId;
+      if (typeof id === "string") {
+        // The homeserver has already created the account. Do not submit the
+        // original name again, even if the user opted out of saved sessions.
+        prefilledLoginRef.current = null;
+        setTab("login");
+        setUsername(id);
+        setPassword("");
+        setConfirmPassword("");
+        setError(`Your account ${id} was created. ${pending?.message ?? String(e)} Sign in on this device with the same password to continue.`);
+      } else {
+        setError(String(e));
+      }
     }
     setPrompt(null);
     setLoading(false);
@@ -643,6 +661,14 @@ function App() {
         </MediaPreviewProvider>
         <EncryptionRecovery userId={userId} />
         </EncryptionProvider>
+        {assignedId === userId && (
+          <Dialog aria-labelledby="assigned-id-title" onClose={() => setAssignedId(null)} style={{ width: 420, padding: 24 }}>
+            <h2 id="assigned-id-title">Your Matrix ID</h2>
+            <p>Your homeserver assigned a different username. Use this ID to sign in again.</p>
+            <p style={{ ...authStyles.usernamePreview, userSelect: "text" }}>{assignedId}</p>
+            <button type="button" style={authStyles.button} onClick={() => setAssignedId(null)}>Continue</button>
+          </Dialog>
+        )}
         {authPrompt}
         {quitOverlay}
       </>
@@ -773,7 +799,7 @@ function App() {
                 </p>
                 {username && signupHomeserverHost ? (
                   <p style={authStyles.usernamePreview}>
-                    Your account ID: @{username}:{signupHomeserverHost}
+                    Requested ID <bdi>@{username}:{signupHomeserverHost}</bdi>
                   </p>
                 ) : null}
               </>
@@ -849,7 +875,7 @@ function App() {
           <button type="button" disabled={loading} onClick={() => void forgetUnreadableLogin()}
             style={{ ...authStyles.tab, color: palette.textPrimary }}>Forget saved login</button>
         </details>}
-        {tab === "signup" && (error?.startsWith("Your account was created.") || error?.startsWith("This account was already created.")) && (
+        {tab === "signup" && error?.startsWith("This account was already created.") && (
           <button type="button" disabled={loading} onClick={() => switchTab("login")}
             style={{ ...authStyles.tab, color: palette.textPrimary }}>Sign in to finish setup</button>
         )}
