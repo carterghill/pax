@@ -1,5 +1,11 @@
 #![recursion_limit = "256"]
 
+// Tauri links its Common Controls v6 manifest only into app binaries. The
+// library test executable needs it too, or Windows can fail before main.
+#[cfg(all(test, target_os = "windows", target_env = "msvc"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
+
 pub mod codec;
 mod avatars;
 mod attachments;

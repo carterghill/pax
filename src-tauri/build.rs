@@ -32,6 +32,10 @@ fn main() {
     tauri_build::build();
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "windows" && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Make Tauri's generated resource.lib available to the library test harness.
+        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+    }
     if target_os == "android" {
         for var in ["ANDROID_NDK_HOME", "NDK_HOME", "LK_CUSTOM_WEBRTC", "LK_DEBUG_WEBRTC"] {
             println!("cargo:rerun-if-env-changed={var}");

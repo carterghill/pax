@@ -16,10 +16,23 @@
 
 #include "livekit/rtp_transceiver.h"
 
+#include <optional>
+#include <stdexcept>
+
 #include "api/peer_connection_interface.h"
 #include "api/scoped_refptr.h"
 
 namespace livekit_ffi {
+
+// Before negotiation these fields can be unset. In the Windows WebRTC build,
+// optional::value() can abort instead of throwing. Throw explicitly so CXX
+// returns Err and libwebrtc can report None.
+template <typename T>
+static T transceiver_value(std::optional<T> value) {
+  if (!value)
+    throw std::runtime_error("Transceiver value is not set");
+  return std::move(*value);
+}
 
 webrtc::RtpTransceiverInit to_native_rtp_transceiver_init(
     RtpTransceiverInit init) {
@@ -49,9 +62,7 @@ MediaType RtpTransceiver::media_type() const {
 }
 
 rust::String RtpTransceiver::mid() const {
-  // The error/Result is converted into an Option in Rust (Wait for Option
-  // suport in cxx.rs) (value throws an error if there's no value)
-  return transceiver_->mid().value();
+  return transceiver_value(transceiver_->mid());
 }
 
 std::shared_ptr<RtpSender> RtpTransceiver::sender() const {
@@ -87,12 +98,12 @@ void RtpTransceiver::set_direction(RtpTransceiverDirection direction) const {
 
 RtpTransceiverDirection RtpTransceiver::current_direction() const {
   return static_cast<RtpTransceiverDirection>(
-      transceiver_->current_direction().value());
+      transceiver_value(transceiver_->current_direction()));
 }
 
 RtpTransceiverDirection RtpTransceiver::fired_direction() const {
   return static_cast<RtpTransceiverDirection>(
-      transceiver_->fired_direction().value());
+      transceiver_value(transceiver_->fired_direction()));
 }
 
 void RtpTransceiver::stop_standard() const {

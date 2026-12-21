@@ -760,6 +760,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_camera_has_no_mid_or_current_direction_before_negotiation() {
+        let mut peer = new_peer("caller");
+        peer.attach_camera(camera("pending").source).unwrap();
+        let transceiver = peer.pc.transceivers().pop().unwrap();
+        assert_eq!(transceiver.mid(), None);
+        assert_eq!(transceiver.current_direction(), None);
+        assert!(!peer.camera_negotiated());
+    }
+
+    #[tokio::test]
     async fn simultaneous_camera_upgrades_converge_and_allow_camera_restart() {
         let mut caller = new_peer("caller");
         let mut callee = new_peer("callee");
