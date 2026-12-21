@@ -142,6 +142,9 @@ async fn conversion_preserves_identity_backup_and_recovers_message_keys_on_a_new
             .unwrap();
         let identity = server.state.lock().unwrap().signing.clone();
         let backup = server.state.lock().unwrap().backup.clone();
+        server.state.lock().unwrap().account_data.insert(
+            "m.key_backup".into(), serde_json::json!({"enabled": false}),
+        );
         let old_data = server.state.lock().unwrap().account_data.clone();
         let keys = pax_auth::derive(USER, NEW).await.unwrap();
         let mut record = ConversionRecord::new(USER, &keys).unwrap();
@@ -152,6 +155,10 @@ async fn conversion_preserves_identity_backup_and_recovers_message_keys_on_a_new
         prepare_switch(&http, &original, &keys, OLD, &mut record, &mut save)
             .await
             .unwrap();
+        assert_eq!(
+            server.state.lock().unwrap().account_data["m.key_backup"],
+            serde_json::json!({"enabled": true})
+        );
         assert!(record.password_change_requested);
         assert!(!record.complete);
         assert_eq!(
@@ -386,9 +393,25 @@ async fn conversion_resumes_failed_writes_and_a_lost_password_change_response() 
             .iter()
             .all(|(m, _, _)| m == "GET"));
         server.state.lock().unwrap().fail_envelope = false;
+        // The journal already contains an envelope. A failed preference write
+        // must still stop conversion before the server password can change.
+        {
+            let mut state = server.state.lock().unwrap();
+            state.account_data.insert("m.key_backup".into(), serde_json::json!({"enabled": false}));
+            state.next_backup_preference_error = Some(403);
+        }
+        assert!(prepare_switch(&http, &original, &keys, OLD, &mut record, &mut save)
+            .await
+            .unwrap_err()
+            .contains("backup preference"));
+        assert!(!record.password_change_requested);
         prepare_switch(&http, &original, &keys, OLD, &mut record, &mut save)
             .await
             .unwrap();
+        assert_eq!(
+            server.state.lock().unwrap().account_data["m.key_backup"],
+            serde_json::json!({"enabled": true})
+        );
         assert_eq!(
             serde_json::to_value(&record.envelope).unwrap(),
             envelope,

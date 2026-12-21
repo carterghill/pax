@@ -109,6 +109,7 @@ pub(crate) struct ServerState {
     pub backup_archives: HashMap<String, (Value, serde_json::Map<String, Value>)>,
     rooms: serde_json::Map<String, Value>,
     pub fail_envelope: bool,
+    pub next_backup_preference_error: Option<u16>,
     pub password_disabled: bool,
     pub fail_password_response: bool,
     pub fail_conversion_write: bool,
@@ -394,6 +395,11 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
             }
             if key == RECOVERY_TYPE && s.fail_envelope {
                 return (400, json!({"errcode":"M_BAD_JSON"}));
+            }
+            if key == "m.key_backup" {
+                if let Some(status) = s.next_backup_preference_error.take() {
+                    return (status, json!({"errcode":"M_UNKNOWN", "error":"Preference write failed"}));
+                }
             }
             s.account_data.insert(key.into(), body.clone());
             return (200, json!({}));
@@ -742,6 +748,10 @@ async fn signup_and_new_device_restore_real_encrypted_room_keys() {
             .await
             .unwrap();
         assert_eq!(
+            server.state.lock().unwrap().account_data["m.key_backup"],
+            json!({"enabled": true})
+        );
+        assert_eq!(
             discover(&http, &server.home, USER)
                 .await
                 .unwrap()
@@ -766,6 +776,10 @@ async fn signup_and_new_device_restore_real_encrypted_room_keys() {
             .await
             .unwrap();
         assert!(!server.state.lock().unwrap().rooms.is_empty());
+        // An opt-out after registration must survive ordinary password sign-in.
+        server.state.lock().unwrap().account_data.insert(
+            "m.key_backup".into(), json!({"enabled": false}),
+        );
         drop(original);
         let authentication = authenticate_password(
             &http,
@@ -785,6 +799,10 @@ async fn signup_and_new_device_restore_real_encrypted_room_keys() {
         let fresh = client(&server.home, &dir.0.join("fresh"), authentication.session).await;
         let envelope = fetch_envelope(&fresh).await.unwrap().unwrap();
         unlock(&fresh, &fresh_keys, &envelope).await.unwrap();
+        assert_eq!(
+            server.state.lock().unwrap().account_data["m.key_backup"],
+            json!({"enabled": false})
+        );
         fresh
             .encryption()
             .backups()
@@ -892,7 +910,21 @@ async fn interrupted_enrollment_preserves_identity_and_needs_original_device() {
         assert!(complete_enrollment(&http,&fresh,&keys,false).await.unwrap_err().contains("computer where you created"));
         assert!(complete_enrollment(&http,&fresh,&keys,true).await.unwrap_err().contains("original encryption identity"));
         server.state.lock().unwrap().fail_envelope = false;
+        // Resuming with an active backup skips the SDK's backup creation step.
+        {
+            let mut state = server.state.lock().unwrap();
+            state.account_data.insert("m.key_backup".into(), json!({"enabled": false}));
+            state.next_backup_preference_error = Some(403);
+        }
+        assert!(complete_enrollment(&http, &original, &keys, true)
+            .await
+            .unwrap_err()
+            .contains("backup preference"));
+        let staged = server.state.lock().unwrap().account_data[RECOVERY_TYPE].clone();
+        assert_ne!(server.state.lock().unwrap().profile[PROFILE_FIELD]["state"], "ready");
         complete_enrollment(&http,&original,&keys,true).await.unwrap();
+        assert_eq!(server.state.lock().unwrap().account_data[RECOVERY_TYPE], staged);
+        assert_eq!(server.state.lock().unwrap().account_data["m.key_backup"], json!({"enabled": true}));
         assert_eq!(server.state.lock().unwrap().signing,identity);
         assert_eq!(server.state.lock().unwrap().backup,backup);
         let envelope = fetch_envelope(&fresh).await.unwrap().unwrap();

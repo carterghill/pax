@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use matrix_sdk::config::RequestConfig;
 use matrix_sdk::encryption::backups::UploadState;
 use matrix_sdk::encryption::verification::{VerificationRequest, VerificationRequestState};
+use matrix_sdk::ruma::api::client::config::set_global_account_data;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::events::key_backup::KeyBackupEventContent;
 use matrix_sdk::ruma::events::GlobalAccountDataEventType;
-use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::Client;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -283,21 +285,38 @@ async fn read_key_backup_preference(client: &Client) -> Option<bool> {
     parse_key_backup_preference(content)
 }
 
-pub(super) async fn write_key_backup_preference(
+async fn write_key_backup_preference(
     client: &Client,
     enabled: bool,
 ) -> Result<(), String> {
-    let raw = Raw::new(&serde_json::json!({ "enabled": enabled }))
-        .map_err(|e| format!("Could not serialize backup preference: {e}"))?;
+    let request = set_global_account_data::v3::Request::new(
+        client.user_id().ok_or("Not signed in")?.to_owned(),
+        &KeyBackupEventContent::new(enabled),
+    )
+    .map_err(|e| format!("Could not serialize backup preference: {e}"))?;
+    // Retry just this idempotent PUT, without replaying any recovery operations.
     client
-        .account()
-        .set_account_data_raw(
-            GlobalAccountDataEventType::from(KEY_BACKUP_EVENT_TYPE),
-            raw.cast_unchecked(),
-        )
+        .send(request)
+        .with_request_config(RequestConfig::short_retry().timeout(Duration::from_secs(8)))
         .await
         .map(|_| ())
         .map_err(|e| format!("Could not save backup preference: {}", fmt_error_chain(&e)))
+}
+
+/// Only for user-approved recovery setup. The SDK writes m.key_backup when
+/// Recovery::enable creates a backup, but skips it for an already active backup.
+/// Check the server directly because /sync may still have the old preference.
+pub(super) async fn ensure_backup_preference_enabled(client: &Client) -> Result<(), String> {
+    if let Ok(Some(raw)) = client
+        .account()
+        .fetch_account_data_static::<KeyBackupEventContent>()
+        .await
+    {
+        if raw.deserialize().is_ok_and(|content| content.enabled) {
+            return Ok(());
+        }
+    }
+    write_key_backup_preference(client, true).await
 }
 
 fn recovery_marker_path(
@@ -477,6 +496,10 @@ async fn prepare_recovery_with_auth(
             "Verify this device using another signed-in device before setting up recovery.".into(),
         );
     }
+    // Finish the fallible preference write before generating a recovery key.
+    if current.backup_enabled {
+        ensure_backup_preference_enabled(client).await?;
+    }
     Ok(())
 }
 
@@ -641,9 +664,6 @@ pub async fn setup_encryption_recovery(
         .enable()
         .await
         .map_err(|e| format!("Could not set up recovery: {}", fmt_error_chain(&e)))?;
-    if let Err(error) = write_key_backup_preference(&client, true).await {
-        log::warn!("Could not update m.key_backup preference after setup: {error}");
-    }
     *state.encryption.pending_key.lock().await = Some(key.clone());
     Ok(key)
 }
@@ -685,8 +705,10 @@ pub async fn restore_encryption_recovery(
         })?;
     clear_key_reminder(&app, &client, &state.encryption)?;
     state.encryption.pending_key.lock().await.take();
-    if let Err(error) = write_key_backup_preference(&client, true).await {
-        log::warn!("Could not update m.key_backup preference after restore: {error}");
+    if client.encryption().backups().are_enabled().await {
+        ensure_backup_preference_enabled(&client)
+            .await
+            .map_err(|e| format!("Encrypted history was unlocked. {e}"))?;
     }
     Ok(())
 }

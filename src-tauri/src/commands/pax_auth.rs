@@ -749,6 +749,11 @@ pub async fn complete_enrollment(
             .ok_or("The homeserver did not retain account recovery information")?;
         unlock(client, keys, &downloaded).await?;
     }
+    // A local enrollment can resume with an existing envelope. Ordinary
+    // password sign-in must leave another client's preference alone.
+    if locally_registered {
+        super::encryption::ensure_backup_preference_enabled(client).await?;
+    }
     publish(
         http,
         client,

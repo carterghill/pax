@@ -208,7 +208,8 @@ async fn prepare_new_recovery(client: &Client, password: &str) -> Result<(), Str
         // ciphertext; a newly found old key may still be useful later.
         backups.create().await.map_err(|_| "Could not create a backup for this device’s available history. Retry on this same device.")?;
     }
-    Ok(())
+    // A retry can reuse the new backup if only the account-data write failed.
+    super::ensure_backup_preference_enabled(client).await
 }
 
 pub(super) async fn start(

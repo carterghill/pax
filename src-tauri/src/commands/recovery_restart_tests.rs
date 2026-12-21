@@ -52,6 +52,7 @@ async fn first_recovery_setup_completes_uiaa_with_the_original_locally_generated
     );
     let key = current.encryption().recovery().enable().await.unwrap();
     let fresh = device(&server, &dir, "FRESH").await;
+    assert_eq!(super::super::read_key_backup_preference(&fresh).await, Some(true));
     fresh.encryption().recovery().recover(&key).await.unwrap();
     assert!(fresh
         .encryption()
@@ -95,6 +96,7 @@ async fn explicit_restart_preserves_old_backup_and_recovers_available_history() 
             .unwrap();
         let old_identity = server.state.lock().unwrap().signing.clone();
         let old_backup = server.state.lock().unwrap().backup.clone().unwrap();
+        super::super::write_key_backup_preference(&original, false).await.unwrap();
         drop(original);
         let current = device(&server, &dir, "CURRENT").await;
         let service = EncryptionService::default();
@@ -103,6 +105,7 @@ async fn explicit_restart_preserves_old_backup_and_recovers_available_history() 
         assert!(!blocked.can_setup);
         assert!(blocked.has_identity && !blocked.cross_signing_ready);
         assert!(blocked.backup_exists && !blocked.backup_enabled);
+        assert_eq!(blocked.backup_preference, Some(false));
         assert!(
             super::super::prepare_recovery_setup(&current, &service, Some(PASSWORD))
                 .await
@@ -126,7 +129,20 @@ async fn explicit_restart_preserves_old_backup_and_recovers_available_history() 
         let record = snapshot(&current).await.unwrap();
         assert_eq!(record.original_backup.as_ref().unwrap()["version"], "1");
         archive(&current, &record).await.unwrap();
+        let before_restart = server.state.lock().unwrap().requests.len();
+        server.state.lock().unwrap().next_backup_preference_error = Some(503);
         prepare_new_recovery(&current, PASSWORD).await.unwrap();
+        assert_eq!(
+            server.state.lock().unwrap().requests[before_restart..]
+                .iter()
+                .filter(|(method, path, body)| {
+                    method == "PUT" && path.ends_with("/account_data/m.key_backup")
+                        && body["enabled"] == true
+                })
+                .count(),
+            2,
+            "Retry only the failed preference write"
+        );
         assert_ne!(server.state.lock().unwrap().signing, old_identity);
         assert_eq!(
             server.state.lock().unwrap().backup_archives["1"].0,
@@ -166,6 +182,7 @@ async fn explicit_restart_preserves_old_backup_and_recovers_available_history() 
             "Retry must retain the prepared backup"
         );
         let fresh = device(&server, &dir, "FRESH").await;
+        assert_eq!(super::super::read_key_backup_preference(&fresh).await, Some(true));
         fresh.encryption().recovery().recover(&key).await.unwrap();
         fresh
             .encryption()

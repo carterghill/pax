@@ -444,6 +444,9 @@ async fn prepare_switch(
     prepare_recovery(client, keys, old, record, save).await?;
     persist(client, record, save).await?;
     publish_staged_recovery(http, client, keys, record).await?;
+    // The verified envelope is already journaled. Retry a failed preference
+    // write with the same keys before committing to the password change.
+    super::encryption::ensure_backup_preference_enabled(client).await?;
     record.password_change_requested = true;
     persist(client, record, save).await
 }
