@@ -46,6 +46,8 @@ matrix-sdk = { version = "=0.21.0", default-features = false, features = [
   "sqlite",
   "rustls-aws-lc-rs",
 ] }
+# Match the SDK token error type to distinguish a revoked grant from network failure.
+oauth2 = { version = "5", default-features = false }
 matrix-sdk-crypto = "=0.21.0"
 matrix-sdk-sqlite = "=0.21.0"
 matrix-sdk-store-encryption = "=0.21.0"

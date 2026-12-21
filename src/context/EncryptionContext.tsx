@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 
 export interface EncryptionStatus {
   paxLogin: boolean;
+  browserLogin: boolean;
   recoveryState: string;
   backupState: string;
   backupExists: boolean;
@@ -12,6 +13,7 @@ export interface EncryptionStatus {
   secretStorageExists: boolean;
   crossSigningReady: boolean;
   hasIdentity: boolean;
+  fingerprint: string | null;
   canSetup: boolean;
   canStartFromDevice: boolean;
   newRecoveryPending: boolean;

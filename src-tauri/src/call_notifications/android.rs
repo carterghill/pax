@@ -11,11 +11,10 @@ use jni::{
     JNIEnv,
 };
 use matrix_sdk::{
-    authentication::matrix::MatrixSession,
     deserialized_responses::TimelineEvent,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     ruma::{EventId, OwnedUserId, RoomId, UserId},
-    Client, Room, SessionMeta,
+    Client, Room,
 };
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -61,8 +60,8 @@ pub(crate) async fn saved_client(base: &Path) -> Option<Client> {
     if credentials.pax_enrollment_pending {
         return None;
     }
-    if option_env!("PAX_HOMESERVER").is_some_and(|configured| {
-        configured.trim_end_matches('/') != credentials.homeserver.trim_end_matches('/')
+    if option_env!("PAX_HOMESERVER").map(str::trim).filter(|s| !s.is_empty()).is_some_and(|configured| {
+        crate::commands::auth::discovery::base(configured).as_deref() != Ok(credentials.homeserver.trim_end_matches('/'))
     }) {
         return None;
     }
@@ -87,16 +86,7 @@ pub(crate) async fn saved_client(base: &Path) -> Option<Client> {
         .await
         .ok()?;
     persist_refreshed_tokens(&client, path, &session).ok()?;
-    client
-        .restore_session(MatrixSession {
-            meta: SessionMeta {
-                user_id: UserId::parse(&session.user_id).ok()?,
-                device_id: session.device_id.clone().into(),
-            },
-            tokens: session.tokens(),
-        })
-        .await
-        .ok()?;
+    crate::commands::auth::browser::restore(&client, &session, credentials.browser.as_ref()).await.ok()?;
     Some(client)
 }
 

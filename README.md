@@ -72,6 +72,12 @@ In **Add a Room → Create**, choose private access and a members-only history s
 
 For an existing room, open **Room Settings → General → Enable encryption**. Pax checks your room permissions and asks for confirmation. This change is permanent and applies to new messages and files. It leaves earlier history, the room name, topic, and join rules unchanged. A public room stays public. If a bot participates, check that it supports encryption first.
 
+## Verify someone’s encryption identity
+
+Open their profile and choose **Verify**, or select the shield in an encrypted direct chat. Check the full Matrix ID. In person or over a trusted call, ask them to read **Settings → Encryption → Your fingerprint** from their own device. Compare every character with **Their fingerprint**. If they match, tick the checkbox and choose **Verify identity**. For mutual verification, switch roles and repeat. Never share a recovery key for this comparison.
+
+Encrypted chats show a warning when a member’s known identity changes or a previous verification is lost. Choose **Review** to check their current fingerprint. A reset can be legitimate, but if the fingerprint differs or you cannot confirm the change, close the dialog and avoid sharing sensitive information. Closing the dialog leaves the warning in place. The warning itself does not block sending.
+
 ## Unavailable encrypted messages
 
 Encrypted events that cannot currently be decrypted remain in the timeline as **Message unavailable on this device**, with their sender and timestamp. Opening a chat with such messages shows a notice rather than silently hiding a reply.
@@ -85,15 +91,23 @@ Unacknowledged unavailable incoming messages block automatic read receipts. A ti
 
 Validation: `npm run test:unavailable-messages` and `cd src-tauri && cargo test --lib unavailable_messages`. The native integration tests cover undecrypted SDK events, private-only receipts, persistent acknowledgement, failed requests, a new message arriving while clearing is in flight, and clearing readable/unavailable/empty conversations from the room menu.
 
+## Sign-in and registration
+
+A nonempty `PAX_HOMESERVER` build setting selects the HTTPS client endpoint and skips the server step. Otherwise, enter a domain, a full Matrix ID or an explicit HTTPS URL. Pax uses Matrix `.well-known` discovery for domains and IDs and shows the resolved server before asking for credentials. Use **Change** to choose another server. The former `PAX_HIDE_SERVER_CONFIG` flag is no longer needed.
+
+Pax checks the server's login flows and OAuth metadata. A password-only server opens the password form directly. SSO and OAuth use the system browser and a temporary loopback callback. OAuth requires dynamic client registration and support for native app redirects. A server can direct OAuth clients to browser authentication exclusively. Browser sessions use recovery keys or device verification and have no Pax conversion controls.
+
+The username availability endpoint can explicitly deny signup. Otherwise the homeserver decides at registration time. Pax handles registration tokens, email verification links, policy acceptance and server-hosted CAPTCHA or phone challenges. A configured registration token is used only with the configured homeserver. Browser registration follows the provider's policy.
+
 ## Encrypted history and recovery
 
-New accounts default to **Pax sign-in**: a single password authenticates and unlocks encrypted recovery automatically. The signup form has a subtle **Sign-in** preference and a question-mark explanation. Login detects the account type automatically. The algorithm, formats, trust assumptions, and migration behavior are documented in [Authentication.md](Authentication.md).
+Eligible password signups default to **Pax sign-in**. The password unlocks backed-up encrypted messages on new devices. Choose a homeserver you trust, or select **Standard Matrix** to manage a separate recovery key. Password login detects the account type automatically. See [Authentication.md](Authentication.md) for the algorithm, formats, trust assumptions and migration behavior.
 
 Pax signup needs stable custom public profile fields, private account data, password authentication, and key backup. The profile feature is detected from Matrix 1.16+ support or the explicit `uk.tcpip.msc4133.stable` capability flag, which is also advertised by Synapse versions that claim an earlier Matrix specification. No custom homeserver code is used. It requires HTTPS and uses the configured `PAX_HOMESERVER`. Account IDs are resolved using `/_matrix/key/v2/server`; if that endpoint is unavailable at the client URL, set `PAX_SERVER_NAME` in the app's build environment to the Matrix account domain (which may differ from the URL host). Builds without a configured homeserver trust the HTTPS server explicitly entered by the user. Discovery is unsigned in this first version and trusts that server.
 
 To test Pax signup with a dummy account:
 
-1. Choose **Sign Up**, leave **Pax (recommended)** selected, and use a new username and a password of at least 12 characters.
+1. Choose **Create account**, leave **Pax (recommended)** selected, and use a new username and a password of at least 12 characters.
 2. Create the account and confirm **Settings → Encryption** shows recovery ready, without asking you to save a recovery key.
 3. Exchange encrypted messages and wait for message keys to finish backing up (or use **Back up keys now**).
 4. Sign out, sign back in using the same password, and open older encrypted messages. Repeat on another computer or a separate app installation, with no recovery key and with the first device offline.

@@ -321,6 +321,17 @@ pub fn ensure_trusted(home: &str, config: &AuthConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Keep the original login identifier for password providers. Use the discovered
+/// account domain only to construct the canonical ID used for recovery.
+pub(super) async fn resolved_account(
+    state: &crate::AppState, home: &str, username: &str, domain: Option<&str>,
+) -> Result<String, String> {
+    let username = username.trim();
+    let full_id = domain.filter(|_| !username.starts_with('@'))
+        .map(|domain| format!("@{username}:{domain}"));
+    account_id(&state.http_client, home, full_id.as_deref().unwrap_or(username), &state.auth_config).await
+}
+
 pub async fn account_id(
     http: &reqwest::Client,
     home: &str,
@@ -387,10 +398,17 @@ pub async fn check_profile_support(http: &reqwest::Client, home: &str) -> Result
         .json()
         .await
         .map_err(|_| "Invalid homeserver support response")?;
+    if !supports_profiles(&versions) {
+        return Err("This homeserver does not advertise the stable custom profile fields needed for Pax sign-up. Ask its administrator to enable that support or update the server. No account has been created; Standard Matrix sign-up is still available.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn supports_profiles(versions: &Value) -> bool {
     // Synapse can implement the stable custom-profile API before advertising
     // the complete Matrix 1.16 spec. Its explicit stable feature flag is also
     // sufficient; the experimental-only flag requires a different API path.
-    let supported = versions["unstable_features"]["uk.tcpip.msc4133.stable"].as_bool()
+    versions["unstable_features"]["uk.tcpip.msc4133.stable"].as_bool()
         == Some(true)
         || versions["versions"].as_array().is_some_and(|versions| {
             versions.iter().any(|v| {
@@ -405,11 +423,7 @@ pub async fn check_profile_support(http: &reqwest::Client, home: &str) -> Result
                     _ => false,
                 }
             })
-        });
-    if !supported {
-        return Err("This homeserver does not advertise the stable custom profile fields needed for Pax sign-up. Ask its administrator to enable that support or update the server. No account has been created; Standard Matrix sign-up is still available.".into());
-    }
-    Ok(())
+        })
 }
 
 #[derive(Debug)]
@@ -550,6 +564,12 @@ pub async fn unlock(
 }
 
 pub async fn bootstrap_identity(client: &Client, credential: &str) -> Result<(), String> {
+    bootstrap_with_auth(client, credential, None).await
+}
+
+pub(super) async fn bootstrap_with_auth(
+    client: &Client, credential: &str, browser: Option<&tauri::AppHandle>,
+) -> Result<(), String> {
     client
         .encryption()
         .wait_for_e2ee_initialization_tasks()
@@ -576,18 +596,23 @@ pub async fn bootstrap_identity(client: &Client, credential: &str) -> Result<(),
         let challenge = error
             .as_uiaa_response()
             .ok_or("Could not initialize your encryption identity")?;
-        if credential.is_empty() {
-            return Err("Enter your account password to finish setting up encryption.".into());
-        }
-        let mut auth = Password::new(
-            UserIdentifier::from(client.user_id().ok_or("Not logged in")?.to_owned()),
-            credential.to_owned(),
-        );
-        auth.session = challenge.session.clone();
+        let auth = if let Some(app) = browser {
+            super::auth::interaction::approve_keys(app, client, challenge).await?
+        } else {
+            if credential.is_empty() {
+                return Err("Enter your account password to finish setting up encryption.".into());
+            }
+            let mut auth = Password::new(
+                UserIdentifier::from(client.user_id().ok_or("Not logged in")?.to_owned()),
+                credential.to_owned(),
+            );
+            auth.session = challenge.session.clone();
+            AuthData::Password(auth)
+        };
         // This API reuses those keys (it does not reset the identity).
         client
             .encryption()
-            .bootstrap_cross_signing(Some(AuthData::Password(auth)))
+            .bootstrap_cross_signing(Some(auth))
             .await
             .map_err(|_| "Could not verify encryption setup with the homeserver")?;
     }

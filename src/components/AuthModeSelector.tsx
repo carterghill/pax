@@ -34,6 +34,11 @@ export default function AuthModeSelector({ value, onChange, disabled }: {
           <CircleHelp size={15} aria-hidden="true" />
         </button>
       </div>
+      {value === "pax-password" && (
+        <p style={{ margin: "5px 0 0", lineHeight: 1.45 }}>
+          Your password also restores backed-up encrypted messages. Choose Pax sign-in only if you trust this homeserver.
+        </p>
+      )}
       {helpOpen && (
         <Dialog id={helpId} onClose={() => setHelpOpen(false)} aria-labelledby={`${helpId}-title`}
           style={{ width: 420, padding: 20, color: palette.textSecondary,

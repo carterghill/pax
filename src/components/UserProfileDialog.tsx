@@ -1,4 +1,5 @@
 import CallPreferenceSelect from "./CallPreferenceSelect";
+import { PeerIdentityButton } from "./PeerIdentity";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Loader2, MessageCircle, Copy, Shield, Crown, User, Calendar, Hash, MoreHorizontal } from "lucide-react";
@@ -424,6 +425,10 @@ export default function UserProfileDialog({
                     </div>
                   ) : null;
                 })()}
+
+                {!isSelf && currentUserId && profile.userId === userId && (
+                  <PeerIdentityButton key={userId} roomId={roomId} accountId={currentUserId} userId={userId} />
+                )}
 
                 {/* Role badge */}
                 <div style={{ marginTop: spacing.unit * 3, display: "flex", flexWrap: "wrap", gap: 6 }}>

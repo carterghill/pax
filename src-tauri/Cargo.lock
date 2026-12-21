@@ -6184,6 +6184,7 @@ dependencies = [
  "matrix-sdk-store-encryption",
  "mime",
  "nnnoiseless",
+ "oauth2",
  "once_cell",
  "parking_lot 0.12.5",
  "png 0.18.1",

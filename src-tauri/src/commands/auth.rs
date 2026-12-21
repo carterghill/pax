@@ -1,3 +1,7 @@
+pub(crate) mod browser;
+pub mod discovery;
+pub(crate) mod interaction;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,6 +60,8 @@ impl SavedSession {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedCredentials {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser: Option<browser::BrowserSession>,
     pub homeserver: String,
     #[serde(default)]
     pub session: Option<SavedSession>,
@@ -82,7 +88,7 @@ impl SessionEnd {
     fn message(self) -> &'static str {
         match self {
             Self::SoftLogout => {
-                "Your session expired. Enter your password to continue on this device."
+                "Your session expired. Sign in again to continue on this device."
             }
             Self::Revoked => "Your session ended. Sign in again to continue.",
             Self::AccountLocked => {
@@ -198,7 +204,9 @@ pub async fn logout(
             );
             let _ = timeout(Duration::from_secs(3), client.send(request)).await;
         }
-        remotely_signed_out =
+        remotely_signed_out = if client.oauth().client_id().is_some() {
+            matches!(timeout(Duration::from_secs(8), client.oauth().logout()).await, Ok(Ok(_)))
+        } else {
             match timeout(Duration::from_secs(8), client.matrix_auth().logout()).await {
                 Ok(Ok(_)) => true,
                 Ok(Err(error)) => {
@@ -206,7 +214,8 @@ pub async fn logout(
                     session_end(&error) == Some(SessionEnd::Revoked)
                 }
                 Err(_) => false,
-            };
+            }
+        };
     }
     let mut ended = None;
     if let (Some(client), Some(store_dir)) = (&client, store_dir) {
@@ -261,6 +270,7 @@ async fn clear_local_session(state: &Arc<AppState>, app: &tauri::AppHandle) {
     }
     state.rtc_session.lock().unwrap().take();
     *state.client.lock().await = None;
+    state.browser_login.store(false, std::sync::atomic::Ordering::Release);
     *state.session_store_dir.lock().await = None;
     state.avatars.reset();
     state.file_cache.clear().await;
@@ -293,6 +303,15 @@ fn log_refresh_failure(error: &HttpError) {
 fn session_end(error: &HttpError) -> Option<SessionEnd> {
     let (error, refreshing) = match error {
         HttpError::RefreshToken(RefreshTokenError::MatrixAuth(error)) => (error.as_ref(), true),
+        HttpError::RefreshToken(RefreshTokenError::OAuth(error)) => {
+            use matrix_sdk::authentication::oauth::OAuthError;
+            use oauth2::{basic::BasicErrorResponseType, RequestTokenError};
+            return matches!(
+                error.as_ref(),
+                OAuthError::RefreshToken(RequestTokenError::ServerResponse(response))
+                    if response.error() == &BasicErrorResponseType::InvalidGrant
+            ).then_some(SessionEnd::Revoked);
+        }
         _ => (error, false),
     };
     let response = error.as_client_api_error()?;
@@ -313,6 +332,7 @@ fn ended_credentials(
     reason: SessionEnd,
 ) -> SavedCredentials {
     SavedCredentials {
+        browser: None,
         homeserver: home,
         session: None,
         sqlite_store_dir: Some(store_dir),
@@ -478,6 +498,7 @@ pub fn save_session_to_credentials(
 ) -> Result<(), String> {
     let path = credentials_path(app)?;
     let creds = SavedCredentials {
+        browser: None,
         homeserver: homeserver.to_owned(),
         session: Some(session),
         sqlite_store_dir,
@@ -495,11 +516,22 @@ pub(super) fn save_client_session(
     store_dir: &str,
     account_mode: AccountMode,
 ) -> Result<(), String> {
+    save_session(app, client, store_dir, account_mode, None)
+}
+
+fn save_session(
+    app: &tauri::AppHandle,
+    client: &Client,
+    store_dir: &str,
+    account_mode: AccountMode,
+    browser: Option<browser::BrowserSession>,
+) -> Result<(), String> {
     let path = credentials_path(app)?;
     let _guard = CREDENTIALS_LOCK.lock().map_err(|e| e.to_string())?;
     write_credentials(
         &path,
         &SavedCredentials {
+            browser,
             homeserver: client.homeserver().to_string(),
             session: Some(SavedSession::from_client(client)?),
             sqlite_store_dir: Some(store_dir.to_owned()),
@@ -522,6 +554,7 @@ fn write_credentials(path: &Path, creds: &SavedCredentials) -> Result<(), String
 pub fn save_credentials(app: tauri::AppHandle, homeserver: String) -> Result<(), String> {
     let path = credentials_path(&app)?;
     let creds = SavedCredentials {
+        browser: None,
         homeserver,
         session: None,
         sqlite_store_dir: None,
@@ -652,13 +685,7 @@ async fn transfer_previous_room_keys(
                     .homeserver_url(&creds.homeserver)
                     .store_config(config).build().await
                     .map_err(|e| format!("Could not open your previous encryption keys. The original store has been kept: {}", fmt_error_chain(&e)))?;
-                old.restore_session(MatrixSession {
-                    meta: SessionMeta {
-                        user_id: matrix_sdk::ruma::UserId::parse(&session.user_id).map_err(|e| e.to_string())?,
-                        device_id: session.device_id.clone().into(),
-                    },
-                    tokens: session.tokens(),
-                }).await.map_err(|e| format!("Could not restore your previous encryption keys. The original store has been kept: {}", fmt_error_chain(&e)))?;
+                browser::restore(&old, session, creds.browser.as_ref()).await?;
                 Some(old)
             } else {
                 None
@@ -914,7 +941,15 @@ fn session_from_response(value: &serde_json::Value) -> Result<SavedSession, Stri
 
 /// Registration UIAA always receives the actual Matrix credential, never a
 /// Pax account's memorable password. Unsupported challenges fail explicitly.
+#[cfg(test)]
 pub(super) async fn submit_registration(
+    http: &reqwest::Client, home: &str, username: &str, credential: &str, token: &str,
+) -> Result<SavedSession, String> {
+    register_with_steps(None, http, home, username, credential, token).await
+}
+
+async fn register_with_steps(
+    app: Option<&tauri::AppHandle>,
     http: &reqwest::Client,
     home: &str,
     username: &str,
@@ -923,7 +958,8 @@ pub(super) async fn submit_registration(
 ) -> Result<SavedSession, String> {
     let url = format!("{}/_matrix/client/v3/register", home.trim_end_matches('/'));
     let mut body = serde_json::json!({ "username": username, "password": credential, "initial_device_display_name": "Pax", "refresh_token": true });
-    for _ in 0..4 {
+    let mut active_session = None;
+    for _ in 0..16 {
         let response = http.post(&url).timeout(Duration::from_secs(30)).json(&body).send().await
             .map_err(|_| "Registration could not reach the homeserver. If the account was created, sign in with the same password to finish setup.")?;
         let status = response.status();
@@ -947,7 +983,7 @@ pub(super) async fn submit_registration(
                     "The homeserver did not accept this account password.".into()
                 }
                 Some("M_FORBIDDEN") => {
-                    "Registration was rejected. Check the registration token.".into()
+                    "This homeserver has disabled registration or rejected this signup.".into()
                 }
                 _ => format!("Registration failed (HTTP {status})."),
             });
@@ -955,43 +991,14 @@ pub(super) async fn submit_registration(
         let session = challenge["session"]
             .as_str()
             .ok_or("Missing registration authentication session")?;
-        let completed = challenge["completed"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let flows = challenge["flows"]
-            .as_array()
-            .ok_or("Unsupported registration challenge")?;
-        let stages = flows
-            .iter()
-            .filter_map(|f| f["stages"].as_array())
-            .find(|stages| {
-                stages.iter().all(|s| {
-                    matches!(
-                        s.as_str(),
-                        Some("m.login.dummy" | "m.login.registration_token")
-                    )
-                })
-            })
-            .ok_or("This server requires a registration step Pax does not support yet.")?;
-        let next = stages
-            .iter()
-            .find(|s| !completed.contains(s))
-            .and_then(|s| s.as_str())
-            .ok_or("Registration did not complete. Check the registration token.")?;
-        if body["auth"]["type"].as_str() == Some(next) {
-            return Err(
-                "Registration authentication was rejected. Check the registration token.".into(),
-            );
+        if active_session.get_or_insert_with(|| session.to_owned()) != session {
+            return Err("The registration session expired. Please start again.".into());
         }
-        body["auth"] = match next {
-            "m.login.registration_token" => {
-                serde_json::json!({ "type": next, "token": token, "session": session })
-            }
-            _ => serde_json::json!({ "type": next, "session": session }),
-        };
+        body["auth"] = interaction::registration_auth(
+            app, http, home.trim_end_matches('/'), &challenge, token, body["auth"]["type"].as_str(),
+        ).await?;
     }
-    Err("Registration did not complete. Check the registration token.".into())
+    Err("Registration did not complete. Start again or contact the homeserver administrator.".into())
 }
 
 async fn stop_previous_session(state: &AppState) {
@@ -1012,6 +1019,7 @@ pub(super) async fn restore_authenticated_client(
     rel: &str,
     mode: AccountMode,
     store_mode: OpenMode,
+    browser_session: Option<&browser::BrowserSession>,
 ) -> Result<Client, String> {
     let base = app_data_dir(app)?;
     let root = crypto_store::session_path(&base, rel)?;
@@ -1029,7 +1037,7 @@ pub(super) async fn restore_authenticated_client(
         super::encryption::auto_enable_backups_for_mode(mode, backup_pref);
     let client = build_client_for_mode(home, store, mode, auto_enable_backups).await?;
     persist_refreshed_tokens(&client, credentials_path(app)?, session)?;
-    restore_tokens(&client, session).await.map_err(|_| {
+    browser::restore(&client, session, browser_session).await.map_err(|_| {
         "Could not open the encryption store. The original files have been preserved."
     })?;
     // Capture the existing device's cached identity before sync or recovery
@@ -1062,7 +1070,9 @@ async fn install_session(
     client: Client,
     mode: AccountMode,
     store_dir: String,
+    browser_login: bool,
 ) -> Result<String, String> {
+    state.browser_login.store(browser_login, std::sync::atomic::Ordering::Release);
     let user = client.user_id().ok_or("Missing account ID")?.to_string();
     *state.account_mode.lock().await = mode;
     *state.session_store_dir.lock().await = Some(store_dir);
@@ -1088,13 +1098,16 @@ pub async fn register(
     homeserver: String,
     username: String,
     password: String,
-    registration_token: String,
     account_mode: Option<AccountMode>,
+    server_name: Option<String>,
 ) -> Result<String, String> {
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
     let password = zeroize::Zeroizing::new(password);
+    let homeserver = discovery::destination(&homeserver, &state.auth_config)?;
+    let registration_token = state.auth_config.default_homeserver.as_ref()
+        .and(state.auth_config.registration_token.as_deref()).unwrap_or_default();
     let mode = account_mode.unwrap_or(AccountMode::Pax);
     if username.is_empty() || password.is_empty() {
         return Err("Username and password are required.".into());
@@ -1102,12 +1115,13 @@ pub async fn register(
     let rel = format!("matrix_sessions/pw_{}", uuid::Uuid::new_v4());
     if mode == AccountMode::Matrix {
         progress(&app, "Creating account…");
-        let session = submit_registration(
+        let session = register_with_steps(
+            Some(&app),
             &state.http_client,
             &homeserver,
             &username,
             &password,
-            &registration_token,
+            registration_token,
         )
         .await?;
         stop_previous_session(&state).await;
@@ -1120,7 +1134,7 @@ pub async fn register(
             false,
         )?;
         let client =
-            restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate)
+            restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
                 .await?;
         initial_sync(&client).await?;
         // Explicit standard markers are helpful, but legacy servers without
@@ -1137,7 +1151,7 @@ pub async fn register(
             .await;
         }
         save_client_session(&app, &client, &rel, mode)?;
-        return install_session(&state, client, mode, rel).await;
+        return install_session(&state, client, mode, rel, false).await;
     }
     pax_auth::ensure_trusted(&homeserver, &state.auth_config)?;
     if password.chars().count() < 12 {
@@ -1148,13 +1162,7 @@ pub async fn register(
     }
     progress(&app, "Checking homeserver…");
     pax_auth::check_profile_support(&state.http_client, &homeserver).await?;
-    let user = pax_auth::account_id(
-        &state.http_client,
-        &homeserver,
-        &username,
-        &state.auth_config,
-    )
-    .await?;
+    let user = pax_auth::resolved_account(&state, &homeserver, &username, server_name.as_deref()).await?;
     let existing = pax_auth::read_enrollment(&app, &homeserver, &user)?;
     if existing.as_ref().is_some_and(|e| e.registered || e.ready) {
         return Err(
@@ -1174,12 +1182,13 @@ pub async fn register(
     };
     pax_auth::save_enrollment(&app, &record)?;
     progress(&app, "Creating account…");
-    let session = submit_registration(
+    let session = register_with_steps(
+        Some(&app),
         &state.http_client,
         &homeserver,
         &username,
         &keys.credential,
-        &registration_token,
+        registration_token,
     )
     .await?;
     let finish: Result<Client, String> = async {
@@ -1196,7 +1205,7 @@ pub async fn register(
         )?;
         stop_previous_session(&state).await;
         let client =
-            restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate)
+            restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
                 .await?;
         pax_auth::publish(&state.http_client, &client, &Descriptor::new(&user, mode, false)).await?;
         initial_sync(&client).await?;
@@ -1210,7 +1219,7 @@ pub async fn register(
     let client = finish.map_err(|e| {
         format!("Your account was created. Sign in with the same password to finish setup. {e}")
     })?;
-    install_session(&state, client, mode, rel).await
+    install_session(&state, client, mode, rel, false).await
 }
 
 pub(super) struct PasswordAuthentication {
@@ -1327,7 +1336,9 @@ pub async fn login(
     username: String,
     password: String,
     persist_session: bool,
+    server_name: Option<String>,
 ) -> Result<String, String> {
+    let homeserver = discovery::destination(&homeserver, &state.auth_config)?;
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
@@ -1349,13 +1360,7 @@ pub async fn login(
             .ok_or("Missing device account")?
             .to_owned()
     } else {
-        pax_auth::account_id(
-            &state.http_client,
-            &homeserver,
-            &username,
-            &state.auth_config,
-        )
-        .await?
+        pax_auth::resolved_account(&state, &homeserver, &username, server_name.as_deref()).await?
     };
     let record = pax_auth::read_enrollment(&app, &homeserver, &user)?;
     if super::account_conversion::read_journal(&app, &homeserver, &user)?
@@ -1449,7 +1454,7 @@ pub async fn login(
             || client.homeserver().as_str().trim_end_matches('/') != homeserver.trim_end_matches('/')
     });
     let client =
-        restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate)
+        restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
             .await?;
     transfer_previous_room_keys(&app, &client, previous_client, previous_credentials).await?;
     initial_sync(&client).await?;
@@ -1479,7 +1484,7 @@ pub async fn login(
     } else {
         clear_saved_credentials(app.clone())?;
     }
-    install_session(&state, client, mode, rel).await
+    install_session(&state, client, mode, rel, false).await
 }
 
 pub(super) async fn saved_session_mode(
@@ -1530,22 +1535,7 @@ async fn check_saved_session(
 }
 
 pub(super) async fn restore_tokens(client: &Client, saved: &SavedSession) -> Result<(), String> {
-    client
-        .restore_session(MatrixSession {
-            meta: SessionMeta {
-                user_id: matrix_sdk::ruma::UserId::parse(&saved.user_id)
-                    .map_err(|_| "Invalid saved Matrix user ID")?,
-                device_id: saved.device_id.clone().into(),
-            },
-            tokens: saved.tokens(),
-        })
-        .await
-        .map_err(|e| {
-            format!(
-                "Could not restore the saved Matrix session: {}",
-                fmt_error_chain(&e)
-            )
-        })
+    browser::restore(client, saved, None).await
 }
 
 /// Resume a saved device session without a password request or an initial sync.
@@ -1596,7 +1586,7 @@ pub async fn restore_session(
         .await
         .map_err(|_| "Pax could not connect to the saved homeserver.")?;
     persist_refreshed_tokens(&probe, credentials_path(&app)?, saved)?;
-    restore_tokens(&probe, saved)
+    browser::restore(&probe, saved, creds.browser.as_ref())
         .await
         .map_err(|_| "Could not read the saved Matrix session.")?;
     let reason = check_saved_session(&probe, saved).await?;
@@ -1631,14 +1621,19 @@ pub async fn restore_session(
     let pinned = creds.account_mode == AccountMode::Pax
         || pax_auth::read_enrollment(&app, &creds.homeserver, &session.user_id)?
             .is_some_and(|enrollment| enrollment.registered || enrollment.ready);
-    let mode = saved_session_mode(
-        &state.http_client,
-        &creds.homeserver,
-        &session.user_id,
-        &state.auth_config,
-        pinned,
-    )
-    .await?;
+    let mode = if creds.browser.is_some() {
+        if pinned { return Err("This account requires password sign-in.".into()); }
+        AccountMode::Matrix
+    } else {
+        saved_session_mode(
+            &state.http_client,
+            &creds.homeserver,
+            &session.user_id,
+            &state.auth_config,
+            pinned,
+        )
+        .await?
+    };
 
     if mode == AccountMode::Pax && !sqlite_path_for_restore(&app, &creds)?.exists() {
         return Err(PAX_RECOVERY_REQUIRED.into());
@@ -1651,6 +1646,7 @@ pub async fn restore_session(
         store_dir,
         mode,
         OpenMode::Migrate,
+        creds.browser.as_ref(),
     )
     .await?;
     if mode == AccountMode::Pax {
@@ -1673,7 +1669,7 @@ pub async fn restore_session(
     if mode != creds.account_mode {
         save_client_session(&app, &client, store_dir, mode)?;
     }
-    install_session(&state, client, mode, store_dir.to_owned()).await
+    install_session(&state, client, mode, store_dir.to_owned(), creds.browser.is_some()).await
 }
 
 #[cfg(test)]
@@ -1714,6 +1710,19 @@ mod encryption_tests {
         client
     }
 
+    #[test]
+    fn oauth_grant_rejection_ends_the_session_but_service_errors_do_not() {
+        use matrix_sdk::authentication::oauth::OAuthError;
+        use oauth2::{basic::BasicErrorResponseType, RequestTokenError, StandardErrorResponse};
+        let failure = |code| {
+            let response = StandardErrorResponse::new(code, None, None);
+            let error = OAuthError::RefreshToken(RequestTokenError::ServerResponse(response));
+            HttpError::RefreshToken(RefreshTokenError::OAuth(Arc::new(error)))
+        };
+        assert_eq!(session_end(&failure(BasicErrorResponseType::InvalidGrant)), Some(SessionEnd::Revoked));
+        assert_eq!(session_end(&failure(BasicErrorResponseType::InvalidClient)), None);
+    }
+
     #[tokio::test]
     async fn refresh_retries_authenticated_request_and_saves_rotated_tokens() {
         let server = Server::start().await;
@@ -1723,6 +1732,7 @@ mod encryption_tests {
         let mut session = old_saved_session();
         session.refresh_token = Some("refresh-1".into());
         let creds = SavedCredentials {
+            browser: None,
             homeserver: server.home.clone(),
             session: Some(session.clone()),
             sqlite_store_dir: Some("matrix_store".into()),
@@ -1934,6 +1944,7 @@ mod encryption_tests {
     #[test]
     fn encryption_store_reuse_requires_the_same_account_and_server() {
         let saved = SavedCredentials {
+            browser: None,
             homeserver: "https://example.org".into(),
             session: Some(SavedSession {
                 user_id: "@alice:example.org".into(),

@@ -625,6 +625,7 @@ async fn reauthenticate(
         &journal.store_dir,
         AccountMode::Pax,
         OpenMode::DeferMigration,
+        None,
     )
     .await?;
     *state.client.lock().await = Some(client.clone());
@@ -663,6 +664,7 @@ async fn finish(
     put_data(client, RECORD_TYPE, &complete).await?;
     journal.record = complete;
     save_journal(app, journal)?;
+    state.browser_login.store(false, std::sync::atomic::Ordering::Release);
     *state.account_mode.lock().await = AccountMode::Pax;
     *state.client.lock().await = Some(client.clone());
     *state.session_store_dir.lock().await = Some(journal.store_dir.clone());
@@ -681,6 +683,9 @@ pub async fn convert_account_to_pax(
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
+    if state.browser_login.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Switching sign-in methods requires a password session.".into());
+    }
     let old = Zeroizing::new(current_password);
     let new = Zeroizing::new(new_password);
     validate_passwords(&old, &new)?;
@@ -808,6 +813,7 @@ pub async fn resume_pax_conversion(
     current_password: String,
     new_password: String,
     persist_session: bool,
+    server_name: Option<String>,
 ) -> Result<String, String> {
     let _operation = state.encryption.operation.lock().await;
     #[cfg(target_os = "android")]
@@ -816,13 +822,7 @@ pub async fn resume_pax_conversion(
     let new = Zeroizing::new(new_password);
     validate_passwords(&old, &new)?;
     pax_auth::ensure_trusted(&homeserver, &state.auth_config)?;
-    let user = pax_auth::account_id(
-        &state.http_client,
-        &homeserver,
-        &username,
-        &state.auth_config,
-    )
-    .await?;
+    let user = pax_auth::resolved_account(&state, &homeserver, &username, server_name.as_deref()).await?;
     let keys = pax_auth::derive(&user, &new).await?;
     let local = read_journal(&app, &homeserver, &user)?;
     let (session, changed) = authenticate_resume(
@@ -847,6 +847,7 @@ pub async fn resume_pax_conversion(
         &rel,
         AccountMode::Pax,
         OpenMode::DeferMigration,
+        None,
     )
     .await?;
     let record = match local {

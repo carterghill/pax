@@ -10,8 +10,9 @@ Standard Matrix password login, persistent local key storage, encrypted message-
 
 Pax should provide the experience of installing an ordinary chat application: enter an account name and password, sign in, and see existing conversations. Routine use on a new installation must not require finding a separate recovery key or keeping another device online.
 
-- The login screen has one account field, one password field, and a sign-in button. It does not ask users to choose an authentication scheme.
-- New accounts default to the Pax single-password scheme. Account creation may offer an advanced option to use a standard Matrix password instead.
+- Skip server selection when the build specifies a homeserver. Otherwise resolve the supplied domain, Matrix ID or HTTPS base URL before presenting sign-in options.
+- Show only available methods. The password form automatically detects Pax and standard Matrix accounts. Eligible password signups recommend Pax with a trust reminder and offer standard Matrix as an alternative.
+- SSO and OAuth use the browser. The saved session records the protocol and, for OAuth, the client ID needed to restore and refresh it. These sessions use standard Matrix recovery keys and device verification. Pax enrollment and conversion controls stay hidden.
 - Existing Matrix accounts continue to work with their existing authentication and encryption recovery behavior. They change schemes only through an explicit conversion while signed in.
 - Account-type discovery and key restoration happen automatically.
 - An incorrect password, unavailable server, app update, or expired access token must not reset the encryption identity, replace an existing backup, or delete locally held keys.

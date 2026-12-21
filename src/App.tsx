@@ -23,6 +23,7 @@ import { usePushNotifications } from "./hooks/usePushNotifications";
 import { EncryptionProvider } from "./context/EncryptionContext";
 import { MediaPreviewProvider } from "./context/MediaPreviewContext";
 import EncryptionRecovery, { EncryptionSignOut } from "./components/EncryptionRecovery";
+import AuthPrompt, { type Prompt } from "./components/AuthPrompt";
 import AuthModeSelector, { type AccountMode } from "./components/AuthModeSelector";
 import Dialog from "./components/Dialog";
 import PaxConversionForm from "./components/PaxConversionForm";
@@ -38,9 +39,17 @@ if (import.meta.env.DEV) {
 
 interface AuthConfig {
   default_homeserver: string | null;
-  server_name: string | null;
-  registration_token: string | null;
-  hide_server_config: boolean;
+}
+
+interface SignInMethods {
+  homeserver: string;
+  serverName: string | null;
+  password: boolean;
+  passwordSignup: boolean;
+  paxSignup: boolean;
+  sso: boolean;
+  oauth: boolean;
+  oauthSignup: boolean;
 }
 
 interface LoginDetails {
@@ -215,7 +224,11 @@ function App() {
   const prefilledLoginRef = useRef<{ homeserver: string; userId: string } | null>(null);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [registrationToken, setRegistrationToken] = useState("");
+  const [serverInput, setServerInput] = useState("");
+  const [methods, setMethods] = useState<SignInMethods | null>(null);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [checkingServer, setCheckingServer] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -272,14 +285,8 @@ function App() {
   useEffect(() => {
     invoke<AuthConfig>("get_auth_config").then((cfg) => {
       setAuthConfig(cfg);
-      if (cfg.default_homeserver) {
-        setHomeserver(cfg.default_homeserver);
-      }
-      if (cfg.registration_token) {
-        setRegistrationToken(cfg.registration_token);
-      }
     }).catch(() => {
-      setAuthConfig({ default_homeserver: null, server_name: null, registration_token: null, hide_server_config: false });
+      setAuthConfig({ default_homeserver: null });
     });
   }, []);
 
@@ -290,12 +297,51 @@ function App() {
     return () => { void unlisten.then((stop) => stop()); };
   }, []);
 
-  // Whether to hide the homeserver + token fields
-  const hideServerConfig =
-    !invite &&
-    authConfig?.hide_server_config &&
-    !!authConfig.default_homeserver &&
-    (tab === "login" || !!authConfig.registration_token);
+  useEffect(() => {
+    const subscription = listen<Prompt>("auth-prompt", ({ payload }) => {
+      setPrompt(payload);
+    });
+    const ended = listen<string>("auth-prompt-ended", ({ payload }) => {
+      setPrompt(current => current?.reply === payload ? null : current);
+    });
+    return () => {
+      void subscription.then(stop => stop());
+      void ended.then(stop => stop());
+    };
+  }, []);
+
+  const discover = useCallback(async (input: string) => {
+    setCheckingServer(true);
+    setServerError(null);
+    try {
+      const result = await invoke<SignInMethods>("discover_homeserver", { input });
+      setHomeserver(result.homeserver);
+      setMethods(result);
+      setAccountMode(result.paxSignup ? "pax-password" : "matrix-password");
+      if (input.trim().startsWith("@")) {
+        prefilledLoginRef.current = null;
+        setUsername(input.trim());
+      }
+    } catch (e) { setServerError(String(e)); }
+    finally { setCheckingServer(false); }
+  }, []);
+
+  useEffect(() => {
+    if (!autoLoggingIn && !userId && authConfig?.default_homeserver && !methods && !serverError && !checkingServer) {
+      void discover(authConfig.default_homeserver);
+    }
+  }, [authConfig, userId, autoLoggingIn, methods, serverError, checkingServer, discover]);
+
+  function changeServer() {
+    setMethods(null);
+    setServerError(null);
+    setError(null);
+    setPassword("");
+    setConfirmPassword("");
+    setUsername("");
+    setTab("login");
+    prefilledLoginRef.current = null;
+  }
 
   const showSignedOut = useCallback(() => {
     setAndroidBadgeSessionActive(false);
@@ -306,6 +352,9 @@ function App() {
     setPassword("");
     setConfirmPassword("");
     setUserId(null);
+    setMethods(null);
+    setServerInput("");
+    setServerError(null);
     setJoinedInviteRoomId(null);
     setTab("login");
   }, []);
@@ -321,13 +370,13 @@ function App() {
     if (saved && saved.homeserver.replace(/\/+$/, "") === homeserver.replace(/\/+$/, "")) {
       return saved.userId;
     }
-    return username;
+    return username.trim();
   }
 
   useEffect(() => {
     const unlisten = listen<LoginDetails>("session-ended", ({ payload }) => {
       showSignedOut();
-      setHomeserver(payload.homeserver);
+      setServerInput(payload.homeserver);
       prefillUsername(payload);
       setRememberMe(payload.rememberMe);
       setError(payload.message);
@@ -347,9 +396,35 @@ function App() {
     }
   }, [showSignedOut]);
 
+  async function handleBrowser(oauth: boolean) {
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
+    setLoading(true);
+    setError(null);
+    setPassword("");
+    setConfirmPassword("");
+    setAuthProgress(null);
+    try {
+      const id = await invoke<string>("browser_login", {
+        homeserver, oauth, signup: tab === "signup", persistSession: rememberMe,
+      });
+      await enterSession(id);
+    } catch (e) { setError(String(e)); }
+    finally {
+      setPrompt(null);
+      setLoading(false);
+      authBusyRef.current = false;
+    }
+  }
+
   async function handleLogin() {
     if (authBusyRef.current) return;
     if (!username.trim() || !password) { setError("Username and password are required"); return; }
+    const identifier = loginIdentifier();
+    if (methods?.serverName && identifier.startsWith("@") && !identifier.endsWith(":" + methods.serverName)) {
+      setError("This Matrix ID belongs to another homeserver. Check the account domain.");
+      return;
+    }
     authBusyRef.current = true;
     setAuthProgress(null);
     setLoading(true);
@@ -357,7 +432,8 @@ function App() {
     try {
       const id = await invoke<string>("login", {
         homeserver,
-        username: loginIdentifier(),
+        username: identifier,
+        serverName: methods?.serverName,
         password,
         persistSession: rememberMe,
       });
@@ -378,7 +454,7 @@ function App() {
     authBusyRef.current = true; setLoading(true); setConversionError(null);
     try {
       const id = await invoke<string>("resume_pax_conversion", {
-        homeserver, username: loginIdentifier(), currentPassword, newPassword, persistSession: rememberMe,
+        homeserver, username: loginIdentifier(), serverName: methods?.serverName, currentPassword, newPassword, persistSession: rememberMe,
       });
       await enterSession(id);
       setConversionOpen(false); setPassword("");
@@ -413,8 +489,8 @@ function App() {
         homeserver,
         username,
         password,
-        registrationToken,
         accountMode,
+        serverName: methods?.serverName,
       });
       await enterSession(id);
       setPassword("");
@@ -422,6 +498,7 @@ function App() {
     } catch (e) {
       setError(String(e));
     }
+    setPrompt(null);
     setLoading(false);
     authBusyRef.current = false;
   }
@@ -459,7 +536,7 @@ function App() {
           // Only restore the saved homeserver if no compile-time default is
           // configured — PAX_HOMESERVER is the source of truth when set.
           if (!authConfig?.default_homeserver) {
-            setHomeserver(creds.homeserver);
+            setServerInput(creds.homeserver);
           }
           setRememberMe(creds.rememberMe);
           if (creds.userId) {
@@ -481,23 +558,29 @@ function App() {
 
   function switchTab(newTab: "login" | "signup") {
     if (authBusyRef.current) return;
+    if (newTab === tab) return;
     setTab(newTab);
+    setPassword("");
+    setConfirmPassword("");
     setError(null);
     if (newTab === "signup") {
       prefilledLoginRef.current = null;
-      setUsername((u) => sanitizeSignupUsernameInput(u));
+      setUsername((u) => sanitizeSignupUsernameInput(localpartFromUserId(u)));
     }
   }
 
-  const signupHomeserverHost = useMemo(
-    () => (tab === "signup" ? authConfig?.server_name ?? homeserverUrlToHostname(homeserver) : null),
-    [tab, homeserver, authConfig?.server_name],
-  );
+  const signupHomeserverHost = methods?.serverName;
+  const showPassword = tab === "login" ? methods?.password : methods?.passwordSignup;
+  const showOAuth = tab === "login" ? methods?.oauth : methods?.oauthSignup;
+  const showSignup = methods?.passwordSignup || methods?.oauthSignup || methods?.sso;
 
   const quitOverlay =
     quitConfirmOpen ? (
       <QuitConfirmDialog onClose={() => setQuitConfirmOpen(false)} />
     ) : null;
+
+  const authPrompt = prompt && <AuthPrompt key={prompt.reply} prompt={prompt}
+    onDone={() => setPrompt(current => current === prompt ? null : current)} />;
 
   if (userId) {
     // `useRooms` primes the `UserAvatarStore` from the get_rooms
@@ -536,6 +619,7 @@ function App() {
         </MediaPreviewProvider>
         <EncryptionRecovery userId={userId} />
         </EncryptionProvider>
+        {authPrompt}
         {quitOverlay}
       </>
     );
@@ -564,15 +648,22 @@ function App() {
         <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
       </div>
 
-      {/* Tab switcher */}
-      <div style={authStyles.tabRow}>
+      {methods && (
+        <div style={{ ...authStyles.usernameHint, textAlign: "center", overflowWrap: "anywhere" }}>
+          <strong>{methods.serverName ?? homeserverUrlToHostname(homeserver)}</strong>
+          {methods.serverName && methods.serverName !== homeserverUrlToHostname(homeserver) && <div>{homeserver}</div>}
+          {!authConfig?.default_homeserver && <button type="button" disabled={loading} onClick={changeServer}
+            style={{ ...authStyles.tab, padding: "4px 10px", fontSize: "inherit", color: palette.accent }}>Change</button>}
+        </div>
+      )}
+      {methods && showSignup && <div style={authStyles.tabRow}>
         <button
           type="button"
           disabled={loading}
           style={tab === "login" ? authStyles.tabActive : authStyles.tab}
           onClick={() => switchTab("login")}
         >
-          Login
+          Sign in
         </button>
         <button
           type="button"
@@ -580,9 +671,9 @@ function App() {
           style={tab === "signup" ? authStyles.tabActive : authStyles.tab}
           onClick={() => switchTab("signup")}
         >
-          Sign Up
+          Create account
         </button>
-      </div>
+      </div>}
 
       <div style={authStyles.form}>
         {(invite || inviteError || inviteLoading) && (
@@ -602,144 +693,131 @@ function App() {
             </div>
           </section>
         )}
-        {/* Homeserver — hidden when env says so */}
-        {!hideServerConfig && (
-          <input
-            style={authStyles.input}
-            placeholder="Homeserver URL"
-            aria-label="Homeserver URL"
-            disabled={loading}
-            value={homeserver}
-            onChange={(e) => setHomeserver(e.target.value)}
-          />
-        )}
-
-        <input
-          style={authStyles.input}
-          placeholder={
-            tab === "signup"
-              ? "Username (one word — e.g. janedoe)"
-              : "Username"
-          }
-          value={username}
-          aria-label="Username"
-          autoComplete="username"
-          autoCapitalize="none"
-          spellCheck={false}
-          disabled={loading}
-          onChange={(e) => {
-            prefilledLoginRef.current = null;
-            setUsername(
-              tab === "signup"
-                ? sanitizeSignupUsernameInput(e.target.value)
-                : e.target.value,
-            );
-          }}
-          onKeyDown={(e) => {
-            if (tab === "signup" && e.key === " ") {
-              e.preventDefault();
-              return;
-            }
-            if (e.key === "Enter" && tab === "login") handleLogin();
-          }}
-        />
-        {tab === "signup" && (
-          <>
-            <p style={authStyles.usernameHint}>
-              One word, lowercased as you type. Space is disabled; only letters, numbers, and{" "}
-              <span style={authStyles.usernamePreview}>. _ = - / +</span> are kept.
-            </p>
-            {username ? (
-              <p style={authStyles.usernamePreview}>
-                Your account ID: @{username}:{signupHomeserverHost ?? "your-homeserver"}
-              </p>
-            ) : null}
-          </>
-        )}
-        <input
-          style={authStyles.input}
-          type="password"
-          placeholder="Password"
-          aria-label="Password"
-          autoComplete={tab === "signup" ? "new-password" : "current-password"}
-          disabled={loading}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && tab === "login") handleLogin();
-          }}
-        />
-
-        {tab === "signup" && (
-          <>
+        {!methods ? (
+          <form style={authStyles.form} onSubmit={(e) => {
+            e.preventDefault();
+            if (!checkingServer) void discover(authConfig?.default_homeserver || serverInput);
+          }}>
+            {!authConfig?.default_homeserver && <>
+              <label htmlFor="homeserver" style={{ fontWeight: 600 }}>Homeserver</label>
+              <input id="homeserver" style={authStyles.input} placeholder="example.org or @you:example.org"
+                disabled={checkingServer} required autoCapitalize="none" spellCheck={false} autoComplete="off"
+                value={serverInput} onChange={e => { setServerInput(e.target.value); setServerError(null); }} />
+              <p style={authStyles.usernameHint}>Enter your account domain, full Matrix ID or HTTPS homeserver URL.</p>
+            </>}
+            {serverError && <p role="alert" style={authStyles.error}>{serverError}</p>}
+            {checkingServer || (authConfig?.default_homeserver && !serverError)
+              ? <p role="status" style={{ ...authStyles.usernameHint, textAlign: "center" }}>Checking sign-in options…</p>
+              : <button type="submit" style={authStyles.button}>{serverError ? "Try again" : "Continue"}</button>}
+          </form>
+        ) : <>
+          {showPassword && <>
+            <input
+              style={authStyles.input}
+              placeholder={
+                tab === "signup"
+                  ? "Username (one word — e.g. janedoe)"
+                  : methods.serverName ? "Username or Matrix ID" : "Full Matrix ID"
+              }
+              value={username}
+              aria-label="Username"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              disabled={loading}
+              onChange={(e) => {
+                prefilledLoginRef.current = null;
+                setUsername(
+                  tab === "signup"
+                    ? sanitizeSignupUsernameInput(e.target.value)
+                    : e.target.value,
+                );
+              }}
+              onKeyDown={(e) => {
+                if (tab === "signup" && e.key === " ") {
+                  e.preventDefault();
+                  return;
+                }
+                if (e.key === "Enter" && tab === "login") handleLogin();
+              }}
+            />
+            {tab === "signup" && (
+              <>
+                <p style={authStyles.usernameHint}>
+                  Use lowercase letters, numbers and{" "}
+                  <span style={authStyles.usernamePreview}>. _ = - / +</span>
+                </p>
+                {username && signupHomeserverHost ? (
+                  <p style={authStyles.usernamePreview}>
+                    Your account ID: @{username}:{signupHomeserverHost}
+                  </p>
+                ) : null}
+              </>
+            )}
             <input
               style={authStyles.input}
               type="password"
-              placeholder="Confirm Password"
-              aria-label="Confirm password"
-              autoComplete="new-password"
+              placeholder="Password"
+              aria-label="Password"
+              autoComplete={tab === "signup" ? "new-password" : "current-password"}
               disabled={loading}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleRegister();
+                if (e.key === "Enter" && tab === "login") handleLogin();
               }}
             />
-            {/* Registration token — hidden when env says so */}
-            {!hideServerConfig && (
-              <input
-                style={authStyles.input}
-                placeholder="Registration Token (if required)"
-                aria-label="Registration token"
-                disabled={loading}
-                value={registrationToken}
-                onChange={(e) => setRegistrationToken(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleRegister();
-                }}
-              />
+
+            {tab === "signup" && (
+              <>
+                <input
+                  style={authStyles.input}
+                  type="password"
+                  placeholder="Confirm Password"
+                  aria-label="Confirm password"
+                  autoComplete="new-password"
+                  disabled={loading}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleRegister();
+                  }}
+                />
+                {methods.paxSignup && <AuthModeSelector value={accountMode} onChange={setAccountMode} disabled={loading} />}
+              </>
             )}
-            <AuthModeSelector value={accountMode} onChange={setAccountMode} disabled={loading} />
-          </>
-        )}
+          </>}
 
-        {tab === "login" && (
-          <label style={authStyles.checkboxLabel}>
-            <input
-              type="checkbox"
-              disabled={loading}
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-            />
-            <span>Remember me</span>
-          </label>
-        )}
+          {(tab === "login" || showOAuth || methods.sso) && (
+            <label style={authStyles.checkboxLabel}>
+              <input
+                type="checkbox"
+                disabled={loading}
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+              />
+              <span>Remember me</span>
+            </label>
+          )}
 
-        <button
-          type="button"
-          style={{
-            ...authStyles.button,
-            opacity: loading ? 0.7 : 1,
-            cursor: loading ? "default" : "pointer",
-          }}
-          onClick={() => (tab === "login" ? handleLogin() : handleRegister())}
-          disabled={loading}
-          onMouseEnter={(e) => {
-            if (!loading) e.currentTarget.style.backgroundColor = palette.accentHover;
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.backgroundColor = palette.accent;
-          }}
-        >
-          {loading
-            ? authProgress ?? (tab === "login"
-              ? "Logging in..."
-              : "Creating account...")
-            : tab === "login"
-              ? "Login"
-              : "Create Account"}
-        </button>
-
+          {showPassword && <button type="button" style={{ ...authStyles.button, opacity: loading ? 0.7 : 1 }}
+            onClick={() => void (tab === "login" ? handleLogin() : handleRegister())} disabled={loading}>
+            {tab === "login" ? "Sign in" : "Create account"}
+          </button>}
+          {showPassword && (methods.sso || showOAuth) && <span style={{ ...authStyles.usernameHint, textAlign: "center" }}>or</span>}
+          {(showOAuth || methods.sso) && <>
+            {showOAuth && <button type="button" disabled={loading} onClick={() => void handleBrowser(true)}
+              style={{ ...authStyles.button, ...(showPassword ? { background: palette.bgTertiary, color: palette.textPrimary } : {}) }}>
+              {tab === "login" ? "Continue with OAuth" : "Create account with OAuth"}
+            </button>}
+            {methods.sso && <button type="button" disabled={loading} onClick={() => void handleBrowser(false)}
+              style={{ ...authStyles.button, ...(showPassword || showOAuth ? { background: palette.bgTertiary, color: palette.textPrimary } : {}) }}>
+              {tab === "login" ? "Continue with SSO" : "Create account with SSO"}
+            </button>}
+          </>}
+          {loading && <span role="status" style={{ ...authStyles.usernameHint, textAlign: "center" }}>{authProgress ?? "Connecting…"}</span>}
+        </>}
+        {authPrompt}
         {error && <p role="alert" style={authStyles.error}>{error}</p>}
         {tab === "signup" && (error?.startsWith("Your account was created.") || error?.startsWith("This account was already created.")) && (
           <button type="button" disabled={loading} onClick={() => switchTab("login")}

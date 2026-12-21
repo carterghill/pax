@@ -25,6 +25,8 @@ use crate::AppState;
 
 #[path = "encryption_identity.rs"]
 pub(super) mod identity;
+#[path = "peer_identity.rs"]
+pub mod peer;
 #[path = "recovery_restart.rs"]
 mod restart;
 
@@ -192,6 +194,7 @@ impl EncryptionService {
 #[serde(rename_all = "camelCase")]
 pub struct EncryptionStatus {
     pub pax_login: bool,
+    pub browser_login: bool,
     pub recovery_state: String,
     pub backup_state: String,
     pub backup_exists: bool,
@@ -201,6 +204,7 @@ pub struct EncryptionStatus {
     pub secret_storage_exists: bool,
     pub cross_signing_ready: bool,
     pub has_identity: bool,
+    pub fingerprint: Option<String>,
     pub can_setup: bool,
     pub can_start_from_device: bool,
     pub new_recovery_pending: bool,
@@ -376,13 +380,14 @@ async fn status(client: &Client, service: &EncryptionService) -> Result<Encrypti
         .await
         .is_some_and(|s| s.is_complete());
     let user_id = client.user_id().ok_or("Not logged in")?;
-    let has_identity = encryption
+    let own_identity = encryption
         .request_user_identity(user_id)
         .await
-        .map_err(|e| format!("Could not check your identity: {}", fmt_error_chain(&e)))?
-        .is_some();
+        .map_err(|e| format!("Could not check your identity: {}", fmt_error_chain(&e)))?;
+    let has_identity = own_identity.is_some();
     Ok(EncryptionStatus {
         pax_login: false,
+        browser_login: false,
         recovery_state: format!("{:?}", encryption.recovery().state()).to_lowercase(),
         backup_state: format!("{:?}", encryption.backups().state()).to_lowercase(),
         backup_exists,
@@ -391,6 +396,10 @@ async fn status(client: &Client, service: &EncryptionService) -> Result<Encrypti
         secret_storage_exists,
         cross_signing_ready,
         has_identity,
+        fingerprint: own_identity
+            .as_ref()
+            .filter(|i| i.is_verified())
+            .and_then(identity::master_key),
         can_setup: can_setup_recovery(
             secret_storage_exists,
             cross_signing_ready,
@@ -439,10 +448,16 @@ pub(super) fn has_pending_recovery_setup(
     restart::is_pending(app, client)
 }
 
+#[cfg(test)]
 async fn prepare_recovery_setup(
-    client: &Client,
-    service: &EncryptionService,
-    password: Option<&str>,
+    client: &Client, service: &EncryptionService, password: Option<&str>,
+) -> Result<(), String> {
+    prepare_recovery_with_auth(client, service, password, None).await
+}
+
+async fn prepare_recovery_with_auth(
+    client: &Client, service: &EncryptionService, password: Option<&str>,
+    browser: Option<&tauri::AppHandle>,
 ) -> Result<(), String> {
     let current = status(client, service).await?;
     if !current.can_setup {
@@ -451,7 +466,7 @@ async fn prepare_recovery_setup(
     // An automatic bootstrap or earlier attempt may have created the local
     // keys without completing their UIAA upload. Re-upload those SAME keys;
     // local completeness alone does not prove the server has accepted them.
-    super::pax_auth::bootstrap_identity(client, password.unwrap_or("")).await?;
+    super::pax_auth::bootstrap_with_auth(client, password.unwrap_or(""), browser).await?;
     if !client
         .encryption()
         .cross_signing_status()
@@ -529,8 +544,9 @@ pub async fn get_encryption_status(
             "Could not check encrypted backup. Check your connection and try again.".to_string()
         })??;
     current.pax_login = *state.account_mode.lock().await == super::pax_auth::AccountMode::Pax;
+    current.browser_login = state.browser_login.load(std::sync::atomic::Ordering::Acquire);
     current.new_recovery_pending = restart::is_pending(&app, &client)?;
-    current.can_start_from_device = !current.pax_login
+    current.can_start_from_device = !current.pax_login && !current.browser_login
         && (current.new_recovery_pending || (!current.secret_storage_exists && !current.can_setup));
     if current.pax_login {
         current.can_setup = false;
@@ -611,10 +627,11 @@ pub async fn setup_encryption_recovery(
         return Ok(key.clone());
     }
     let password = password.map(zeroize::Zeroizing::new);
-    prepare_recovery_setup(
+    prepare_recovery_with_auth(
         &client,
         &state.encryption,
         password.as_ref().map(|p| p.as_str()),
+        state.browser_login.load(std::sync::atomic::Ordering::Acquire).then_some(&app),
     )
     .await?;
     mark_key_needs_save(&app, &client, &state.encryption)?;

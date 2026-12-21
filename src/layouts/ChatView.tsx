@@ -18,6 +18,7 @@ import MessageInput, { type EditingMessageRef, type MessageFileSendBridge } from
 import UserMenu from "../components/UserMenu";
 import RoomMemberContextMenu, { type MemberMenuTarget } from "../components/RoomMemberContextMenu";
 import UserProfileDialog from "../components/UserProfileDialog";
+import { PeerIdentityButton, RoomIdentityWarnings } from "../components/PeerIdentity";
 import RoomDownloadsButton from "../components/RoomDownloadsButton";
 import AppUpdateButton from "../components/AppUpdateButton";
 import RoomHeaderTitle, { RoomHeaderIcon } from "../components/RoomHeaderTitle";
@@ -743,6 +744,10 @@ export default function ChatView({
           </RoomHeaderIcon>
           {roomHeading}
           <div style={{ display: "flex", alignItems: "center", gap: spacing.unit * 0.5, flexShrink: 0 }}>
+            {activeRoom.isEncrypted && activeRoom.dmPeerUserId && activeRoom.dmPeerUserId !== userId && (
+              <PeerIdentityButton compact key={activeRoom.dmPeerUserId} roomId={activeRoom.id}
+                accountId={userId} userId={activeRoom.dmPeerUserId} />
+            )}
             {onCreateGroup && (
               <button className="inbox-icon" title="Create group chat" aria-label="Create group chat"
                 style={{ color: palette.textSecondary, padding: spacing.unit }} onClick={onCreateGroup}>
@@ -840,6 +845,7 @@ export default function ChatView({
           minHeight: 0,
           backgroundColor: palette.bgPrimary,
         }}>
+          {activeRoom.isEncrypted && <RoomIdentityWarnings key={activeRoom.id} roomId={activeRoom.id} accountId={userId} />}
           {unavailable.hasUnavailable && !unavailable.warningIgnored && !initialLoading && <UnavailableMessagesNotice
             acknowledged={unavailable.acknowledged} busy={unavailable.busy} error={unavailable.error} isAtLatest={isAtLatest}
             canClear={unavailable.canClear}

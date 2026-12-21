@@ -21,7 +21,11 @@ export default function AccountSignInPanel({ onOpenEncryption }: { onOpenEncrypt
     catch (e) { setError(String(e)); }
     finally { setChecking(false); }
   }
-  useEffect(() => { void check(); }, [encryption.status?.paxLogin]);
+  const browser = encryption.status?.browserLogin;
+  useEffect(() => {
+    if (browser === false) void check();
+  }, [browser, encryption.status?.paxLogin]);
+  if (browser !== false) return null;
   const pax = encryption.status?.paxLogin ?? conversion?.paxLogin;
   const button = { padding: "9px 14px", border: `1px solid ${palette.border}`, borderRadius: 8,
     background: palette.bgTertiary, color: palette.textPrimary, font: "inherit", cursor: "pointer" };

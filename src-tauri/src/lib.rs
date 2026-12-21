@@ -43,18 +43,18 @@ use platform::DisplayServer;
 /// Controls pre-fill and field visibility on the login/sign-up screen.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct AuthConfig {
-    /// Default homeserver URL (pre-fills the field).
+    /// When present, skip server selection and discover this endpoint directly.
     pub default_homeserver: Option<String>,
     /// Optional Matrix account domain when the server-key endpoint is unavailable.
     pub server_name: Option<String>,
-    /// Registration token (pre-fills the sign-up token field).
+    /// Only used by the configured server's registration challenge.
+    #[serde(skip_serializing)]
     pub registration_token: Option<String>,
-    /// When true AND both above are set, hide homeserver + token fields entirely.
-    pub hide_server_config: bool,
 }
 
 pub struct AppState {
     pub client: Mutex<Option<Client>>,
+    pub browser_login: AtomicBool,
     pub account_mode: Mutex<commands::pax_auth::AccountMode>,
     pub session_store_dir: Mutex<Option<String>>,
     pub(crate) reauthentication: Mutex<Option<commands::auth::SavedCredentials>>,
@@ -317,16 +317,13 @@ pub fn run() {
 
     let giphy_api_key = option_env!("GIPHY_API_KEY").map(String::from);
 
-    let default_homeserver = option_env!("PAX_HOMESERVER").map(String::from);
-    let registration_token = option_env!("PAX_REGISTRATION_TOKEN").map(String::from);
-    let hide_server_config = option_env!("PAX_HIDE_SERVER_CONFIG")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
     let auth_config = AuthConfig {
-        default_homeserver,
-        server_name: option_env!("PAX_SERVER_NAME").map(String::from),
-        registration_token,
-        hide_server_config,
+        default_homeserver: option_env!("PAX_HOMESERVER")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| commands::auth::discovery::base(s).unwrap_or_else(|_| s.to_owned())),
+        server_name: option_env!("PAX_SERVER_NAME").map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+        registration_token: option_env!("PAX_REGISTRATION_TOKEN").map(String::from),
     };
 
     // Detect best video codec based on GPU before any screen share publishes (desktop only;
@@ -339,6 +336,7 @@ pub fn run() {
         encryption: commands::encryption::EncryptionService::default(),
         ignored_users: Arc::default(),
         client: Mutex::new(None),
+        browser_login: AtomicBool::new(false),
         account_mode: Mutex::new(commands::pax_auth::AccountMode::Matrix),
         session_store_dir: Mutex::new(None),
         reauthentication: Mutex::new(None),
@@ -516,6 +514,8 @@ pub fn run() {
             commands::auth::save_credentials,
             commands::auth::load_credentials,
             commands::auth::clear_saved_credentials,
+            commands::auth::discovery::discover_homeserver,
+            commands::auth::browser::browser_login,
             commands::auth::login,
             commands::auth::register,
             commands::invites::room_share_links,
@@ -545,6 +545,9 @@ pub fn run() {
             commands::encryption::request_encryption_verification,
             commands::encryption::get_encryption_verification,
             commands::encryption::respond_encryption_verification,
+            commands::encryption::peer::get_peer_identity,
+            commands::encryption::peer::verify_peer_identity,
+            commands::encryption::peer::get_room_identity_warnings,
             commands::room_listing::get_rooms,
             commands::room_listing::current_homeserver,
             commands::room_membership::join_room,

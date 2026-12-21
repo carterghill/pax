@@ -250,6 +250,11 @@ pub(super) async fn watch(app: Arc<tauri::AppHandle>, client: Client) -> Result<
             }
             update = identities.next() => {
                 let Some(update) = update else { return Ok(()) };
+                let peers: Vec<_> = update.new.keys().chain(update.changed.keys())
+                    .filter(|id| id.as_str() != user.as_str()).collect();
+                if !peers.is_empty() {
+                    let _ = app.emit("peer-identities-changed", peers);
+                }
                 update.new.contains_key(user) || update.changed.contains_key(user)
             }
             update = devices.next() => {

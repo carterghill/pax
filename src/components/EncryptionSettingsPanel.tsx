@@ -3,6 +3,7 @@ import { useEncryption } from "../context/EncryptionContext";
 import { useTheme } from "../theme/ThemeContext";
 import HistoryBackupPanel from "./HistoryBackupPanel";
 import NewRecoveryDialog from "./NewRecoveryDialog";
+import { Fingerprint } from "./PeerIdentity";
 
 export default function EncryptionSettingsPanel({ compact = false }: { compact?: boolean }) {
   const { palette, typography } = useTheme();
@@ -76,11 +77,11 @@ export default function EncryptionSettingsPanel({ compact = false }: { compact?:
       )}
       {status?.canSetup && !status.newRecoveryPending && (
         <form onSubmit={(e) => { e.preventDefault(); ignore(encryption.setup(password).then(() => setPassword(""))); }} style={{ display: "grid", gap: 10 }}>
-          <label>
+          {!status.browserLogin && <label>
               Account password
               <input type="password" autoComplete="current-password" required value={password} disabled={!!busy}
                 onChange={(e) => setPassword(e.target.value)} style={{ ...input, marginTop: 6 }} />
-          </label>
+          </label>}
           <button type="submit" disabled={!!busy} style={{ ...button, background: palette.accent, color: "#fff" }}>
             Set up recovery
           </button>
@@ -111,7 +112,7 @@ export default function EncryptionSettingsPanel({ compact = false }: { compact?:
             Backups can be created automatically before a recovery key is set up. A new recovery key cannot unlock that existing backup.
           </p>}
           <p style={{ margin: 0 }}>
-            If none of your devices has the missing keys, you can set up new recovery using this device’s available history.
+            {!status.browserLogin && "If none of your devices has the missing keys, you can set up new recovery using this device’s available history."}
             You can also save a backup file below.
           </p>
         </div>
@@ -150,6 +151,15 @@ export default function EncryptionSettingsPanel({ compact = false }: { compact?:
             <button type="button" disabled={!!busy} style={button} onClick={() => setReplaceConfirm(false)}>Cancel</button>
             <button type="button" disabled={!!busy} style={button} onClick={() => ignore(encryption.replaceKey().then(() => setReplaceConfirm(false)))}>Create new key</button>
           </div>
+        </div>
+      )}
+      {!compact && status?.fingerprint && (
+        <div style={{ padding: 14, borderRadius: 10, background: palette.bgTertiary, lineHeight: 1.5 }}>
+          <strong>Your fingerprint</strong>
+          <p style={{ color: palette.textSecondary, margin: "4px 0 10px" }}>
+            Read this public fingerprint to someone who wants to verify you. To verify them, open their profile and choose Verify.
+          </p>
+          <Fingerprint value={status.fingerprint} />
         </div>
       )}
       <HistoryBackupPanel />

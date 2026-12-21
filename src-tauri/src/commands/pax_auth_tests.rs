@@ -103,6 +103,7 @@ pub(crate) struct ServerState {
     pub account_data: HashMap<String, Value>,
     devices: serde_json::Map<String, Value>,
     pub signing: serde_json::Map<String, Value>,
+    pub peer_keys: Option<Value>,
     pub backup: Option<Value>,
     pub backup_archives: HashMap<String, (Value, serde_json::Map<String, Value>)>,
     rooms: serde_json::Map<String, Value>,
@@ -405,6 +406,12 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
     }
     if path.ends_with("/keys/query") {
         let mut response = json!({"failures":{}, "device_keys": {USER: s.devices}, "master_keys":{}, "self_signing_keys":{}, "user_signing_keys":{}});
+        if let Some(keys) = &s.peer_keys {
+            let id = keys["master_key"]["user_id"].as_str().unwrap();
+            response["device_keys"][id] = json!({});
+            response["master_keys"][id] = keys["master_key"].clone();
+            response["self_signing_keys"][id] = keys["self_signing_key"].clone();
+        }
         for (field, request_field) in [
             ("master_keys", "master_key"),
             ("self_signing_keys", "self_signing_key"),
@@ -438,6 +445,15 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
         return (200, json!({}));
     }
     if path.ends_with("/keys/signatures/upload") {
+        if let Some(keys) = &mut s.peer_keys {
+            let master = &mut keys["master_key"];
+            let id = master["user_id"].as_str().unwrap();
+            for signed in body[id].as_object().into_iter().flat_map(|m| m.values()) {
+                if signed["keys"] == master["keys"] {
+                    master["signatures"][USER] = signed["signatures"][USER].clone();
+                }
+            }
+        }
         if let Some(objects) = body[USER].as_object() {
             for (id, signed) in objects {
                 if let Some(device) = s.devices.get_mut(id) {
