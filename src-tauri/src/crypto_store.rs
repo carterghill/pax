@@ -252,27 +252,58 @@ fn store_error(error: impl std::fmt::Display) -> String {
     format!("Could not open or protect the local Matrix store: {error}")
 }
 
+/// Open only a previously initialized device. Never create an empty replacement
+/// for a missing store or rely solely on the identity in credentials.json.
+pub(crate) async fn existing_device(
+    base: &Path,
+    root: &Path,
+    user: &str,
+    device: &str,
+) -> Result<SqliteCryptoStore, String> {
+    use matrix_sdk_crypto::store::CryptoStore;
+
+    let crypto = open_crypto(base, root, OpenMode::Existing).await?;
+    let account = crypto
+        .load_account()
+        .await
+        .map_err(store_error)?
+        .ok_or("The original Matrix device is missing from the encryption store.")?;
+    if account.user_id().as_str() != user || account.device_id().as_str() != device {
+        return Err("The encryption store belongs to a different account or device.".into());
+    }
+    Ok(crypto)
+}
+
 pub(crate) async fn config(
     base: &Path,
     root: &Path,
     mode: OpenMode,
 ) -> Result<StoreConfig, String> {
     let crypto = open_crypto(base, root, mode).await?;
-    Ok(StoreConfig::new(CrossProcessLockConfig::multi_process("main"))
-        .state_store(
-            SqliteStateStore::open(root, None)
-                .await
-                .map_err(store_error)?,
-        )
-        .event_cache_store(
-            SqliteEventCacheStore::open(root, None)
-                .await
-                .map_err(store_error)?,
-        )
-        .media_store(
-            SqliteMediaStore::open(root, None)
-                .await
-                .map_err(store_error)?,
-        )
-        .crypto_store(crypto))
+    config_with_crypto(root, crypto).await
+}
+
+pub(crate) async fn config_with_crypto(
+    root: &Path,
+    crypto: SqliteCryptoStore,
+) -> Result<StoreConfig, String> {
+    Ok(
+        StoreConfig::new(CrossProcessLockConfig::multi_process("main"))
+            .state_store(
+                SqliteStateStore::open(root, None)
+                    .await
+                    .map_err(store_error)?,
+            )
+            .event_cache_store(
+                SqliteEventCacheStore::open(root, None)
+                    .await
+                    .map_err(store_error)?,
+            )
+            .media_store(
+                SqliteMediaStore::open(root, None)
+                    .await
+                    .map_err(store_error)?,
+            )
+            .crypto_store(crypto),
+    )
 }

@@ -25,8 +25,8 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. Windows can lock native test executables while Vite scans the project.
+      ignored: ["**/src-tauri/**", "**/work/**"],
     },
   },
 }));

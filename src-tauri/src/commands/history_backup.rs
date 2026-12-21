@@ -45,12 +45,12 @@ pub struct HistoryImport {
 
 /// Only ciphertext is ever written here. A private directory and pre-created
 /// mode-0600 file also keep partially written archives private on Unix.
-struct WorkingArchive {
+pub(super) struct WorkingArchive {
     directory: PathBuf,
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 impl WorkingArchive {
-    fn new(parent: &Path) -> Result<Self, String> {
+    pub(super) fn new(parent: &Path) -> Result<Self, String> {
         let directory = parent.join(format!(".pax-history-{}", uuid::Uuid::new_v4()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]

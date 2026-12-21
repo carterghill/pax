@@ -115,6 +115,23 @@ pub struct LoginDetails {
 }
 
 impl SavedCredentials {
+    fn store_dir(&self) -> &str {
+        self.sqlite_store_dir.as_deref().unwrap_or("matrix_store")
+    }
+
+    fn reusable_device(&self, home: &str) -> Option<(&str, &str)> {
+        if self.homeserver.trim_end_matches('/') != home.trim_end_matches('/') {
+            return None;
+        }
+        match (&self.reauthentication, &self.session) {
+            (Some(ended), _) if ended.reason != SessionEnd::Revoked => {
+                Some((&ended.user_id, &ended.device_id))
+            }
+            (None, Some(session)) => Some((&session.user_id, &session.device_id)),
+            _ => None,
+        }
+    }
+
     fn user_id(&self) -> Option<&str> {
         self.reauthentication
             .as_ref()
@@ -227,6 +244,7 @@ pub async fn logout(
                 store_dir,
                 mode,
                 SessionEnd::Revoked,
+                None,
             );
             if let Err(error) = remember_session_end(&app, &credentials, &session) {
                 log::error!("Could not record Matrix sign-out: {error}");
@@ -330,9 +348,10 @@ fn ended_credentials(
     store_dir: String,
     mode: AccountMode,
     reason: SessionEnd,
+    browser: Option<browser::BrowserSession>,
 ) -> SavedCredentials {
     SavedCredentials {
-        browser: None,
+        browser: browser.filter(|_| reason != SessionEnd::Revoked),
         homeserver: home,
         session: None,
         sqlite_store_dir: Some(store_dir),
@@ -462,12 +481,17 @@ pub(super) fn handle_sync_session_error(
             return;
         };
         let mode = *state.account_mode.lock().await;
+        let method = state
+            .browser_login
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| browser::BrowserSession::from_client(&client));
         let ended = ended_credentials(
             client.homeserver().to_string(),
             &session,
             store_dir,
             mode,
             reason,
+            method,
         );
         let remembered = match remember_session_end(&app, &ended, &session) {
             Ok(remembered) => remembered,
@@ -575,6 +599,17 @@ pub(super) fn read_credentials(app: &tauri::AppHandle) -> Result<Option<SavedCre
     read_credentials_at(&credentials_path(app)?)
 }
 
+async fn previous_credentials(
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<Option<SavedCredentials>, String> {
+    // A session without "remember me" can still be resumed in this process.
+    if let Some(ended) = state.reauthentication.lock().await.clone() {
+        return Ok(Some(ended));
+    }
+    read_credentials(app)
+}
+
 pub(crate) fn read_credentials_at(path: &Path) -> Result<Option<SavedCredentials>, String> {
     match std::fs::read(path) {
         Ok(contents) => serde_json::from_slice(&contents)
@@ -639,72 +674,85 @@ pub(crate) fn persist_refreshed_tokens(
 /*  Login / Register / Restore                                         */
 /* ------------------------------------------------------------------ */
 
-/// Carry locally held history across reauthentication. An expired access token
-/// does not invalidate the keys in its SQLite store. The old store is kept even
-/// if transfer fails, and exports are encrypted with an ephemeral random secret.
+/// A soft logout removes tokens, but the original device still holds room keys.
+/// Only the newly authenticated client may use the network during recovery.
 async fn transfer_previous_room_keys(
-    app: &tauri::AppHandle,
+    base: &Path,
     new_client: &Client,
+    new_store_dir: &str,
     live_previous: Option<Client>,
     saved: Option<SavedCredentials>,
 ) -> Result<(), String> {
-    // Reauthentication normally reuses the original device and crypto store.
-    if saved
-        .as_ref()
-        .and_then(|c| c.session.as_ref())
-        .is_some_and(|s| {
-            new_client
-                .user_id()
-                .is_some_and(|id| id.as_str() == s.user_id)
-                && new_client
-                    .device_id()
-                    .is_some_and(|id| id.as_str() == s.device_id)
-        })
+    use super::history_backup::WorkingArchive;
+    use matrix_sdk_crypto::store::CryptoStore;
+    use zeroize::Zeroizing;
+
+    let meta = new_client.session_meta().ok_or("Missing account ID")?;
+    let home = new_client.homeserver();
+    let previous = saved.as_ref().and_then(|creds| {
+        let (user, device) = creds.reusable_device(home.as_str())?;
+        (user == meta.user_id.as_str()).then_some((creds.store_dir(), device))
+    });
+    if previous.is_some_and(|(dir, _)| dir == new_store_dir)
+        || saved.as_ref().and_then(|c| c.reauthentication.as_ref())
+            .is_some_and(|ended| ended.reason == SessionEnd::Revoked)
     {
         return Ok(());
     }
-    let same_account = |old: &Client| {
-        old.user_id() == new_client.user_id() && old.homeserver() == new_client.homeserver()
-    };
-    let previous = if let Some(old) = live_previous.filter(&same_account) {
-        Some(old)
-    } else if let Some(creds) = saved {
-        if let Some(session) = &creds.session {
-            let same_user = new_client
-                .user_id()
-                .is_some_and(|id| id.as_str() == session.user_id);
-            let same_server = creds.homeserver.trim_end_matches('/')
-                == new_client.homeserver().as_str().trim_end_matches('/');
-            let path = sqlite_path_for_restore(app, &creds)?;
-            if same_user && same_server && path.exists() {
-                // Use default settings for this source client: do not
-                // bootstrap an identity or create backups using an old token.
-                let config =
-                    crypto_store::config(&app_data_dir(app)?, &path, OpenMode::Existing).await?;
-                let old = client_builder()?
-                    .homeserver_url(&creds.homeserver)
-                    .store_config(config).build().await
-                    .map_err(|e| format!("Could not open your previous encryption keys. The original store has been kept: {}", fmt_error_chain(&e)))?;
-                browser::restore(&old, session, creds.browser.as_ref()).await?;
-                Some(old)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(previous) = previous else {
+
+    let passphrase = Zeroizing::new(format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4()));
+    if let Some(old) = live_previous.filter(|old| {
+        old.user_id() == new_client.user_id()
+            && old.homeserver() == home
+            && old.device_id() != new_client.device_id()
+    }) {
+        let archive = WorkingArchive::new(base)?;
+        return transfer_room_keys_between_clients(&old, new_client, &archive.path, &passphrase)
+            .await
+            .map_err(|e| format!("Could not transfer your previous encryption keys. Your original store has been kept: {e}"));
+    }
+
+    let Some((dir, device)) = previous else {
         return Ok(());
     };
-    let path = app_data_dir(app)?.join(format!("key-transfer-{}.enc", uuid::Uuid::new_v4()));
-    let passphrase = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    let result =
-        transfer_room_keys_between_clients(&previous, new_client, &path, &passphrase).await;
-    let _ = std::fs::remove_file(path);
-    result.map_err(|e| format!("Could not transfer your previous encryption keys. Your original store has been kept: {e}"))
+    let root = crypto_store::session_path(base, dir)?;
+    // A saved login may predate the creation of its first store. A soft
+    // logout, on the other hand, must never silently lose its recovery path.
+    if saved.as_ref().is_some_and(|c| c.reauthentication.is_none()) && !root.exists() {
+        return Ok(());
+    }
+    let store = crypto_store::existing_device(base, &root, meta.user_id.as_str(), device).await?;
+    let sessions = store
+        .get_inbound_group_sessions()
+        .await
+        .map_err(|_| "Could not read the original device's room keys.")?;
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let mut keys = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        keys.push(session.export().await);
+    }
+
+    // Use the SDK's encrypted archive format without restoring an expired
+    // session or starting any network or identity tasks for the source device.
+    let secret = passphrase.clone();
+    let encrypted = tokio::task::spawn_blocking(move || {
+        matrix_sdk_crypto::encrypt_room_key_export(&keys, &secret, 500_000)
+    })
+    .await
+    .map_err(|_| "Room key transfer was interrupted.")?
+    .map_err(|_| "Could not export the original device's room keys.")?;
+    let archive = WorkingArchive::new(base)?;
+    tokio::fs::write(&archive.path, encrypted)
+        .await
+        .map_err(|_| "Could not write the temporary encrypted archive.")?;
+    new_client
+        .encryption()
+        .import_room_keys(archive.path.clone(), &passphrase)
+        .await
+        .map_err(|_| "Could not transfer your previous encryption keys. Your original store has been kept.")?;
+    Ok(())
 }
 
 async fn transfer_room_keys_between_clients(
@@ -755,28 +803,13 @@ fn reusable_login_store(
     homeserver: &str,
     username: &str,
 ) -> Option<(String, String)> {
-    if creds.homeserver.trim_end_matches('/') != homeserver.trim_end_matches('/') {
-        return None;
-    }
-    let (user, device) = match (&creds.reauthentication, &creds.session) {
-        (Some(reauthentication), _) if reauthentication.reason != SessionEnd::Revoked => {
-            (&reauthentication.user_id, &reauthentication.device_id)
-        }
-        (None, Some(session)) => (&session.user_id, &session.device_id),
-        _ => return None,
-    };
+    let (user, device) = creds.reusable_device(homeserver)?;
     let user_id = matrix_sdk::ruma::UserId::parse(user).ok()?;
     let username = username.trim();
     if username != user_id.as_str() && username != user_id.localpart() {
         return None;
     }
-    Some((
-        creds
-            .sqlite_store_dir
-            .clone()
-            .unwrap_or_else(|| "matrix_store".into()),
-        device.clone(),
-    ))
+    Some((creds.store_dir().to_owned(), device.to_owned()))
 }
 
 /// Keep foreground, recovery and background clients on the same privacy and TLS settings.
@@ -1027,7 +1060,14 @@ pub(super) async fn restore_authenticated_client(
         super::account_conversion::check_store_migration(app, home, session).await?;
         progress(app, "Protecting your local encryption store…");
     }
-    let store = crypto_store::config(&base, &root, store_mode).await?;
+    let store = if store_mode == OpenMode::Existing {
+        let crypto = crypto_store::existing_device(
+            &base, &root, &session.user_id, &session.device_id,
+        ).await?;
+        crypto_store::config_with_crypto(&root, crypto).await?
+    } else {
+        crypto_store::config(&base, &root, store_mode).await?
+    };
     let backup_pref = if mode == AccountMode::Matrix {
         super::encryption::fetch_key_backup_preference(home, &session.user_id, &session.access_token).await
     } else {
@@ -1343,12 +1383,7 @@ pub async fn login(
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
     let password = zeroize::Zeroizing::new(password);
-    let previous_credentials = state
-        .reauthentication
-        .lock()
-        .await
-        .clone()
-        .or(read_credentials(&app)?);
+    let previous_credentials = previous_credentials(&state, &app).await?;
     let previous_client = state.client.lock().await.clone();
     let reusable = previous_credentials
         .as_ref()
@@ -1456,7 +1491,9 @@ pub async fn login(
     let client =
         restore_authenticated_client(&app, &homeserver, &session, &rel, mode, OpenMode::Migrate, None)
             .await?;
-    transfer_previous_room_keys(&app, &client, previous_client, previous_credentials).await?;
+    transfer_previous_room_keys(
+        &app_data_dir(&app)?, &client, &rel, previous_client, previous_credentials,
+    ).await?;
     initial_sync(&client).await?;
     if let Some(keys) = &keys {
         progress(&app, "Restoring encrypted history…");
@@ -1600,6 +1637,7 @@ pub async fn restore_session(
             store_dir.into(),
             creds.account_mode,
             reason,
+            creds.browser.clone(),
         );
         *state.reauthentication.lock().await = Some(ended.clone());
         if let Err(error) = remember_session_end(&app, &ended, &session) {
@@ -1866,7 +1904,7 @@ mod encryption_tests {
                 SessionEnd::AccountLocked,
             ] {
                 let record =
-                    ended_credentials(home.into(), &session, "matrix_store".into(), mode, reason);
+                    ended_credentials(home.into(), &session, "matrix_store".into(), mode, reason, None);
                 let serialized = serde_json::to_vec(&record).unwrap();
                 let restored: SavedCredentials = serde_json::from_slice(&serialized).unwrap();
                 assert!(restored.session.is_none());

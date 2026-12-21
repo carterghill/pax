@@ -20,6 +20,79 @@ pub(crate) enum BrowserSession {
     OAuth { client_id: String },
 }
 
+impl BrowserSession {
+    pub(super) fn from_client(client: &Client) -> Self {
+        match client.oauth().client_id() {
+            Some(id) => Self::OAuth {
+                client_id: id.as_str().to_owned(),
+            },
+            None => Self::Sso,
+        }
+    }
+}
+
+enum Authorization {
+    Sso(SavedSession),
+    OAuth { client: Client, store_dir: String },
+}
+
+fn sso_device<'a>(saved: Option<&'a SavedCredentials>, home: &str) -> Option<&'a str> {
+    let creds = saved?;
+    if creds.account_mode != AccountMode::Matrix
+        || creds.reauthentication.is_none()
+        || !matches!(creds.browser, Some(BrowserSession::Sso))
+    {
+        return None;
+    }
+    creds.reusable_device(home).map(|(_, device)| device)
+}
+
+fn sso_store(
+    saved: Option<&SavedCredentials>,
+    home: &str,
+    session: &SavedSession,
+) -> (String, OpenMode) {
+    if let Some(creds) = saved {
+        if creds.account_mode == AccountMode::Matrix
+            && creds.reusable_device(home)
+                == Some((session.user_id.as_str(), session.device_id.as_str()))
+        {
+            return (creds.store_dir().to_owned(), OpenMode::Existing);
+        }
+    }
+    (
+        format!("matrix_sessions/browser_{}", uuid::Uuid::new_v4()),
+        OpenMode::Migrate,
+    )
+}
+
+async fn exchange_sso(
+    home: &str,
+    token: &str,
+    device: Option<&str>,
+) -> Result<SavedSession, String> {
+    let mut body = serde_json::json!({
+        "type": "m.login.token", "token": token, "refresh_token": true,
+        "initial_device_display_name": "Pax",
+    });
+    if let Some(device) = device {
+        body["device_id"] = device.into();
+    }
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Cannot start SSO exchange.")?
+        .post(format!("{home}/_matrix/client/v3/login"))
+        .timeout(Duration::from_secs(30))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "Could not contact the homeserver.")?
+        .error_for_status()
+        .map_err(|_| "The homeserver rejected the SSO token.")?;
+    session_from_response(&response.json().await.map_err(|_| "Invalid SSO response.")?)
+}
+
 pub(crate) async fn restore(
     client: &Client,
     saved: &SavedSession,
@@ -113,7 +186,7 @@ async fn listen(listener: TcpListener, redirect: Url, state: Option<&str>) -> Re
     }
 }
 
-fn open(app: &tauri::AppHandle, url: &Url) -> Result<(), String> {
+pub(crate) fn open(app: &tauri::AppHandle, url: &Url) -> Result<(), String> {
     discovery::https(url.as_str())?;
     app.opener()
         .open_url(url.as_str(), None::<&str>)
@@ -125,8 +198,8 @@ async fn authorize(
     home: &str,
     oauth: bool,
     signup: bool,
-    rel: &str,
-) -> Result<(Client, BrowserSession), String> {
+    saved: Option<&SavedCredentials>,
+) -> Result<Authorization, String> {
     let http = discovery::discovery_http()?;
     let methods = discovery::advertised(&http, home).await?;
     if (oauth && (!methods.oauth || (signup && !methods.oauth_signup))) || (!oauth && !methods.sso)
@@ -142,10 +215,12 @@ async fn authorize(
     let redirect = Url::parse(&format!("http://{addr}/callback/{}", uuid::Uuid::new_v4()))
         .map_err(|_| "Cannot prepare browser sign-in.")?;
     if oauth {
+        // finish_login activates Olm before we know which account the browser selected.
+        // Let the SDK allocate a new device and transfer room keys after authentication.
+        let rel = format!("matrix_sessions/browser_{}", uuid::Uuid::new_v4());
         let base = app_data_dir(app)?;
-        let root = crypto_store::session_path(&base, rel)?;
+        let root = crypto_store::session_path(&base, &rel)?;
         let store = crypto_store::config(&base, &root, OpenMode::Migrate).await?;
-        // finish_login activates the Olm machine. Use the final encrypted store from the start.
         // Leave backup creation to recovery setup until the account preference is known.
         let client = build_client_for_mode(home, store, AccountMode::Matrix, false).await?;
         let mut metadata = ClientMetadata::new(
@@ -175,14 +250,13 @@ async fn authorize(
         auth.finish_login(UrlOrQuery::Url(url))
             .await
             .map_err(|_| "OAuth was cancelled or could not be completed.")?;
-        let client_id = auth
-            .client_id()
-            .ok_or("Missing OAuth client ID.")?
-            .as_str()
-            .to_owned();
+        auth.client_id().ok_or("Missing OAuth client ID.")?;
         let session = SavedSession::from_client(&client)?;
         persist_refreshed_tokens(&client, credentials_path(app)?, &session)?;
-        Ok((client, BrowserSession::OAuth { client_id }))
+        Ok(Authorization::OAuth {
+            client,
+            store_dir: rel,
+        })
     } else {
         let mut url = Url::parse(&format!("{home}/_matrix/client/v3/login/sso/redirect"))
             .map_err(|_| "Invalid SSO URL.")?;
@@ -197,26 +271,9 @@ async fn authorize(
             .ok_or("Missing SSO token.")?
             .1;
         progress(app, "Completing sign-in…");
-        let response = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
-            .build().map_err(|_| "Cannot start SSO exchange.")?
-            .post(format!("{home}/_matrix/client/v3/login"))
-            .timeout(Duration::from_secs(30))
-            .json(&serde_json::json!({"type":"m.login.token","token":token,"refresh_token":true,"initial_device_display_name":"Pax"}))
-            .send().await.map_err(|_| "Could not contact the homeserver.")?
-            .error_for_status().map_err(|_| "The homeserver rejected the SSO token.")?;
-        let session =
-            session_from_response(&response.json().await.map_err(|_| "Invalid SSO response.")?)?;
-        let client = restore_authenticated_client(
-            app,
-            home,
-            &session,
-            rel,
-            AccountMode::Matrix,
-            OpenMode::Migrate,
-            None,
-        )
-        .await?;
-        Ok((client, BrowserSession::Sso))
+        exchange_sso(home, &token, sso_device(saved, home))
+            .await
+            .map(Authorization::Sso)
     }
 }
 
@@ -231,17 +288,35 @@ pub async fn browser_login(
 ) -> Result<String, String> {
     let _operation = state.encryption.operation.lock().await;
     let home = discovery::destination(&homeserver, &state.auth_config)?;
-    let rel = format!("matrix_sessions/browser_{}", uuid::Uuid::new_v4());
-    let (client, method) = tokio::select! {
-        result = authorize(&app, &home, oauth, signup, &rel) => result?,
+    let saved = if signup {
+        None
+    } else {
+        previous_credentials(&state, &app).await?
+    };
+    let authorization = tokio::select! {
+        result = authorize(&app, &home, oauth, signup, saved.as_ref()) => result?,
         _ = interaction::ask(&app, "browser", serde_json::Value::Null) => return Err("Browser sign-in cancelled or timed out.".into()),
     };
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
-    let user = client
-        .user_id()
-        .ok_or("Missing browser account ID.")?
-        .as_str();
+    let user = match &authorization {
+        Authorization::Sso(session) => &session.user_id,
+        Authorization::OAuth { client, .. } => client
+            .user_id()
+            .ok_or("Missing browser account ID.")?
+            .as_str(),
+    };
+    let prior = saved
+        .as_ref()
+        .filter(|c| c.reusable_device(&home).is_some());
+    if let Some(creds) = prior {
+        if creds.reauthentication.is_some() && creds.user_id() != Some(user) {
+            return Err("The browser signed in to a different account. Sign in with the original account to restore your encrypted history.".into());
+        }
+        if creds.user_id() == Some(user) && creds.account_mode == AccountMode::Pax {
+            return Err("This account requires password sign-in.".into());
+        }
+    }
     if pax_auth::read_enrollment(&app, &home, user)?.is_some_and(|e| e.registered || e.ready)
         || super::super::account_conversion::read_journal(&app, &home, user)?
             .is_some_and(|j| !j.record.complete)
@@ -256,13 +331,37 @@ pub async fn browser_login(
         }
     }
     let previous = state.client.lock().await.clone();
-    let saved = read_credentials(&app)?;
     stop_previous_session(&state).await;
-    transfer_previous_room_keys(&app, &client, previous, saved).await?;
+    let (client, rel) = match authorization {
+        Authorization::OAuth { client, store_dir } => (client, store_dir),
+        Authorization::Sso(session) => {
+            let (rel, mode) = sso_store(prior, &home, &session);
+            let client = restore_authenticated_client(
+                &app,
+                &home,
+                &session,
+                &rel,
+                AccountMode::Matrix,
+                mode,
+                None,
+            )
+            .await?;
+            (client, rel)
+        }
+    };
+    if !signup {
+        transfer_previous_room_keys(&app_data_dir(&app)?, &client, &rel, previous, saved).await?;
+    }
     progress(&app, "Loading your conversations…");
     initial_sync(&client).await?;
     if persist_session {
-        save_session(&app, &client, &rel, AccountMode::Matrix, Some(method))?;
+        save_session(
+            &app,
+            &client,
+            &rel,
+            AccountMode::Matrix,
+            Some(BrowserSession::from_client(&client)),
+        )?;
     } else {
         clear_saved_credentials(app.clone())?;
     }
@@ -272,15 +371,255 @@ pub async fn browser_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::pax_auth::tests::{Server, TestDir, USER};
+    use matrix_sdk::ruma::api::MatrixVersion;
+
+    const ORIGINAL: &str = "matrix_sessions/browser_original";
+
+    fn session(device: &str) -> SavedSession {
+        SavedSession {
+            user_id: USER.into(),
+            device_id: device.into(),
+            access_token: "test-access".into(),
+            refresh_token: Some("test-refresh".into()),
+        }
+    }
+
+    async fn device(
+        base: &Path,
+        home: &str,
+        rel: &str,
+        method: &BrowserSession,
+        saved: &SavedSession,
+    ) -> Client {
+        let client = client_builder()
+            .unwrap()
+            .homeserver_url(home)
+            .server_versions([MatrixVersion::V1_11])
+            .sqlite_store(base.join(rel), None)
+            .build()
+            .await
+            .unwrap();
+        restore(&client, saved, Some(method)).await.unwrap();
+        client
+    }
+
+    async fn seed_room_key(dir: &TestDir, original: &Client) -> std::path::PathBuf {
+        let fixture = dir.0.join("fixture.enc");
+        std::fs::write(
+            &fixture,
+            include_bytes!("../fixtures/test-room-key-export.txt"),
+        )
+        .unwrap();
+        let result = original
+            .encryption()
+            .import_room_keys(fixture.clone(), "1234")
+            .await
+            .unwrap();
+        assert_eq!(result.imported_count, 1);
+        assert!(!original.encryption().backups().are_enabled().await);
+        fixture
+    }
+
+    #[tokio::test]
+    async fn sso_soft_logout_restores_the_original_device_after_restart() {
+        let dir = TestDir::new();
+        let server = Server::start().await;
+        let session = session("ORIGINAL");
+        let original = device(
+            &dir.0,
+            &server.home,
+            ORIGINAL,
+            &BrowserSession::Sso,
+            &session,
+        )
+        .await;
+        let signing_key = original.encryption().ed25519_key().await.unwrap();
+        let fixture = seed_room_key(&dir, &original).await;
+        let ended = ended_credentials(
+            server.home.clone(),
+            &session,
+            ORIGINAL.into(),
+            AccountMode::Matrix,
+            SessionEnd::SoftLogout,
+            Some(BrowserSession::from_client(&original)),
+        );
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        write_credentials(&path, &ended).unwrap();
+        drop(original);
+        let saved = read_credentials_at(&path).unwrap().unwrap();
+        assert!(saved.session.is_none());
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("test-access") && !content.contains("test-refresh"));
+        server.state.lock().unwrap().route_overrides.insert(
+            ("POST".into(), "/_matrix/client/v3/login".into()),
+            (200, serde_json::json!({"user_id": USER, "device_id": "ORIGINAL", "access_token": "fresh"})),
+        );
+        let response = exchange_sso(
+            &server.home,
+            "login-token",
+            sso_device(Some(&saved), &server.home),
+        )
+        .await
+        .unwrap();
+        {
+            let state = server.state.lock().unwrap();
+            let (_, _, request) = state
+                .requests
+                .iter()
+                .find(|(_, p, _)| p.ends_with("/login"))
+                .unwrap();
+            assert_eq!(request["type"], "m.login.token");
+            assert_eq!(request["device_id"], "ORIGINAL");
+        }
+        let (rel, mode) = sso_store(Some(&saved), &server.home, &response);
+        assert_eq!(rel, ORIGINAL);
+        assert!(mode == OpenMode::Existing);
+        let root = dir.0.join(&rel);
+        let crypto = crypto_store::existing_device(&dir.0, &root, USER, &response.device_id)
+            .await
+            .unwrap();
+        let reopened = client_builder()
+            .unwrap()
+            .homeserver_url(&server.home)
+            .server_versions([MatrixVersion::V1_11])
+            .store_config(
+                crypto_store::config_with_crypto(&root, crypto)
+                    .await
+                    .unwrap(),
+            )
+            .build()
+            .await
+            .unwrap();
+        restore(&reopened, &response, Some(&BrowserSession::Sso))
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.encryption().ed25519_key().await.unwrap(),
+            signing_key
+        );
+        let duplicate = reopened
+            .encryption()
+            .import_room_keys(fixture, "1234")
+            .await
+            .unwrap();
+        assert_eq!((duplicate.total_count, duplicate.imported_count), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn new_browser_device_recovers_local_room_keys_without_a_session_or_backup() {
+        let dir = TestDir::new();
+        let home = "http://127.0.0.1:9";
+        let oauth = BrowserSession::OAuth {
+            client_id: "previous".into(),
+        };
+        let old = session("ORIGINAL");
+        let original = device(&dir.0, home, ORIGINAL, &oauth, &old).await;
+        let fixture = seed_room_key(&dir, &original).await;
+        let ended = ended_credentials(
+            home.into(),
+            &old,
+            ORIGINAL.into(),
+            AccountMode::Matrix,
+            SessionEnd::SoftLogout,
+            Some(BrowserSession::from_client(&original)),
+        );
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        write_credentials(&path, &ended).unwrap();
+        drop(original);
+        let saved = read_credentials_at(&path).unwrap().unwrap();
+        assert!(matches!(saved.browser, Some(BrowserSession::OAuth { .. })));
+        assert!(saved.session.is_none());
+        assert!(sso_device(Some(&saved), home).is_none());
+
+        let new = session("NEW");
+        let method = BrowserSession::OAuth {
+            client_id: "new".into(),
+        };
+        let next = device(&dir.0, home, "new", &method, &new).await;
+        // A missing source must fail for the original account, and must
+        // never even be opened for a different user, server or revoked session.
+        let mut missing = saved.clone();
+        missing.sqlite_store_dir = Some("missing".into());
+        assert!(
+            transfer_previous_room_keys(&dir.0, &next, "new", None, Some(missing.clone()))
+                .await
+                .is_err()
+        );
+        assert!(!dir.0.join("missing").exists());
+        let mut other = missing.clone();
+        other.reauthentication.as_mut().unwrap().user_id = "@bob:example.org".into();
+        let mut revoked = missing.clone();
+        revoked.reauthentication.as_mut().unwrap().reason = SessionEnd::Revoked;
+        missing.homeserver = "https://other.org".into();
+        for excluded in [other, revoked, missing] {
+            transfer_previous_room_keys(&dir.0, &next, "new", None, Some(excluded))
+                .await
+                .unwrap();
+        }
+        let mut wrong = saved.clone();
+        wrong.reauthentication.as_mut().unwrap().device_id = "WRONG".into();
+        assert!(
+            transfer_previous_room_keys(&dir.0, &next, "new", None, Some(wrong))
+                .await
+                .is_err()
+        );
+        transfer_previous_room_keys(&dir.0, &next, "new", None, Some(saved))
+            .await
+            .unwrap();
+        drop(next);
+        let reopened = device(&dir.0, home, "new", &method, &new).await;
+        let duplicate = reopened
+            .encryption()
+            .import_room_keys(fixture, "1234")
+            .await
+            .unwrap();
+        assert_eq!((duplicate.total_count, duplicate.imported_count), (1, 0));
+        assert!(dir.0.join(ORIGINAL).exists());
+        assert!(std::fs::read_dir(&dir.0).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".pax-history-")));
+    }
+
+    #[test]
+    fn browser_store_requires_matching_server_user_and_device_and_excludes_revocation() {
+        let home = "https://example.org";
+        let old = session("ORIGINAL");
+        let ended = |reason| {
+            ended_credentials(
+                format!("{home}/"),
+                &old,
+                ORIGINAL.into(),
+                AccountMode::Matrix,
+                reason,
+                Some(BrowserSession::Sso),
+            )
+        };
+        let saved = ended(SessionEnd::AccountLocked);
+        assert_eq!(sso_device(Some(&saved), home), Some("ORIGINAL"));
+        assert!(sso_device(Some(&saved), "https://other.org").is_none());
+        assert!(sso_device(None, home).is_none());
+        let mut other = old.clone();
+        other.user_id = "@bob:example.org".into();
+        let revoked = ended(SessionEnd::Revoked);
+        assert!(sso_device(Some(&revoked), home).is_none());
+        for (creds, server, response) in [
+            (&saved, "https://other.org", &old),
+            (&saved, home, &other),
+            (&saved, home, &session("NEW")),
+            (&revoked, home, &old),
+        ] {
+            let (rel, mode) = sso_store(Some(creds), server, response);
+            assert_ne!(rel, ORIGINAL);
+            assert!(mode == OpenMode::Migrate);
+        }
+    }
 
     #[tokio::test]
     async fn oauth_and_sso_restore_their_own_token_protocol() {
-        let session = SavedSession {
-            user_id: "@alice:example.org".into(),
-            device_id: "BROWSER".into(),
-            access_token: "test-access".into(),
-            refresh_token: Some("test-refresh".into()),
-        };
+        let session = session("BROWSER");
         for method in [
             BrowserSession::Sso,
             BrowserSession::OAuth {

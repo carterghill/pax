@@ -13,7 +13,7 @@ interface Session {
 }
 
 type PasswordChallenge = { status: "passwordRequired"; session: string | null };
-type SignOutResult = { status: "signedOut" } | PasswordChallenge;
+type SignOutResult = { status: "signedOut" } | { status: "managementOpened" } | PasswordChallenge;
 type Action = { device: Session; kind: "rename" | "signOut" };
 
 function displayName(device: Session) {
@@ -109,6 +109,10 @@ export default function SessionsSettingsPanel({ userId }: { userId: string }) {
       )}
       {action && (
         <SessionDialog action={action} userId={userId} onClose={() => setAction(null)}
+          onManagementOpened={() => {
+            setNotice(`Finish signing out of device ${action.device.deviceId} in your browser, then refresh this list.`);
+            setAction(null);
+          }}
           onComplete={name => {
             const id = action.device.deviceId;
             setSessions(previous => previous && (name === null
@@ -123,10 +127,11 @@ export default function SessionsSettingsPanel({ userId }: { userId: string }) {
   );
 }
 
-function SessionDialog({ action, userId, onClose, onComplete }: {
+function SessionDialog({ action, userId, onClose, onManagementOpened, onComplete }: {
   action: Action;
   userId: string;
   onClose: () => void;
+  onManagementOpened: () => void;
   onComplete: (name: string | null) => void;
 }) {
   const { palette } = useTheme();
@@ -160,7 +165,9 @@ function SessionDialog({ action, userId, onClose, onComplete }: {
       if (result.status === "passwordRequired") {
         if (challenge) setError("Could not verify your password. Please try again.");
         setChallenge(result);
-      } else {
+      } else if (result.status === "managementOpened") {
+        onManagementOpened();
+      } else if (result.status === "signedOut") {
         onComplete(null);
       }
     } catch (cause) {

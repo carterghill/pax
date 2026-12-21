@@ -2,7 +2,12 @@ use std::sync::Arc;
 
 use matrix_sdk::{
     ruma::{
-        api::client::uiaa::{AuthData, AuthType, Dummy, Password, UserIdentifier},
+        api::client::{
+            discovery::get_authorization_server_metadata::v1::{
+                AccountManagementAction, AccountManagementActionData, DeviceDeleteData,
+            },
+            uiaa::{AuthData, AuthType, Dummy, Password, UserIdentifier},
+        },
         MilliSecondsSinceUnixEpoch, OwnedDeviceId,
     },
     Client,
@@ -102,12 +107,14 @@ pub struct PasswordResponse {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum SignOutResult {
     SignedOut,
+    ManagementOpened,
     PasswordRequired { session: Option<String> },
 }
 
 #[tauri::command]
 pub async fn sign_out_session(
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
     expected_user_id: String,
     device_id: OwnedDeviceId,
     verification: Option<PasswordResponse>,
@@ -123,6 +130,7 @@ pub async fn sign_out_session(
         mode,
         &state.http_client,
         &state.auth_config,
+        |url| auth::browser::open(&app, url),
     )
     .await
 }
@@ -134,10 +142,37 @@ async fn sign_out(
     mode: AccountMode,
     http: &reqwest::Client,
     config: &AuthConfig,
+    open: impl FnOnce(&reqwest::Url) -> Result<(), String>,
 ) -> Result<SignOutResult, String> {
     let meta = client.session_meta().ok_or("Missing current session.")?;
     if device_id == meta.device_id {
         return Err("Use Account settings to sign out of this device.".into());
+    }
+
+    // SSO bridges can issue legacy tokens even when the provider manages devices.
+    // Only a server that explicitly lacks OAuth may use legacy deletion.
+    let oauth = client.oauth();
+    match oauth.server_metadata().await {
+        Ok(metadata) => {
+            let url = if metadata
+                .is_account_management_action_supported(&AccountManagementAction::DeviceDelete)
+            {
+                metadata.account_management_url_with_action(
+                    AccountManagementActionData::DeviceDelete(DeviceDeleteData::new(&device_id)),
+                )
+            } else {
+                metadata.account_management_uri
+            }
+            .ok_or("No account management page is available. Contact your provider to sign out this device.")?;
+            open(&url)?;
+            return Ok(SignOutResult::ManagementOpened);
+        }
+        Err(error) if error.is_not_supported() && oauth.client_id().is_none() => {}
+        Err(_) => {
+            return Err(
+                "Could not check how your server manages sessions. Please try again.".into(),
+            )
+        }
     }
 
     let auth = if let Some(response) = verification {

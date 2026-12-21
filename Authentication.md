@@ -309,7 +309,9 @@ An advanced export may provide the actual Matrix credential and standard recover
 
 ### Local persistence
 
-- Preserve the SDK's crypto store across restarts, updates, token refreshes, and soft logout. Reauthenticate a soft-logged-out device using its original device ID and store.
+- Preserve the SDK's crypto store across restarts, updates, token refreshes, and soft logout. After soft logout, keep the homeserver, account, device, store path and sign-in method without the expired tokens. With “Remember me” off, keep this information only in memory.
+- Password and SSO reauthentication request the original device ID. Reopen its store only when the homeserver, full Matrix user ID and device match. During browser reauthentication on the same homeserver, selecting another account stops the attempt and keeps the original sign-in record available for a retry.
+- OAuth starts a new device because the SDK activates encryption before Pax knows which account the browser selected. For OAuth or an SSO exchange that returns a new device, verify the original store's account and device, then transfer its room keys locally before saving the new session. This also works with older soft-logout records that lack a browser method. The new device may still need verification.
 - Discard the device store and its login credentials on confirmed session revocation or explicit sign-out. Recovery on the next device uses the account's encrypted backup or an existing encrypted export.
 - Do not persist the memorable password, derivation master, unlocking key, or unencrypted envelope payload in browser storage, ordinary credentials JSON, setup journals, logs, analytics, or error messages.
 - Perform derivation and recovery-secret handling in the native backend where practical. Clear temporary secret buffers and UI password state when finished.

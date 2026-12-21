@@ -18,7 +18,7 @@ pub struct Methods {
     pub(super) oauth_signup: bool,
 }
 
-pub(super) fn https(value: &str) -> Result<Url, String> {
+pub(crate) fn https(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|_| "Enter a valid HTTPS address.")?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return Err("Use an HTTPS address without credentials.".into());
