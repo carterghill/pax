@@ -6,6 +6,18 @@ import org.junit.Test
 
 class PaxMessagePreviewTest {
     @Test
+    fun noticesAndUntypedBodiesRequireRoomVerification() {
+        val body = mapOf("type" to "m.room.message", "content_body" to "Maintenance")
+        assertEquals(PaxMessagePreview.NoticeCheck.UNKNOWN, PaxMessagePreview.noticeCheck(body))
+        assertEquals(PaxMessagePreview.NoticeCheck.REQUIRED,
+            PaxMessagePreview.noticeCheck(body + ("content_msgtype" to "m.server_notice")))
+        for (type in listOf("m.notice", "m.text")) {
+            assertEquals(PaxMessagePreview.NoticeCheck.ORDINARY,
+                PaxMessagePreview.noticeCheck(body + ("content_msgtype" to type)))
+        }
+    }
+
+    @Test
     fun showsDecryptedTextInPreferenceToPushContent() {
         assertEquals("Lunch?", PaxMessagePreview.notificationBody(true, "Lunch?", "fallback"))
     }

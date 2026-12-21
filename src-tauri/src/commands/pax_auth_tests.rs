@@ -256,6 +256,9 @@ fn respond(s: &mut ServerState, method: &str, path: &str, body: &Value) -> (u16,
         return response.clone();
     }
     let missing = || (404, json!({"errcode":"M_NOT_FOUND", "error":"Missing"}));
+    if method == "PUT" && path.contains("/send/m.room.message/") && body["com.carter.pax.announcement"] == true {
+        return (200, json!({"event_id":"$announcement"}));
+    }
     if let (Some(room), Some(path)) = (
         s.rss_room.as_mut(),
         path.strip_prefix("/_matrix/client/v3/rooms/!test:example.org/"),

@@ -13,6 +13,9 @@ pub(super) fn replacement(
     let Some(Relation::Replacement(repl)) = &event.content.relates_to else {
         return None;
     };
+    if super::announcements::notice_edit(&event.content) {
+        return None;
+    }
     Some(MessageEditPayload {
         room_id: room_id.to_owned(),
         target_event_id: repl.event_id.to_string(),
@@ -27,6 +30,9 @@ pub(super) fn bundled_edit(
     room_id: &str,
     event: &OriginalSyncRoomMessageEvent,
 ) -> Option<MessageEditPayload> {
+    if event.content.msgtype() == super::announcements::SERVER {
+        return None;
+    }
     let edit = event.unsigned.relations.replace.as_deref()?;
     if edit.sender != event.sender {
         return None;

@@ -206,6 +206,9 @@ async fn is_ignored(client: &Client, sender: &UserId) -> bool {
 }
 
 async fn message_push_event(room: &Room, event: &TimelineEvent) -> Option<Value> {
+    if crate::commands::announcements::hidden_preview(room, event).await {
+        return Some(json!({ "kind": "ignore" }));
+    }
     let raw = event.raw();
     let sender = raw.get_field::<OwnedUserId>("sender").ok()??;
     let sender: &UserId = &sender;

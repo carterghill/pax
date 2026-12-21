@@ -1,4 +1,6 @@
-import { Eye, EyeOff, LockKeyhole, Video } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Eye, EyeOff, LockKeyhole, Megaphone, Server, Video } from "lucide-react";
+import { roomAnnouncementRole, type AnnouncementRole } from "../api";
 import type { Message } from "../../../types/matrix";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { MediaViewerOpenPayload } from "../../../components/MediaViewerModal";
@@ -49,6 +51,54 @@ export default function MessageContent(props: MessageContentProps) {
   const source = props.msg.historyRoomId;
   const body = <MessageBody {...props} />;
   return source ? <HistoryMediaScope roomId={source}>{body}</HistoryMediaScope> : body;
+}
+
+const roleLabels = { creator: "Creator", administrator: "Administrator", moderator: "Moderator" };
+
+// Only look up historical power levels for visible, marked messages. Keep a
+// normal text fallback while loading, after edits, and on missing room state.
+function NoticeFrame({ msg, roomId, palette, typography, children }:
+  Pick<MessageContentProps, "msg" | "palette" | "typography"> & { roomId?: string; children: ReactNode }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [role, setRole] = useState<AnnouncementRole | null>(null);
+  const server = msg.notice === "server";
+  const { eventId, sender } = msg;
+  useEffect(() => {
+    if (server || !roomId || !frame.current) return;
+    let active = true;
+    const verify = () => {
+      void roomAnnouncementRole(roomId, eventId, sender).then(value => {
+        if (active) setRole(value);
+      }).catch(() => {});
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      verify();
+      return () => { active = false; };
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        verify();
+      }
+    });
+    observer.observe(frame.current);
+    return () => { active = false; observer.disconnect(); };
+  }, [server, roomId, eventId, sender]);
+
+  const Icon = server ? Server : Megaphone;
+  return <div ref={frame} style={server || role ? {
+    background: palette.bgSecondary, borderInlineStart: `3px solid ${palette.accent}`,
+    borderRadius: 6, padding: "10px 14px", marginBlock: 4, overflowWrap: "anywhere",
+  } : undefined}>
+    {(server || role) && <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap",
+      color: palette.textHeading, fontSize: typography.fontSizeSmall, marginBottom: 6 }}>
+      <Icon size={16} aria-hidden />
+      <strong>{server ? "Server notice" : "Room announcement"}</strong>
+      {role && <span>{roleLabels[role]}</span>}
+      <bdi dir="ltr" style={{ color: palette.textSecondary }}>{sender}</bdi>
+    </div>}
+    {children}
+  </div>;
 }
 
 function MessageBody({
@@ -334,7 +384,7 @@ function MessageBody({
       : msg.body;
   }
 
-  return (
+  const content = (
     <>
       {msg.fileMediaRequest != null && msg.fileMime?.startsWith("audio/") && (
         showMediaPreview ? (
@@ -385,4 +435,7 @@ function MessageBody({
       )}
     </>
   );
+  if (!msg.notice || msg.edited) return content;
+  return <NoticeFrame key={JSON.stringify([roomId, msg.eventId, msg.sender, msg.notice])}
+    roomId={roomId} msg={msg} palette={palette} typography={typography}>{content}</NoticeFrame>;
 }

@@ -107,7 +107,8 @@ impl RssRoom {
             .room
             .add_event_handler(move |event: OriginalSyncRoomMessageEvent| {
                 let sender = messages.clone();
-                let from_bot = event.sender == bot;
+                let from_bot = event.sender == bot
+                    && event.content.msgtype() != crate::commands::announcements::SERVER;
                 async move {
                     if from_bot {
                         if let Some(reply) =

@@ -236,6 +236,26 @@ export function getRoomCanPinMessages(roomId: string): Promise<RoomPinPermission
   return invoke<RoomPinPermission>("get_room_can_pin_messages", { roomId });
 }
 
+export type AnnouncementRole = "creator" | "administrator" | "moderator";
+export interface RoomAnnouncements {
+  role: AnnouncementRole | null;
+  canPin: boolean;
+  canNotify: boolean;
+  serverNotices: PinnedMessagePreview[];
+}
+
+export function getRoomAnnouncements(roomId: string) {
+  return invoke<RoomAnnouncements>("get_room_announcements", { roomId });
+}
+
+export function roomAnnouncementRole(roomId: string, eventId: string, sender: string) {
+  return invoke<AnnouncementRole | null>("room_announcement_role", { roomId, eventId, sender });
+}
+
+export function sendRoomAnnouncement(roomId: string, body: string, notify: boolean, pin: boolean) {
+  return invoke<{ eventId: string; pinFailed: boolean }>("send_room_announcement", { roomId, body, notify, pin });
+}
+
 export function getRoomPinnedEventIds(roomId: string): Promise<string[]> {
   return invoke<string[]>("get_room_pinned_event_ids", { roomId });
 }

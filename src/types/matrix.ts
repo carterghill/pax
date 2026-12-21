@@ -111,6 +111,8 @@ export interface Message {
   historyRoomId?: string;
   /** An encrypted event whose contents are unavailable on this device. */
   decryptionFailed?: boolean;
+  /** A server notice has passed the private tag check. A room candidate still needs a role check. */
+  notice?: "server" | "announcementCandidate";
   membershipNotice?: MembershipNotice;
   directCallNotice?: DirectCallNotice;
   eventId: string;

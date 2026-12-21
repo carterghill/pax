@@ -127,6 +127,24 @@ function renderMessage({
   return { html, choices };
 }
 
+test("only confirmed notices receive special styling and edits lose announcement styling", t => {
+  installStorage(t);
+  const text = { body: "Maintenance", sender: "@admin:example.org", imageMediaRequest: undefined };
+  const render = extra => renderMessage({ message: { ...text, ...extra } }).html;
+  const server = render({ notice: "server" });
+  assert.match(server, /<strong>Server notice<\/strong>/);
+  assert.match(server, /@admin:example.org/);
+  for (const message of [
+    { body: "[Server notice] Maintenance" },
+    { notice: "announcementCandidate", role: "administrator" },
+    { notice: "announcementCandidate", edited: true },
+  ]) {
+    const html = render(message);
+    assert.match(html, /Maintenance/);
+    assert.doesNotMatch(html, /<strong>(Server notice|Room announcement)<\/strong>/);
+  }
+});
+
 test("upgraded history checks each original room for attachments, captions and embeds", (t) => {
   installStorage(t);
   const options = {

@@ -9,6 +9,21 @@ const deleted = { eventId: "$gone", body: "deleted text", reactions: [] };
 const kept = { eventId: "$keep", body: "still here", reactions: [] };
 const snapshot = (...messages) => ({ messages, olderToken: "older", isAtLatest: true });
 
+test("server notices cannot be rewritten or survive tag removal in stale results", () => {
+  const cache = new MessageCache();
+  const official = { eventId: "$notice", sender: "@server:example.org", body: "Capacity", notice: "server" };
+  cache.put(roomA, snapshot(official, kept));
+  cache.edit({ roomId: roomA, sender: official.sender, targetEventId: official.eventId,
+    editEventId: "$replaced", editTimestamp: 20, body: "Other text" });
+  assert.deepEqual(cache.project(roomA, [official]), [official]);
+  cache.serverNoticeTag(roomA, false);
+  assert.deepEqual(cache.get(roomA), snapshot(kept));
+  assert.deepEqual(cache.ingest(roomA, snapshot(official, kept)).messages, [kept]);
+  assert.deepEqual(cache.project(roomB, [official]), [official]);
+  cache.serverNoticeTag(roomA, true);
+  assert.deepEqual(cache.project(roomA, [official]), [official]);
+});
+
 test("reopening an inactive room offline returns a clean snapshot with its pagination intact", () => {
   const cache = new MessageCache();
   cache.put(roomA, snapshot(deleted, kept));

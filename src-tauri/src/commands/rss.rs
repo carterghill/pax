@@ -427,7 +427,8 @@ pub async fn get_rss_feed_status(
                         let target = super::message_display::reply_to_from_message_relation(
                             &reply.content.relates_to,
                         );
-                        if reply.sender.as_str() != status.settings.provider.bot_user_id
+                        if reply.content.msgtype() == super::announcements::SERVER
+                            || reply.sender.as_str() != status.settings.provider.bot_user_id
                             || target.as_ref().map(|target| target.event_id.as_str())
                                 != Some(event_id.as_str())
                         {

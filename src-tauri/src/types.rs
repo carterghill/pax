@@ -185,6 +185,8 @@ pub(crate) const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<crate::commands::announcements::Notice>,
     /// Ciphertext retained as a timeline placeholder; no plaintext was recovered.
     pub decryption_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

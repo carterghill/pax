@@ -183,6 +183,9 @@ async fn show_room(
         feed.remember_commands(&events);
     }
     for event in &events {
+        if crate::commands::announcements::hidden_preview(&room, event).await {
+            continue;
+        }
         if let Some(candidate) = message(event, room.own_user_id(), &ignored) {
             if let Some(feed) = &mut feed {
                 if feed.hides_event(&room, event).await {

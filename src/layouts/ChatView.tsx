@@ -13,6 +13,7 @@ import NavBackButton from "../components/NavBackButton";
 import UserAvatar from "../components/UserAvatar";
 import MessageList, { type MessageListHandle } from "../components/MessageList";
 import PinnedMessagesMenu from "../components/PinnedMessagesMenu";
+import { ActiveServerNotices, AnnouncementButton, useRoomAnnouncements } from "../components/RoomAnnouncements";
 import RoomSearch from "../components/RoomSearch";
 import MessageInput, { type EditingMessageRef, type MessageFileSendBridge } from "../components/MessageInput";
 import UserMenu from "../components/UserMenu";
@@ -209,7 +210,8 @@ export default function ChatView({
 }: ChatViewProps) {
   const isDraft = draftDm != null;
   const activeRoom = room ?? null;
-  const { userIds: ignoredUsers } = useIgnoredUsers();
+  const { userIds: ignoredUsers, revision: ignoreListRevision } = useIgnoredUsers();
+  const announcements = useRoomAnnouncements(isDraft ? null : activeRoom?.id ?? null, ignoreListRevision);
   const draftPeerProfile = useMatrixUserProfile(isDraft && draftDm ? draftDm.peerUserId : null);
 
   const {
@@ -858,6 +860,10 @@ export default function ChatView({
             gap: spacing.unit * 0.5,
             flexShrink: 0,
           }}>
+            {announcements?.role && !activeRoom.upgradePending && (
+              <AnnouncementButton key={activeRoom.id} roomId={activeRoom.id} roomName={activeRoom.name}
+                access={announcements} onPosted={handlePinnedStateChanged} />
+            )}
             {searchToggle}
             <PinnedMessagesMenu
               roomId={activeRoom.id}
@@ -913,6 +919,9 @@ export default function ChatView({
           minHeight: 0,
           backgroundColor: palette.bgPrimary,
         }}>
+          {announcements && <ActiveServerNotices
+            items={announcements.serverNotices.filter(item => !item.senderUserId || !ignoredUsers.has(item.senderUserId))}
+            onSelect={handleSelectPinnedMessage} />}
           {activeRoom.isEncrypted && <RoomIdentityWarnings key={activeRoom.id} roomId={activeRoom.id} accountId={userId} />}
           {unavailable.hasUnavailable && !unavailable.warningIgnored && !initialLoading && <UnavailableMessagesNotice
             acknowledged={unavailable.acknowledged} busy={unavailable.busy} error={unavailable.error} isAtLatest={isAtLatest}

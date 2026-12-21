@@ -1058,7 +1058,8 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         const canDelete = !isHistorical && messageAllowsDelete(msg, userId, redactionPolicy);
         const showReplyButton =
           !isHistorical && allowReply && !msg.decryptionFailed && !msg.eventId.startsWith("local:");
-        const showOverflowMenu = !isHistorical && !msg.decryptionFailed && (canEdit || canDelete || canPinMessages || threadActionAvailable(msg));
+        const canPin = canPinMessages && msg.notice !== "server";
+        const showOverflowMenu = !isHistorical && !msg.decryptionFailed && (canEdit || canDelete || canPin || threadActionAvailable(msg));
         const canReact = !isHistorical && !msg.decryptionFailed && !msg.eventId.startsWith("local:");
         const showHoverActions =
           showReplyButton || canReact || showOverflowMenu;
@@ -1189,7 +1190,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
           menuFixedPos={menu.fixedPos}
           zIndex={MESSAGE_ACTIONS_MENU_Z}
           canEdit={messageAllowsEdit(openMenuMsg, userId)}
-          canPin={canPinMessages}
+          canPin={canPinMessages && openMenuMsg.notice !== "server"}
           isPinned={pinnedSet.has(openMenuMsg.eventId)}
           canDelete={messageAllowsDelete(openMenuMsg, userId, redactionPolicy)}
           hasThread={countReplies(openMenuMsg) > 0 || unreadThreads.has(openMenuMsg.eventId)}

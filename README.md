@@ -82,6 +82,14 @@ To verify a contact, open their profile and choose **Verify**, or select the shi
 
 Encrypted chats show a warning when a member’s known identity changes. If you previously verified that member, Pax pauses encrypted sends until you verify their new identity. Choose **Review** to check their current fingerprint. If the fingerprint differs or you cannot confirm the change, close the dialog and avoid sharing sensitive information. Closing the dialog leaves the warning in place.
 
+## Server notices and room announcements
+
+Pax only shows **Server notice** messages in the room your homeserver designates for your account. Active notices appear in a separate banner above the conversation. Select a notice to jump to it. Ordinary pins and bot messages still work as usual.
+
+In a group room, select the **megaphone** in the header to post a **Room announcement** of up to 4,000 characters. Room creators, administrators and moderators who can send messages have this option. **Pin this announcement** and **Notify everyone with @room** each require the corresponding room permission. Both start unchecked.
+
+Pax checks the sender's room permissions at the time of the post before showing a role badge. An edited announcement or one whose permissions can't be verified appears as a regular message. Other Matrix clients can read the announcement as ordinary text.
+
 ## Room threads
 
 Open a message's three-dot menu and choose **Start thread**. Send the first reply to create the thread. Select the reply count under a message or choose **Open thread** to continue the discussion. The regular **Reply** button keeps replies in the main conversation, except on RSS articles.

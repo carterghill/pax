@@ -251,9 +251,13 @@ export function useMessageUpdates() {
     const unEdit = listen<MessageEditPayload>("room-message-edit", ({ payload }) => {
       sessionCache.edit(payload);
     });
+    const unTag = listen<{ roomId: string; tagged: boolean }>("room-notice-tag", ({ payload }) => {
+      sessionCache.serverNoticeTag(payload.roomId, payload.tagged);
+    });
     return () => {
       void unlisten.then((stop) => stop());
       void unEdit.then((stop) => stop());
+      void unTag.then((stop) => stop());
     };
   }, []);
 }

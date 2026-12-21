@@ -101,6 +101,7 @@ export class MessageCache {
   private revisions = new Map<string, number>();
   private changeListeners = new Set<() => void>();
   private redacted = new Map<string, Set<string>>();
+  private untagged = new Set<string>();
   private listeners = new Set<RedactionListener>();
 
   subscribeChanges = (listener: () => void) => {
@@ -151,7 +152,7 @@ export class MessageCache {
   }
 
   private resolve(roomId: string, message: Message): Message {
-    if (message.sticker || message.membershipNotice || message.directCallNotice || message.decryptionFailed) return message;
+    if (message.notice === "server" || message.sticker || message.membershipNotice || message.directCallNotice || message.decryptionFailed) return message;
     const latest = this.edits.get(roomId)?.latest(message);
     const current = message.edit;
     if (current && !this.isRedacted(roomId, current.eventId) &&
@@ -170,7 +171,10 @@ export class MessageCache {
   }
 
   project(roomId: string, messages: Message[]) {
-    const visible = this.withoutRedacted(roomId, messages);
+    let visible = this.withoutRedacted(roomId, messages);
+    if (this.untagged.has(roomId) && visible.some(m => m.notice === "server")) {
+      visible = visible.filter(m => m.notice !== "server");
+    }
     let next = visible;
     for (let i = 0; i < visible.length; i++) {
       const resolved = this.resolve(roomId, visible[i]);
@@ -184,6 +188,14 @@ export class MessageCache {
   subscribe(listener: RedactionListener) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  }
+
+  serverNoticeTag(roomId: string, tagged: boolean) {
+    if (tagged) this.untagged.delete(roomId);
+    else this.untagged.add(roomId);
+    const cached = this.snapshots.get(roomId);
+    if (cached) cached.messages = this.project(roomId, cached.messages);
+    this.changed(roomId);
   }
 
   redact(roomId: string, eventId: string) {

@@ -178,7 +178,6 @@ fn bracket_label_for_unhandled_matrix_msgtype(msgtype: &str) -> Option<&'static 
         "io.element.effects.space_invaders" => Some("Space invaders"),
         "io.element.effect.hearts" => Some("Hearts"),
         "m.location" => Some("Location"),
-        "m.server_notice" => Some("Server notice"),
         "m.key.verification.request" => Some("Verification"),
         _ => None,
     }

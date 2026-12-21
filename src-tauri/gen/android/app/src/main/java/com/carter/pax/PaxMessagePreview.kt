@@ -25,6 +25,24 @@ internal object PaxMessagePreview {
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    // Gateways can flatten the content or omit its type entirely. A body alone
+    // cannot tell us whether the notice is allowed in the recipient's room.
+    enum class NoticeCheck { REQUIRED, UNKNOWN, ORDINARY }
+
+    fun noticeCheck(data: Map<String, String>): NoticeCheck {
+        if (data["type"] != null && data["type"] != "m.room.message") return NoticeCheck.ORDINARY
+        val content = data["content"]?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val types = listOfNotNull(
+            data["content_msgtype"], data["msgtype"], content?.opt("msgtype") as? String,
+            content?.optJSONObject("m.new_content")?.opt("msgtype") as? String,
+        )
+        return when {
+            "m.server_notice" in types -> NoticeCheck.REQUIRED
+            types.none { it.isNotBlank() } -> NoticeCheck.UNKNOWN
+            else -> NoticeCheck.ORDINARY
+        }
+    }
+
     data class Header(val title: String, val subText: String?)
 
     fun header(sender: String?, room: String?, isDirect: Boolean?): Header {

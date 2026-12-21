@@ -197,14 +197,17 @@ mod tests {
         assert_eq!(notification_sender_label(&room, &sam1).await, SAM1);
 
         // 2. Sync full member list with colliding joined names ("Sam" + "Sam").
-        let members_path = format!("/_matrix/client/v3/rooms/{}/members", "%21notify%3Aexample.org");
-        let joined_collision = vec![
+        let members_path = format!("/_matrix/client/v3/rooms/{ROOM}/members");
+        let mut joined_collision = vec![
             member_event(USER, "Alice", "join", "$m_me"),
             member_event(SAM1, "Sam", "join", "$m_sam1"),
             member_event(SAM2, "Sam", "join", "$m_sam2"),
         ];
+        for member in &mut joined_collision {
+            member["room_id"] = json!(ROOM);
+        }
         server.state.lock().unwrap().route_overrides.insert(
-            ("GET".into(), members_path.clone()),
+            ("GET".into(), members_path),
             (200, json!({ "chunk": joined_collision })),
         );
         room.sync_members().await.unwrap();

@@ -59,6 +59,7 @@ use crate::types::{
 };
 use crate::AppState;
 
+use super::announcements::{self, Notice};
 use super::ignored_users::{hides_event, IgnoredUserIds};
 use super::message_display::{
     extract_message_display, membership_notice,
@@ -158,6 +159,7 @@ pub(super) fn unavailable_message(raw: &serde_json::value::RawValue) -> Option<M
         .to_string();
     let sender = UserId::parse(event["sender"].as_str()?).ok()?.to_string();
     Some(MessageInfo {
+        notice: None,
         decryption_failed: true,
         membership_notice: None,
         direct_call_notice: None,
@@ -444,6 +446,7 @@ fn collect_reactions_and_redactions(
 }
 
 struct RawMsg {
+    notice: Option<Notice>,
     position: usize,
     event_id: String,
     sender: OwnedUserId,
@@ -456,8 +459,9 @@ struct RawMsg {
 }
 
 impl RawMsg {
-    fn message(position: usize, event: OriginalSyncRoomMessageEvent) -> Self {
+    fn message(position: usize, event: OriginalSyncRoomMessageEvent, json: &str) -> Self {
         Self {
+            notice: announcements::classify(&event.content, json),
             position,
             event_id: event.event_id.to_string(),
             sender: event.sender,
@@ -486,6 +490,7 @@ impl RawMsg {
             sender: event.sender,
             timestamp: event.origin_server_ts.0.into(),
             sticker: true,
+            notice: None,
             display: MessageDisplayExtract {
                 body: content.body,
                 image_media_request: serde_json::to_value(request).ok(),
@@ -503,6 +508,7 @@ impl RawMsg {
     async fn from_history(
         position: usize,
         event: AnySyncTimelineEvent,
+        json: &str,
         room: &Room,
         rss: &mut Option<super::rss::activity::Filter>,
         edits: &mut TimelineEdits,
@@ -514,6 +520,9 @@ impl RawMsg {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
                 SyncMessageLikeEvent::Original(event),
             )) => {
+                if !announcements::visible(room, &event.content).await {
+                    return None;
+                }
                 if let Some(filter) = rss {
                     if filter.hides_message(room, &event).await {
                         return None;
@@ -522,7 +531,7 @@ impl RawMsg {
                 if edits.collect(room.room_id().as_str(), &event) {
                     return None;
                 }
-                Some(Self::message(position, event))
+                Some(Self::message(position, event, json))
             }
             _ => None,
         }
@@ -536,10 +545,13 @@ impl RawMsg {
     ) -> MessageInfo {
         let m = self;
         let (display, edit) = match edits {
-            Some(edits) if !m.sticker => edits.resolve(&m.event_id, m.sender.as_str(), m.display),
+            Some(edits) if !m.sticker && m.notice != Some(Notice::Server) => {
+                edits.resolve(&m.event_id, m.sender.as_str(), m.display)
+            }
             _ => (m.display, None),
         };
         MessageInfo {
+            notice: m.notice,
             decryption_failed: false,
             membership_notice: None,
             direct_call_notice: None,
@@ -720,7 +732,9 @@ pub async fn get_messages(
                 continue;
             }
 
-            if let Some(mut msg) = RawMsg::from_history(position, raw, &room, &mut rss, &mut edits).await {
+            if let Some(mut msg) = RawMsg::from_history(
+                position, raw, event.raw().json().get(), &room, &mut rss, &mut edits,
+            ).await {
                 if seen_senders.insert(msg.sender.to_string()) {
                     unique_senders.push(msg.sender.clone());
                 }
@@ -784,7 +798,7 @@ pub async fn get_messages(
     messages.sort_by_key(|(position, message)| (std::cmp::Reverse(message.timestamp), *position));
     let messages: Vec<_> = messages.into_iter().map(|(_, message)| message).collect();
     if messages.iter().any(|message| message.thread_root_id.is_some() || message.thread_summary.is_some()) {
-        state.unread_projection.note_threads(&room).await;
+        state.unread_projection.note_filtered_events(&room).await;
     }
     let elapsed = t0.elapsed();
     let batch = edits.finish(messages);
@@ -1108,7 +1122,9 @@ pub(super) async fn build_message_infos_from_timeline_events(
             continue;
         }
 
-        if let Some(msg) = RawMsg::from_history(position, raw, room, &mut rss, &mut edits).await {
+        if let Some(msg) = RawMsg::from_history(
+            position, raw, event.raw().json().get(), room, &mut rss, &mut edits,
+        ).await {
             if seen_senders.insert(msg.sender.to_string()) {
                 unique_senders.push(msg.sender.clone());
             }
@@ -1180,9 +1196,20 @@ pub async fn get_pinned_message_previews(
 ) -> Result<Vec<PinnedMessagePreview>, String> {
     let client = get_client(&state).await?;
     let room = resolve_room(&client, &room_id)?;
-    let ids = current_pinned_event_ids(&room).await?;
     let ignored = state.ignored_users.users(&client).await;
-    let mut rss = super::rss::activity::Filter::for_room(&room).await;
+    pinned_previews(&room, &ignored, false).await
+}
+
+pub(super) async fn pinned_previews(
+    room: &Room,
+    ignored: &IgnoredUserIds,
+    only_server: bool,
+) -> Result<Vec<PinnedMessagePreview>, String> {
+    if only_server && !announcements::server_room(room).await {
+        return Ok(Vec::new());
+    }
+    let ids = current_pinned_event_ids(room).await?;
+    let mut rss = super::rss::activity::Filter::for_room(room).await;
 
     let mut out = Vec::new();
     for id in ids {
@@ -1192,6 +1219,7 @@ pub async fn get_pinned_message_previews(
         };
         let ev = match room.load_or_fetch_event(&eid, None).await {
             Ok(e) => e,
+            Err(_) if only_server => continue,
             Err(_) => {
                 out.push(PinnedMessagePreview {
                     event_id: id.to_string(),
@@ -1203,11 +1231,18 @@ pub async fn get_pinned_message_previews(
             }
         };
 
-        if hides_event(&ignored, ev.raw()) {
+        if hides_event(ignored, ev.raw()) {
+            continue;
+        }
+        // Never expose an invalid or misplaced notice as an ordinary pin.
+        let notice = ev.raw().get_field::<serde_json::Value>("content").ok().flatten()
+            .is_some_and(|content| announcements::server_content(&content));
+        if only_server != notice {
             continue;
         }
         let raw: AnySyncTimelineEvent = match ev.kind.raw().deserialize() {
             Ok(r) => r,
+            Err(_) if only_server => continue,
             Err(_) => {
                 out.push(PinnedMessagePreview {
                     event_id: id.to_string(),
@@ -1219,6 +1254,13 @@ pub async fn get_pinned_message_previews(
             }
         };
 
+        if only_server && !matches!(&raw,
+            AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                SyncMessageLikeEvent::Original(o)
+            )) if o.content.msgtype() == announcements::SERVER && !announcements::notice_edit(&o.content)
+        ) {
+            continue;
+        }
         let (sender, preview) = match raw {
             AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(msg)) => {
                 match msg {
@@ -1227,7 +1269,7 @@ pub async fn get_pinned_message_previews(
                     }
                     SyncMessageLikeEvent::Original(o) => {
                         if let Some(filter) = &mut rss {
-                            if filter.hides_message(&room, &o).await {
+                            if filter.hides_message(room, &o).await {
                                 continue;
                             }
                         }
@@ -1237,7 +1279,7 @@ pub async fn get_pinned_message_previews(
                         if let Some(t) = &ext.unsupported_matrix_msgtype {
                             preview_base = format!("{preview_base} · {t}");
                         }
-                        let preview = if preview_base.chars().count() > 120 {
+                        let preview = if !only_server && preview_base.chars().count() > 120 {
                             format!("{}…", preview_base.chars().take(120).collect::<String>())
                         } else {
                             preview_base
@@ -1704,6 +1746,7 @@ fn register_room_message_handler(
 ) {
     let deliver = {
         let publish = publish.clone();
+        let projection = projection.clone();
         move |msg: RawMsg, room: Room, article_root: Option<OwnedEventId>| {
             let publish = publish.clone();
             let projection = projection.clone();
@@ -1717,7 +1760,7 @@ fn register_room_message_handler(
                     let root = msg.thread_root_id.as_deref()
                         .or_else(|| article_root.as_ref().map(|id| id.as_str()));
                     if let Some(root) = root {
-                        projection.note_threads(&room).await;
+                        projection.note_filtered_events(&room).await;
                         publish(RoomMessageUpdate::ThreadReply(serde_json::json!({
                             "roomId": room_id, "userId": own, "rootId": root,
                             "eventId": msg.event_id, "timestamp": msg.timestamp,
@@ -1770,12 +1813,17 @@ fn register_room_message_handler(
             }
         });
     }
-    handlers.add(move |ev: OriginalSyncRoomMessageEvent, room: Room| {
+    handlers.add(move |ev: OriginalSyncRoomMessageEvent, room: Room, raw: matrix_sdk::event_handler::RawEvent| {
         let publish = publish.clone();
         let deliver = deliver.clone();
         let ignored = ignored.clone();
+        let projection = projection.clone();
         async move {
             if ignored.users(&room.client()).await.contains(&ev.sender) {
+                return;
+            }
+            if !announcements::visible(&room, &ev.content).await {
+                projection.note_filtered_events(&room).await;
                 return;
             }
             let mut rss = super::rss::activity::live_filter(&room, &ev).await;
@@ -1804,7 +1852,7 @@ fn register_room_message_handler(
                     ).await.ok().flatten(),
                 _ => None,
             };
-            deliver(RawMsg::message(0, ev), room, article_root).await;
+            deliver(RawMsg::message(0, ev, raw.0.get()), room, article_root).await;
         }
     });
 }
@@ -2057,6 +2105,7 @@ pub async fn start_sync(
                 let event_type = event.event_type();
                 let is_room_state = event.state_key().is_empty();
                 let feed_changed = is_room_state && event_type == feed_event;
+                let pins_changed = is_room_state && event_type == StateEventType::RoomPinnedEvents;
                 let call_permissions_changed = is_room_state && matches!(
                     event_type,
                     StateEventType::RoomPowerLevels | StateEventType::RoomEncryption
@@ -2071,6 +2120,9 @@ pub async fn start_sync(
                             | StateEventType::RoomTombstone
                     );
                 async move {
+                    if call_permissions_changed || pins_changed {
+                        let _ = app.emit("room-announcements-changed", room.room_id().as_str());
+                    }
                     if call_permissions_changed {
                         let _ = app.emit("room-call-permissions-changed", room.room_id().as_str());
                     }
@@ -2359,6 +2411,11 @@ pub async fn start_sync(
                         return;
                     };
                     let content = &event["content"];
+                    if event["type"] == "m.tag" {
+                        let _ = app.emit("room-notice-tag", serde_json::json!({
+                            "roomId": room.room_id(), "tagged": announcements::server_room(&room).await
+                        }));
+                    }
                     if event["type"] == "com.carter.pax.unavailable_messages"
                         && content["roomId"].as_str() == Some(room.room_id().as_str())
                         && content["userId"].as_str() == room.client().user_id().map(|u| u.as_str())

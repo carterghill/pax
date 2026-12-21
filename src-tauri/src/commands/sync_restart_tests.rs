@@ -163,6 +163,54 @@ async fn room_thread_sync_delivers_the_reply_without_counting_it_as_main_chat() 
 }
 
 #[tokio::test]
+async fn live_notices_require_the_room_tag_and_announcement_markers_are_only_hints() {
+    let server = Server::start().await;
+    server.state.lock().unwrap().joined_test_room = true;
+    let dir = TestDir::new();
+    let sdk = client(&server.home, &dir.0, SavedSession {
+        user_id: USER.into(), device_id: "ONE".into(), access_token: "one".into(), refresh_token: None,
+    }).await;
+    let avatars = Arc::new(crate::avatars::AvatarService::new(Arc::new(
+        crate::file_cache::FileCache::new(),
+    )));
+    let raw: RawUnreadMessageCounts = Default::default();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handlers = SyncHandlers::new(&sdk);
+    register_room_message_handler(
+        &mut handlers, avatars, raw.clone(), Arc::default(), Arc::default(), Arc::default(),
+        move |update| { tx.send(update).ok(); },
+    );
+    for (id, tagged, content, expected) in [
+        ("outside", false, json!({"msgtype":"m.server_notice","body":"Hidden",
+            "server_notice_type":"m.server_notice.usage_limit_reached"}), None),
+        ("marked", false, json!({"msgtype":"m.text","body":"Hello","com.carter.pax.announcement":true,
+            "role":"administrator"}), Some(Notice::AnnouncementCandidate)),
+        ("inside", true, json!({"msgtype":"m.server_notice","body":"Server limit",
+            "server_notice_type":"m.server_notice.usage_limit_reached"}), Some(Notice::Server)),
+    ] {
+        let tags = if tagged { json!({"m.server_notice":{}}) } else { json!({}) };
+        server.state.lock().unwrap().route_overrides.insert(
+            ("GET".into(), "/_matrix/client/v3/sync".into()),
+            (200, json!({"next_batch":id,"rooms":{"join":{"!test:example.org":{
+                "account_data":{"events":[{"type":"m.tag","content":{"tags":tags}}]},
+                "timeline":{"events":[{"type":"m.room.message","sender":"@bob:example.org",
+                    "event_id":format!("${id}"),"origin_server_ts":100,"content":content}]}
+            }}}})),
+        );
+        sdk.sync_once(Default::default()).await.unwrap();
+        if expected.is_none() {
+            assert!(raw.lock().await.is_empty());
+        } else {
+            let RoomMessageUpdate::Message(update) = rx.try_recv().unwrap() else {
+                panic!("expected a message");
+            };
+            assert_eq!(update.message.notice, expected);
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
 async fn sticker_sync_and_history_show_the_same_media_and_reply() {
     let server = Server::start().await;
     server.state.lock().unwrap().joined_test_room = true;

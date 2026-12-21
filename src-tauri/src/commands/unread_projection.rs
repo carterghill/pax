@@ -187,7 +187,7 @@ async fn scan_unread(
             if handled_call {
                 scan.contains_handled_call = true;
                 scan.hidden.count(&event);
-            } else if is_thread_reply(&event) {
+            } else if is_thread_reply(&event) || super::announcements::hidden_preview(room, &event).await {
                 scan.hidden.count(&event);
             } else if let Some(filter) = &mut rss {
                 let in_thread = match super::rss::activity::original_message(&event) {
@@ -226,7 +226,7 @@ struct RoomUnreadProjection {
     handled_calls: VecDeque<String>,
     loaded_handled_calls: bool,
     inspect_calls: bool,
-    has_threads: bool,
+    has_filtered_events: bool,
     cached: Option<CachedUnread>,
 }
 
@@ -264,12 +264,12 @@ fn remember_call(calls: &mut VecDeque<String>, call_id: &str) {
 }
 
 impl UnreadProjectionCache {
-    // Keep the normal, scan-free path for rooms without thread activity.
-    pub(crate) async fn note_threads(&self, room: &Room) {
+    // Keep the scan-free path for rooms without thread activity or hidden notices.
+    pub(crate) async fn note_filtered_events(&self, room: &Room) {
         let mut rooms = self.rooms.lock().await;
         let entry = rooms.entry(room.room_id().to_owned()).or_default();
-        if !entry.has_threads {
-            entry.has_threads = true;
+        if !entry.has_filtered_events {
+            entry.has_filtered_events = true;
             entry.cached = None;
         }
     }
@@ -370,7 +370,7 @@ impl UnreadProjectionCache {
             return base;
         }
         self.load_handled_calls(room).await;
-        let (result, handled_calls, has_threads) = {
+        let (result, handled_calls, has_filtered_events) = {
             let mut rooms = self.rooms.lock().await;
             let entry = rooms.entry(room.room_id().to_owned()).or_default();
             if entry
@@ -391,13 +391,13 @@ impl UnreadProjectionCache {
                 } else {
                     VecDeque::new()
                 },
-                entry.has_threads,
+                entry.has_filtered_events,
             )
         };
         result
             .get_or_init(|| async {
                 let rss = RssFilter::for_room(room).await;
-                if !has_threads && rss.is_none() && handled_calls.is_empty() {
+                if !has_filtered_events && rss.is_none() && handled_calls.is_empty() {
                     return base;
                 }
                 let attempt = tokio::time::timeout(Duration::from_secs(4), async {

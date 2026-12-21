@@ -73,7 +73,10 @@ class PaxFCMService : FirebaseMessagingService() {
 
         val directCallEvent = type == "com.carter.pax.direct_call" || type?.startsWith("m.call.") == true ||
             type in setOf("org.matrix.msc4075.rtc.notification", "m.rtc.notification", "org.matrix.msc4310.rtc.decline", "m.rtc.decline", "com.carter.pax.rtc.answer")
-        val payloadPreview = PaxMessagePreview.payloadBody(data)
+        val noticeCheck = PaxMessagePreview.noticeCheck(data)
+        val payloadPreview = if (noticeCheck == PaxMessagePreview.NoticeCheck.ORDINARY) {
+            PaxMessagePreview.payloadBody(data)
+        } else null
         var resolvedPreview: String? = null
         val inspectEvent = directCallEvent || type == "m.room.encrypted" || type == null ||
             (type == "m.room.message" && payloadPreview == null)
@@ -123,6 +126,8 @@ class PaxFCMService : FirebaseMessagingService() {
             }
         }
         if (directCallEvent || PaxCallNotifications.hasSeenRing(this, eventId)) return
+        // A room lookup alone does not authorize a plaintext notice preview.
+        if (noticeCheck == PaxMessagePreview.NoticeCheck.REQUIRED && kind != "message") return
 
         val header = PaxMessagePreview.header(senderName, roomName ?: roomAlias, isDirect)
         val body = PaxMessagePreview.notificationBody(

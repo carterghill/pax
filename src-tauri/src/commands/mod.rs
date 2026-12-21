@@ -1,3 +1,4 @@
+pub mod announcements;
 pub mod auth;
 pub mod account_conversion;
 pub mod call_policy;

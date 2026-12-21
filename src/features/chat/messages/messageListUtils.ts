@@ -146,12 +146,11 @@ const NON_EDITABLE_BRACKET_PREFIXES = [
   "[Space invaders]",
   "[Hearts]",
   "[Location]",
-  "[Server notice]",
   "[Verification]",
 ] as const;
 
 export function messageAllowsEdit(msg: Message, userId: string): boolean {
-  if (msg.decryptionFailed || isTimelineNotice(msg)) return false;
+  if (msg.decryptionFailed || msg.notice || isTimelineNotice(msg)) return false;
   if (msg.eventId.startsWith("local:")) return false;
   if (msg.sender !== userId) return false;
   if (msg.imageMediaRequest != null) return false;
