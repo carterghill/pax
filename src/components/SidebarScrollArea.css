@@ -1,0 +1,53 @@
+.sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.sidebar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.sidebar-scroll-track {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 1;
+}
+
+.sidebar-scroll-thumb {
+  position: absolute;
+  right: 0;
+  width: 10px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 18%) padding-box;
+  touch-action: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.sidebar-scroll-thumb.scrolling,
+.sidebar-scroll-thumb:active {
+  opacity: 1;
+  transition-duration: 80ms;
+}
+
+@media (hover: hover) {
+  .sidebar-scroll:hover .sidebar-scroll-thumb {
+    opacity: 1;
+    transition-duration: 80ms;
+  }
+}
+
+.sidebar-scroll-thumb:is(:hover, :active) {
+  background-color: rgb(255 255 255 / 32%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-scroll .sidebar-scroll-thumb {
+    transition: none;
+  }
+}

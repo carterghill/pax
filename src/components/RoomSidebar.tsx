@@ -1,3 +1,4 @@
+import SidebarScrollArea from "./SidebarScrollArea";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { clearRoomNotification } from "../features/chat/api";
@@ -1185,7 +1186,7 @@ export default function RoomSidebar({
           </button>
         ) : null}
       </div>
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: spacing.unit * 2 }}>
+      <SidebarScrollArea padding={spacing.unit * 2}>
         <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
         {discoverMode && (
           <div style={{ display: "flex", flexDirection: "column" }}>
@@ -1711,7 +1712,7 @@ export default function RoomSidebar({
             No rooms in this space
           </div>
         )}
-      </div>
+      </SidebarScrollArea>
 
       {/* Active call + user status at bottom */}
       <div style={{ flexShrink: 0 }}>
