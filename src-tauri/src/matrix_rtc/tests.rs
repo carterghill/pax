@@ -24,6 +24,92 @@ fn parse(v: &Value) -> Entry {
 }
 
 #[test]
+fn transport_identifiers_are_checked_in_both_lists() {
+    let max = format!("a.{}", "x".repeat(253));
+    let too_long = format!("{max}x");
+    for (name, valid) in [
+        ("com.example.video_2-low", true),
+        ("m.future", true),
+        ("a", true),
+        (max.as_str(), true),
+        (too_long.as_str(), false),
+        ("", false),
+        ("123.invalid", false),
+        (".example", false),
+        ("_example.video", false),
+        ("example.BAD TYPE", false),
+        ("example.X", false),
+        ("example.x y", false),
+        ("example.x/y", false),
+        ("example.é", false),
+    ] {
+        for transports in [
+            json!({"published":[{"type":name}]}),
+            json!({"can_subscribe":[TRANSPORT, name]}),
+        ] {
+            let mut event = membership("$event", 100, true);
+            event["content"]["transports"] = transports;
+            let entry = parse(&event);
+            assert_eq!(entry.joined, valid, "{event}");
+            assert!(entry.focus.is_none());
+        }
+    }
+}
+
+#[test]
+fn validate_every_transport_before_selecting_the_first_supported_one() {
+    let mut event = membership("$event", 100, true);
+    event["content"].as_object_mut().unwrap().remove("transports");
+    assert!(parse(&event).joined);
+    let first = json!({"type":TRANSPORT,"url":"wss://first.example.org"});
+    let second = json!({"type":TRANSPORT,"url":"wss://second.example.org"});
+    event["content"]["transports"] = json!({
+        "published":[{"type":"org.example.future","extension":true},first,second],
+        "can_subscribe":["org.example.future",TRANSPORT],
+    });
+    let entry = parse(&event);
+    assert!(entry.joined);
+    assert_eq!(entry.focus.unwrap().url, "wss://first.example.org");
+
+    for malformed in [
+        Value::Null,
+        json!([]),
+        json!({"published":{}}),
+        json!({"published":[first,{}]}),
+        json!({"published":[first,{"type":3}]}),
+        json!({"published":[first,{"type":"example.BAD TYPE"}]}),
+        json!({"published":[first,{"type":TRANSPORT,"url":"http://invalid.example.org"}]}),
+        json!({"published":[first],"can_subscribe":null}),
+        json!({"published":[first],"can_subscribe":[TRANSPORT,42]}),
+        json!({"published":[first],"can_subscribe":["123.invalid"]}),
+    ] {
+        event["content"]["transports"] = malformed;
+        let entry = parse(&event);
+        assert!(!entry.joined && entry.focus.is_none(), "{event}");
+    }
+}
+
+#[test]
+fn old_cached_joins_need_revalidation_without_losing_expiry_or_redactions() {
+    let event = membership("$cached", 100, true);
+    let mut legacy = serde_json::to_value(parse(&event)).unwrap();
+    legacy.as_object_mut().unwrap().remove("validated_join");
+    legacy["joined"] = json!(true);
+    legacy["expires"] = json!(1000);
+    let mut map = Map::default();
+    map.insert(serde_json::from_value(legacy).unwrap());
+    assert!(!map.entries[0].joined);
+    map.insert(parse(&membership("$older", 99, true)));
+    assert!(!map.entries[0].joined);
+    map.insert(parse(&event));
+    assert!(map.entries[0].joined);
+    assert_eq!(map.entries[0].expires, 1000);
+    map.redact("$cached");
+    map.insert(parse(&event));
+    assert!(!map.entries[0].joined);
+}
+
+#[test]
 fn ephemeral_map_uses_intended_expiry_then_event_id_and_local_remaining_time() {
     let mut map = Map::default();
     let a = membership("$a", 200, true);
@@ -125,6 +211,47 @@ async fn client(server: &Server, dir: &TestDir) -> Client {
         },
     )
     .await
+}
+
+#[tokio::test]
+async fn malformed_replacement_removes_call_presence_and_cannot_authorize_a_ring() {
+    let server = Server::start().await;
+    let dir = TestDir::new();
+    let client = client(&server, &dir).await;
+    let mut cursor = SpaceChildSync::default();
+    let mut data = room_state();
+    let original = membership("$original", 100, true);
+    data["sticky"] = json!({"events":[original]});
+    sync(&server, "one", data);
+    cursor.sync_once(&client, Default::default()).await.unwrap();
+    let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+    assert_eq!(members(&room).await.unwrap().len(), 1);
+
+    let mut invalid = membership("$invalid", 101, true);
+    invalid["content"]["transports"]["published"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"example.BAD TYPE"}));
+    let mut update = room_state();
+    update["sticky"] = json!({"events":[invalid,original]});
+    sync(&server, "two", update);
+    cursor.sync_once(&client, Default::default()).await.unwrap();
+    assert!(members(&room).await.unwrap().is_empty());
+    let (users, _) = crate::voice_presence::active_call_users(&room).await.unwrap();
+    assert!(users.is_empty());
+    let bob = UserId::parse(BOB).unwrap();
+    for id in ["$invalid", "$original"] {
+        assert!(!pushed_membership(&room, &bob, id).await);
+    }
+
+    let mut next = membership("$rejoined", 102, true);
+    next["content"]["transports"] = json!({"published":[{"type":"org.example.future"}]});
+    sync(&server, "three", json!({"timeline":{"events":[next]}}));
+    cursor.sync_once(&client, Default::default()).await.unwrap();
+    let active = members(&room).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].event_id, "$rejoined");
+    assert!(active[0].focus.is_none());
 }
 
 #[tokio::test]
@@ -298,12 +425,27 @@ async fn megolm_sticky_roundtrip_binds_to_the_encrypting_device_and_rejects_plai
     wire["sender"] = json!(USER);
     wire["type"] = json!("m.room.encrypted");
     wire["content"] = encrypted;
+    // A second, encrypted membership from the same device must also pass
+    // validation after decryption before it can appear in the recipient list.
+    let mut malformed = session.content(None);
+    malformed["sticky_key"] = json!("second");
+    malformed["member"]["id"] = json!("second");
+    malformed["transports"]["can_subscribe"] = json!([TRANSPORT, "example.BAD TYPE"]);
+    let txn = TransactionId::new();
+    let send = room.send_raw(MEMBER, malformed).with_transaction_id(&txn);
+    send_message_event::v3::sticky(txn, LEASE_MS, send)
+        .await
+        .unwrap();
+    let mut invalid = wire.clone();
+    invalid["event_id"] = json!("$invalid");
+    invalid["content"] = server.state.lock().unwrap().sticky_sends[1].1.clone();
+    assert_eq!(invalid["content"]["algorithm"], "m.megolm.v1.aes-sha2");
     let mut plaintext = membership("$plain", 101, true);
     plaintext["sender"] = json!(USER);
     sync(
         &server,
         "second",
-        json!({"sticky":{"events":[wire,plaintext]}}),
+        json!({"sticky":{"events":[wire,invalid,plaintext]}}),
     );
     cursor.sync_once(&client, Default::default()).await.unwrap();
     let list = members(&room).await.unwrap();

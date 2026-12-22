@@ -116,6 +116,54 @@ fn transport(v: &Value, default: &str) -> Option<Focus> {
     })
 }
 
+// Matrix's Common Namespaced Identifier Grammar recommends reverse DNS for
+// extensions. Enforce the required syntax even for types we don't recognize.
+fn valid_transport_type(name: &str) -> bool {
+    name.len() <= 255
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
+}
+
+// A valid join may publish no transport we support. Validate the entire
+// advertisement before using even the first LiveKit focus.
+fn parse_join(content: &Value, id: &str, server: &str) -> Result<Option<Focus>, ()> {
+    if content["slot_id"] != SLOT
+        || content["member"]["membership"] != "join"
+        || content["member"]["id"] != id
+        || content["application"]["type"] != "m.call"
+        || content.get("leave_reason").is_some()
+    {
+        return Err(());
+    }
+    let Some(transports) = content.get("transports") else {
+        return Ok(None);
+    };
+    let transports = transports.as_object().ok_or(())?;
+    if let Some(subscribe) = transports.get("can_subscribe") {
+        for name in subscribe.as_array().ok_or(())? {
+            if !valid_transport_type(name.as_str().ok_or(())?) {
+                return Err(());
+            }
+        }
+    }
+    let mut focus = None;
+    if let Some(published) = transports.get("published") {
+        for item in published.as_array().ok_or(())? {
+            let name = item["type"].as_str().ok_or(())?;
+            if !valid_transport_type(name) {
+                return Err(());
+            }
+            if name == TRANSPORT {
+                let candidate = transport(item, server).ok_or(())?;
+                focus.get_or_insert(candidate);
+            }
+        }
+    }
+    Ok(focus)
+}
+
 // Store the resolved membership metadata alongside this account's sync cursor.
 // No JWTs, Olm plaintexts, or media keys are persisted. An invalid replacement
 // still wins the map collision and prevents an older join from resurfacing.
@@ -130,6 +178,9 @@ pub struct Entry {
     pub curve: Option<String>,
     pub device: Option<String>,
     pub focus: Option<Focus>,
+    // Old entries lack the transport list needed for revalidation. Keep their
+    // collision ordering, but require a fresh event before counting them.
+    #[serde(default, rename = "validated_join")]
     joined: bool,
 }
 impl Entry {
@@ -145,32 +196,7 @@ impl Entry {
         if duration == 0 || remaining == 0 || wire.get("state_key").is_some() {
             return None;
         }
-        let transports = &content["transports"];
-        let published = transports.get("published");
-        let subscribe = transports.get("can_subscribe");
-        let joined = content["slot_id"] == SLOT
-            && content["member"]["membership"] == "join"
-            && content["member"]["id"] == id
-            && content["application"]["type"] == "m.call"
-            && content.get("leave_reason").is_none()
-            && content.get("transports").is_none_or(Value::is_object)
-            && subscribe
-                .is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
-            && published.is_none_or(|v| {
-                v.as_array().is_some_and(|a| {
-                    a.iter().all(|t| {
-                        t["type"].as_str().is_some_and(|name| {
-                            name.contains('.')
-                                && (name != TRANSPORT
-                                    || transport(t, sender.server_name().as_str()).is_some())
-                        })
-                    })
-                })
-            });
-        let focus = published.and_then(Value::as_array).and_then(|a| {
-            a.iter()
-                .find_map(|v| transport(v, sender.server_name().as_str()))
-        });
+        let join = parse_join(content, id, sender.server_name().as_str());
         Some(Self {
             sender: sender.to_string(),
             id: id.into(),
@@ -179,8 +205,8 @@ impl Entry {
             intended_end: timestamp.saturating_add(duration),
             expires: received.saturating_add(remaining),
             curve,
-            focus,
-            joined,
+            joined: join.is_ok(),
+            focus: join.ok().flatten(),
             device: content["org.pax.device_id"].as_str().map(str::to_owned),
         })
     }
@@ -244,7 +270,9 @@ impl Map {
             .find(|old| old.sender == entry.sender && old.id == entry.id)
         {
             if old.event_id == entry.event_id {
-                old.expires = old.expires.min(entry.expires);
+                // Revalidate replayed events without extending their lifetime.
+                entry.expires = old.expires.min(entry.expires);
+                *old = entry;
             } else if (entry.intended_end, &entry.event_id) > (old.intended_end, &old.event_id) {
                 *old = entry;
             }
