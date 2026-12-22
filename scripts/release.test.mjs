@@ -9,6 +9,7 @@ import {
   isHigherVersion,
   normalizeVersionInput,
   parseSemver,
+  promptVersion,
   updateAppleProjectVersion,
   updateCargoLockVersion,
   updateCargoTomlVersion,
@@ -64,6 +65,28 @@ test("parseSemver and normalizeVersionInput handle standard and prerelease versi
   assert.equal(parseSemver("01.2.3"), null);
   assert.equal(parseSemver("1.2"), null);
   assert.equal(parseSemver("not-a-version"), null);
+});
+
+test("promptVersion warns and asks before accepting equal or lower versions", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  for (const version of ["1.0.0", "0.9.0"]) {
+    const answers = [version, "y"];
+    const question = t.mock.fn(() => answers.shift());
+    assert.equal(await promptVersion({ question }, "1.0.0"), version);
+    assert.match(question.mock.calls[1].arguments[0], /anyway\? \[y\/N\]/);
+  }
+  assert.equal(warn.mock.callCount(), 2);
+  assert.match(warn.mock.calls[0].arguments[0], /the same as/);
+  assert.match(warn.mock.calls[1].arguments[0], /lower than/);
+});
+
+test("declining or pressing Enter returns to version entry", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const reply of ["n", ""]) {
+    const answers = ["0.9.0", reply, "1.0.1"];
+    const question = () => answers.shift();
+    assert.equal(await promptVersion({ question }, "1.0.0"), "1.0.1");
+  }
 });
 
 test("isHigherVersion enforces strictly higher SemVer ordering", () => {

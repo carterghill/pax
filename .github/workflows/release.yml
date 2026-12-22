@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -33,6 +33,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Test release tooling
+        run: npm run test:release
 
       - name: Verify updater signing key secret
         env:
@@ -76,7 +79,15 @@ jobs:
 
   build-macos:
     needs: prepare
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: aarch64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -90,12 +101,13 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.arch }}-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: macos-${{ matrix.arch }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -104,10 +116,10 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          PAX_UPDATE_TARGET: darwin-aarch64
+          PAX_UPDATE_TARGET: darwin-${{ matrix.arch }}
         run: |
           npx tauri build \
-            --target aarch64-apple-darwin \
+            --target ${{ matrix.arch }}-apple-darwin \
             --bundles app,dmg \
             --config src-tauri/tauri.release.conf.json \
             -- --locked
@@ -118,15 +130,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-artifacts
-          BUNDLE_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle"
+          BUNDLE_DIR="src-tauri/target/${{ matrix.arch }}-apple-darwin/release/bundle"
 
-          TAR_SRC=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1)
+          shopt -s nullglob
+          archives=("$BUNDLE_DIR"/macos/*.app.tar.gz)
+          images=("$BUNDLE_DIR"/dmg/*.dmg)
+          if (( ${#archives[@]} != 1 || ${#images[@]} != 1 )); then
+            echo "::error::Expected one updater archive and one DMG in $BUNDLE_DIR"
+            exit 1
+          fi
+          TAR_SRC="${archives[0]}"
           SIG_SRC="${TAR_SRC}.sig"
-          DMG_SRC=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+          DMG_SRC="${images[0]}"
 
-          TAR_DST="pax_${VERSION}_aarch64.app.tar.gz"
+          TAR_DST="pax_${VERSION}_${{ matrix.arch }}.app.tar.gz"
           SIG_DST="${TAR_DST}.sig"
-          DMG_DST="pax_${VERSION}_aarch64.dmg"
+          DMG_DST="pax_${VERSION}_${{ matrix.arch }}.dmg"
 
           cp "$TAR_SRC" "release-artifacts/${TAR_DST}"
           cp "$SIG_SRC" "release-artifacts/${SIG_DST}"
@@ -134,8 +153,8 @@ jobs:
 
           node -e '
             const fs = require("fs");
-            fs.writeFileSync("release-artifacts/updater-darwin-aarch64.json", JSON.stringify({
-              target: "darwin-aarch64",
+            fs.writeFileSync("release-artifacts/updater-darwin-${{ matrix.arch }}.json", JSON.stringify({
+              target: "darwin-${{ matrix.arch }}",
               file: process.argv[1],
               sigFile: process.argv[2],
             }, null, 2) + "\n");
@@ -144,7 +163,7 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: artifacts-macos-aarch64
+          name: artifacts-macos-${{ matrix.arch }}
           path: release-artifacts/*
           if-no-files-found: error
 
@@ -247,10 +266,11 @@ jobs:
             }
 
             $bundleDir = "src-tauri/target/$env:RUST_TARGET/$($v.profile)/bundle/nsis"
-            $srcExe = Get-ChildItem -Path $bundleDir -Filter "*-setup.exe" | Select-Object -First 1
-            if (-not $srcExe) {
-              throw "Missing NSIS setup.exe in $bundleDir"
+            $installers = @(Get-ChildItem -Path $bundleDir -File -Filter "*-setup.exe")
+            if ($installers.Count -ne 1) {
+              throw "Expected one NSIS installer in $bundleDir, found $($installers.Count)"
             }
+            $srcExe = $installers[0]
             $srcSig = "$($srcExe.FullName).sig"
             if (-not (Test-Path $srcSig)) {
               throw "Missing updater signature $srcSig"
@@ -346,7 +366,13 @@ jobs:
           mkdir -p release-artifacts
           BUNDLE_DIR="src-tauri/target/release/bundle/appimage"
 
-          APPIMAGE_SRC=$(find "$BUNDLE_DIR" -maxdepth 1 -name '*.AppImage' | head -n 1)
+          shopt -s nullglob
+          images=("$BUNDLE_DIR"/*.AppImage)
+          if (( ${#images[@]} != 1 )); then
+            echo "::error::Expected one AppImage in $BUNDLE_DIR"
+            exit 1
+          fi
+          APPIMAGE_SRC="${images[0]}"
           SIG_SRC="${APPIMAGE_SRC}.sig"
 
           APPIMAGE_DST="pax_${VERSION}_${FILE_ARCH}.AppImage"
@@ -405,6 +431,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           node scripts/generate-latest-json.mjs \
+            --require-desktop-assets \
             --version "$VERSION" \
             --tag "$TAG" \
             --repo "${{ github.repository }}" \
@@ -426,13 +453,24 @@ jobs:
             gh release edit "$TAG" \
               --title "Pax ${TAG}" \
               --notes-file release-meta/release-notes.txt
-            gh release upload "$TAG" release-assets/* --clobber
+            # Replace the updater manifest only once all referenced files are available.
+            gh release upload "$TAG" release-assets/pax_* --clobber
+            gh release upload "$TAG" release-assets/latest.json --clobber
           else
             EXTRA_ARGS=()
             if [ "$PRERELEASE" = "true" ]; then
               EXTRA_ARGS+=(--prerelease)
             else
-              EXTRA_ARGS+=(--latest)
+              # Keep older releases off the stable updater endpoint.
+              gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > stable-tags.txt
+              LATEST=$(node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { compareSemver, parseSemver } from "./scripts/release.mjs";
+                const tags = readFileSync("stable-tags.txt", "utf8").split(/\s+/);
+                console.log(!tags.some(tag => parseSemver(tag) && compareSemver(tag, process.env.VERSION) > 0));
+              ')
+              EXTRA_ARGS+=(--latest="$LATEST")
             fi
             gh release create "$TAG" release-assets/* \
               --target "${{ github.sha }}" \

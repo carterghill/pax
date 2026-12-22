@@ -1,6 +1,11 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+function requireArtifact(dir, file) {
+  const stat = statSync(join(dir, file), { throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) throw new Error(`Missing or empty release artifact: ${file}`);
+}
 
 export function buildLatestManifest({
   version,
@@ -9,6 +14,7 @@ export function buildLatestManifest({
   repo,
   tag,
   artifactsDir,
+  requireDesktopAssets = false,
 }) {
   if (!version) throw new Error("Missing required --version");
   if (!repo) throw new Error("Missing required --repo");
@@ -24,6 +30,17 @@ export function buildLatestManifest({
   }
 
   const platforms = {};
+  const expected = new Map();
+  if (requireDesktopAssets) {
+    for (const [arch, label, linux] of [["x86_64", "x64", "amd64"], ["aarch64", "arm64", "aarch64"]]) {
+      requireArtifact(artifactsDir, `pax_${version}_${arch}.dmg`);
+      expected.set(`darwin-${arch}`, `pax_${version}_${arch}.app.tar.gz`);
+      expected.set(`linux-${arch}`, `pax_${version}_${linux}.AppImage`);
+      for (const suffix of ["", "-nvenc"]) {
+        expected.set(`windows-${arch}${suffix}`, `pax_${version}_${label}${suffix}-setup.exe`);
+      }
+    }
+  }
   for (const metaFile of entries) {
     const meta = JSON.parse(
       readFileSync(join(artifactsDir, metaFile), "utf8").replace(/^\uFEFF/, ""),
@@ -33,10 +50,13 @@ export function buildLatestManifest({
       throw new Error(`Invalid updater metadata in ${metaFile}: expected target, file, and sigFile`);
     }
 
-    const artifactPath = join(artifactsDir, file);
-    if (!existsSync(artifactPath)) {
-      throw new Error(`Updater artifact missing for ${target}: ${file}`);
+    if (requireDesktopAssets) {
+      if (expected.get(target) !== file || sigFile !== `${file}.sig`) {
+        throw new Error(`Unexpected release files for ${target}: ${file}, ${sigFile}`);
+      }
+      expected.delete(target);
     }
+    requireArtifact(artifactsDir, file);
 
     const sigPath = join(artifactsDir, sigFile);
     if (!existsSync(sigPath)) {
@@ -54,6 +74,7 @@ export function buildLatestManifest({
     };
   }
 
+  if (expected.size) throw new Error(`Missing updater targets: ${[...expected.keys()].join(", ")}`);
   return {
     version,
     notes: notes ?? "",
@@ -66,6 +87,10 @@ function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
+    if (key === "--require-desktop-assets") {
+      args.requireDesktopAssets = true;
+      continue;
+    }
     if (!key.startsWith("--")) {
       throw new Error(`Unexpected positional argument: ${key}`);
     }
@@ -86,6 +111,7 @@ function main() {
     : (args.notes ?? "");
 
   const manifest = buildLatestManifest({
+    requireDesktopAssets: args.requireDesktopAssets,
     version: args.version,
     notes,
     pubDate: args["pub-date"] || new Date().toISOString(),

@@ -102,3 +102,35 @@ test("buildLatestManifest throws if a signature file is missing", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("desktop releases require both DMGs and all eight matching updater bundles", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pax-desktop-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const build = () => buildLatestManifest({
+    version: "1.2.3", tag: "v1.2.3", repo: "carterghill/pax",
+    artifactsDir: dir, requireDesktopAssets: true,
+  });
+  const put = (name, content = "data") => writeFileSync(join(dir, name), content);
+  const add = (target, suffix) => {
+    const file = "pax_1.2.3_" + suffix;
+    const sigFile = file + ".sig";
+    put(file);
+    put(sigFile);
+    put(`updater-${target}.json`, JSON.stringify({ target, file, sigFile }));
+  };
+  add("darwin-aarch64", "aarch64.app.tar.gz");
+  add("darwin-x86_64", "x86_64.app.tar.gz");
+  add("linux-aarch64", "aarch64.AppImage");
+  add("linux-x86_64", "amd64.AppImage");
+  add("windows-aarch64", "arm64-setup.exe");
+  add("windows-aarch64-nvenc", "arm64-nvenc-setup.exe");
+  add("windows-x86_64", "x64-setup.exe");
+  put("pax_1.2.3_aarch64.dmg");
+  assert.throws(build, /x86_64\.dmg/);
+  put("pax_1.2.3_x86_64.dmg");
+  assert.throws(build, /Missing updater targets: windows-x86_64-nvenc/);
+  add("windows-x86_64-nvenc", "x64-nvenc-setup.exe");
+  assert.equal(Object.keys(build().platforms).length, 8);
+  add("darwin-x86_64", "aarch64.app.tar.gz");
+  assert.throws(build, /Unexpected release files for darwin-x86_64/);
+});

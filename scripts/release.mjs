@@ -162,7 +162,7 @@ function gitRefExists(ref) {
   return git(["show-ref", "--verify", "--quiet", ref], { allowFailure: true }).status === 0;
 }
 
-async function promptVersion(rl, currentVersion) {
+export async function promptVersion(rl, currentVersion) {
   while (true) {
     const answer = await rl.question(`New version (current: ${currentVersion}): `);
     const normalized = normalizeVersionInput(answer);
@@ -170,10 +170,11 @@ async function promptVersion(rl, currentVersion) {
       console.log("Please enter a valid semantic version (for example: 0.2.0 or 0.2.0-beta.1).");
       continue;
     }
-    if (!isHigherVersion(normalized, currentVersion)) {
-      const relation = compareSemver(normalized, currentVersion) === 0 ? "the same as" : "lower than";
-      console.log(
-        `Warning: ${normalized} is ${relation} current version ${currentVersion}. ` +
+    const comparison = compareSemver(normalized, currentVersion);
+    if (comparison <= 0) {
+      const relation = comparison === 0 ? "the same as" : "lower than";
+      console.warn(
+        `Warning: ${normalized} is ${relation} the current version ${currentVersion}. ` +
           "Existing installs will not auto-update unless the release version is strictly higher.",
       );
       const confirm = await rl.question(`Use version ${normalized} anyway? [y/N] `);
