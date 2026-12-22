@@ -51,8 +51,8 @@ import { recentRssList, subscribeToRssLists } from "../features/rss/api";
 const MIN_USER_MENU_WIDTH = 180;
 const MAX_USER_MENU_WIDTH = 400;
 const USER_MENU_RESIZE_HANDLE = 6;
-/** Typing strip inset: paint doesn’t cover the vertical scrollbar (no z-index for the thumb alone). */
-const TYPING_STRIP_SCROLLBAR_RESERVE_PX = 16;
+/** Leave the right edge clear for the receipt and scrollbar. */
+const TYPING_STRIP_INSET_PX = 112;
 const NO_THREAD_REPLIES: Message[] = [];
 
 /** `#rrggbb` → RGB. Used so fade uses same-color alpha (plain `transparent` gradients tint gray). */
@@ -137,7 +137,7 @@ function TypingIndicator({
       style={{
         position: "absolute",
         left: 0,
-        right: TYPING_STRIP_SCROLLBAR_RESERVE_PX,
+        right: TYPING_STRIP_INSET_PX,
         bottom: "100%",
         zIndex: 2,
         pointerEvents: "none",
@@ -152,7 +152,7 @@ function TypingIndicator({
         backgroundSize: "100% 100%",
         fontSize: typography.fontSizeSmall,
         color: palette.textSecondary,
-        lineHeight: 1.25,
+        lineHeight: `${spacing.unit * 5 - 2 * rowPadY}px`,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: spacing.unit }}>
@@ -171,7 +171,7 @@ function TypingIndicator({
             />
           ))}
         </span>
-        <span>{text}</span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
       </div>
       <style>{`
         @keyframes typingDot {
@@ -734,6 +734,7 @@ export default function ChatView({
   if (!activeRoom) return null;
 
   const isOneToOne = isOneToOneChatUi(activeRoom);
+  const dmPeerUserId = isOneToOne ? activeRoom.dmPeerUserId : null;
   const isGroupChat = isDmChatUi(activeRoom) && !isOneToOne;
   const topic = activeRoom.topic?.trim();
   const encryptionLabel = activeRoom.isEncrypted === true
@@ -976,7 +977,7 @@ export default function ChatView({
             onJumpToRecent={jumpToRecent}
             roomId={activeRoom.id}
             userId={userId}
-            callPeerUserId={activeRoom.dmPeerUserId}
+            dmPeerUserId={dmPeerUserId}
             redactionPolicy={redactionPolicy}
             onRequestEdit={handleRequestEdit}
             onRequestReply={handleRequestReply}
@@ -1034,6 +1035,7 @@ export default function ChatView({
             <ThreadDrawer
               key={activeThread.root.eventId}
               thread={activeThread}
+              dmPeerUserId={dmPeerUserId}
               roomId={activeRoom.id}
               roomName={activeRoom.name}
               expectedDmPeerUserId={expectedDmPeerUserId}

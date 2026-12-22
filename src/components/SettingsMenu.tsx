@@ -1237,7 +1237,7 @@ export default function SettingsMenu({
                 },
                 {
                   label: "Show other people’s read receipts",
-                  description: "Show small avatars below the last message each person marked as read in a chat or thread.",
+                  description: "Show Delivered and Read in one-on-one chats and reader avatars in group chats and rooms.",
                   checked: showPublicReceipts, set: setShowPublicReceipts,
                 },
               ].map(({ label, description, checked, set }) => (

@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Picker } from "emoji-mart";
 import data from "@emoji-mart/data";
-import { ArrowDown, Phone } from "lucide-react";
+import { ArrowDown, Check, CheckCheck, Phone } from "lucide-react";
 import { Message, MessageReaction, RoomRedactionPolicy } from "../types/matrix";
 import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
 import { useTheme } from "../theme/ThemeContext";
@@ -31,6 +31,7 @@ import { useAcknowledgeVisibleCalls } from "../hooks/useAcknowledgeVisibleCalls"
 import { describeCall, formatCallDuration, projectCallHistory } from "../features/chat/messages/callHistory";
 import { timelinePaginationEdge } from "../features/chat/messages/timelinePagination";
 import MembershipNoticeRow from "../features/chat/messages/MembershipNoticeRow";
+import ReadReceiptAvatars from "../features/chat/messages/ReadReceiptAvatars";
 import MessageRow, {
   MESSAGE_HEADER_MARGIN_UNITS,
   messageRowVerticalPadding,
@@ -88,7 +89,7 @@ interface MessageListProps {
   onJumpToRecent: () => void | Promise<void>;
   roomId: string;
   userId: string;
-  callPeerUserId?: string | null;
+  dmPeerUserId?: string | null;
   redactionPolicy: RoomRedactionPolicy;
   onRequestEdit: (msg: Message) => void;
   /** Reply composer target (cleared on send or Escape in composer). */
@@ -151,7 +152,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     onJumpToRecent,
     roomId,
     userId,
-    callPeerUserId,
+    dmPeerUserId,
     redactionPolicy,
     onRequestEdit,
     onRequestReply,
@@ -548,9 +549,9 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   // The room head can be a reply which the main timeline never displayed.
   const separateThreads = isRssRoom || !!threads?.size || unreadThreads.size > 0;
   const threadId = replyDrawer ? replyRootId : separateThreads ? "main" : undefined;
-  const readers = usePublicReadReceipts(
+  const { readers, statuses } = usePublicReadReceipts(
     roomId, userId, replyDrawer ? replyRootId ?? null : null, messages, ignoredUsers,
-    ignoredRevision !== null && (!replyDrawer || !!replyRootId),
+    ignoredRevision !== null && (!replyDrawer || !!replyRootId), dmPeerUserId,
   );
   const targets = useMemo(() => receiptTargets(
     timeline, threadId, readingTail, latestEventId, readThroughEventId, viewedNotification,
@@ -833,6 +834,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   const showRecentNotice = showJumpToRecent || (!atBottom && hasUnreadMessages);
   const jumpToRecentLabel = hasUnreadMessages ? "New messages" : "Jump to recent";
 
+  const receiptSpace = spacing.unit * 6.5;
   const showsHeader = (index: number) => {
     const message = messages[index];
     const previous = messages[index - 1] ?? null;
@@ -887,10 +889,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         position: "relative",
         flex: 1,
         minHeight: 0,
+        overflowX: "hidden",
         overflowY: "auto",
         overflowAnchor: "auto",
         paddingTop: spacing.unit * 2,
-        paddingBottom: spacing.unit * 6,
       }}
     >
       {/* CSS hover — no React state on mousemove */}
@@ -937,6 +939,8 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
           display: "flex",
           flexDirection: "column",
           minHeight: "min-content",
+          // The last receipt shares this space with the typing indicator.
+          paddingBottom: receiptSpace,
         }}
       >
       {/* Top: "Beginning" / "Loading" indicator */}
@@ -1028,7 +1032,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         if (msg.directCallNotice && call) {
           const outgoing = call.caller?.sender === userId;
           const peer = outgoing ? call.callee : call.caller;
-          const peerId = outgoing ? call.invitee ?? peer?.sender ?? callPeerUserId : peer?.sender;
+          const peerId = outgoing ? call.invitee ?? peer?.sender ?? dmPeerUserId : peer?.sender;
           const peerName = peerId ? resolveMemberLabel(peerId, peer?.senderName) : undefined;
           return (
             <Fragment key={msg.eventId}>
@@ -1051,6 +1055,8 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
         const isHistorical = !!msg.historyRoomId;
         const article = isHistorical ? null : threads?.get(msg.eventId)?.article ?? null;
         const showHeader = showsHeader(i);
+        const dmStatus = isHistorical ? undefined : statuses?.get(msg.eventId);
+        const rowReaders = isHistorical ? undefined : readers.get(msg.eventId);
         const canEdit = !isHistorical && messageAllowsEdit(msg, userId);
         const canDelete = !isHistorical && messageAllowsDelete(msg, userId, redactionPolicy);
         const showReplyButton =
@@ -1066,7 +1072,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
             {crossedUpgrade && upgradeDivider}
             <MessageRow
               msg={msg}
-              readers={isHistorical ? undefined : readers.get(msg.eventId)}
               selfUserId={userId}
               rssArticle={article}
               replyCount={!isHistorical && onOpenThread ? countReplies(msg) : 0}
@@ -1101,6 +1106,32 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
               onSenderContextMenu={onSenderContextMenu}
               resolveMemberLabel={resolveMemberLabel}
             />
+            {dmStatus || rowReaders?.length ? (
+              <div style={{
+                display: "flex", justifyContent: "flex-end", alignItems: "flex-start",
+                paddingRight: spacing.unit * 2,
+                // Only reserve another strip when a message follows. Compact
+                // rows lack the header margin that clears their hover actions.
+                height: i === messages.length - 1 && isAtLatest ? 0 : receiptSpace,
+                marginBottom: i + 1 < messages.length && !isTimelineNotice(messages[i + 1]) && !showsHeader(i + 1)
+                  ? spacing.unit * MESSAGE_HEADER_MARGIN_UNITS : 0,
+              }}>
+                {dmStatus ? (
+                  <span
+                    title={dmStatus === "Delivered" ? "Accepted by your Matrix server" : "Marked as read by the recipient"}
+                    style={{
+                      display: "flex", alignItems: "center", gap: spacing.unit,
+                      height: spacing.unit * 4, color: palette.textSecondary, fontSize: typography.fontSizeSmall,
+                    }}
+                  >
+                    {dmStatus === "Read" ? <CheckCheck size={14} aria-hidden /> : <Check size={14} aria-hidden />}
+                    {dmStatus}
+                  </span>
+                ) : rowReaders && (
+                  <ReadReceiptAvatars readers={rowReaders} resolveMemberLabel={resolveMemberLabel} />
+                )}
+              </div>
+            ) : null}
           </Fragment>
         );
       })}

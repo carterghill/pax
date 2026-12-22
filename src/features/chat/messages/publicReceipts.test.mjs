@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PublicReadPositions, receiptEventIds } from "./publicReceipts.ts";
+import { dmStatuses, PublicReadPositions, receiptEventIds } from "./publicReceipts.ts";
 import {
   getSendPublicReceipts, getShowPublicReceipts, setSendPublicReceipts,
   setShowPublicReceipts, subscribeReceiptPrefs,
@@ -69,4 +69,34 @@ test("main and thread markers cannot leak into each other or into upgraded histo
     view.apply(updates, root);
     assert.deepEqual([...view.byMessage(messages, me, hidden)], [[expected, [bob]]]);
   }
+});
+
+test("one-on-one statuses advance with the peer's receipt, including on incoming messages", () => {
+  const rows = [
+    { sender: me, eventId: "$one" },
+    { sender: bob, eventId: "$two" },
+    { sender: me, eventId: "$three" },
+    { sender: me, eventId: "local:pending" },
+  ];
+  const view = new PublicReadPositions();
+  const statuses = () => dmStatuses(rows, null, me, bob, view.byMessage(messages, me, hidden));
+  view.apply([receipt("$three", null, sue)], null);
+  assert.deepEqual(statuses(), new Map([["$three", "Delivered"]]));
+  view.apply([receipt("$two")], null);
+  assert.deepEqual(statuses(), new Map([["$one", "Read"], ["$three", "Delivered"]]));
+  view.apply([receipt("$three", "main")], null);
+  assert.deepEqual(statuses(), new Map([["$three", "Read"]]));
+});
+
+test("DM statuses skip history, local echoes, notices and unrelated threads", () => {
+  const rows = [
+    { eventId: "$old", historyRoomId: "!old:example.org" },
+    { eventId: "local:pending" },
+    { eventId: "$call", directCallNotice: {} },
+    { eventId: "$reply", threadRootId: "$root" },
+  ].map(row => ({ ...row, sender: me }));
+  rows.push({ sender: bob, eventId: "$incoming" });
+  const readers = new Map([["$reply", [bob]]]);
+  assert.equal(dmStatuses(rows, null, me, bob, readers).size, 0);
+  assert.deepEqual(dmStatuses(rows, "$root", me, bob, readers), new Map([["$reply", "Read"]]));
 });

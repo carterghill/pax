@@ -8,10 +8,39 @@ export interface PublicReceipt {
 
 // The main timeline and each drawer have their own view. Legacy receipts
 // apply wherever their target is actually shown.
-export function receiptEventIds(messages: readonly Message[], rootId: string | null) {
-  return messages.filter(m => m.eventId.startsWith("$") && !m.historyRoomId
+function eligible(m: Message, rootId: string | null) {
+  return m.eventId.startsWith("$") && !m.historyRoomId
     && !m.membershipNotice && !m.directCallNotice && !m.decryptionFailed
-    && (!m.threadRootId || m.threadRootId === rootId)).map(m => m.eventId);
+    && (!m.threadRootId || m.threadRootId === rootId);
+}
+
+export function receiptEventIds(messages: readonly Message[], rootId: string | null) {
+  return messages.filter(m => eligible(m, rootId)).map(m => m.eventId);
+}
+
+export type DmStatus = "Delivered" | "Read";
+
+// A peer can acknowledge an incoming row. Walk back to the last outgoing
+// message it covers, keeping just one marker for newer confirmed sends.
+export function dmStatuses(
+  messages: readonly Message[], rootId: string | null, self: string, peer: string,
+  readers: ReadonlyMap<string, readonly string[]>,
+) {
+  const statuses = new Map<string, DmStatus>();
+  let read = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!eligible(message, rootId)) continue;
+    const { eventId, sender } = message;
+    if (readers.get(eventId)?.includes(peer)) read = true;
+    if (sender !== self) continue;
+    if (read) {
+      statuses.set(eventId, "Read");
+      break;
+    }
+    if (!statuses.size) statuses.set(eventId, "Delivered");
+  }
+  return statuses;
 }
 
 export class PublicReadPositions {

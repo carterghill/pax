@@ -19,6 +19,7 @@ interface ThreadDrawerProps {
   thread: RoomThread;
   roomId: string;
   roomName: string;
+  dmPeerUserId?: string | null;
   expectedDmPeerUserId?: string;
   userId: string;
   userName: string | null;
@@ -43,6 +44,7 @@ export default function ThreadDrawer({
   thread,
   roomId,
   roomName,
+  dmPeerUserId,
   expectedDmPeerUserId,
   userId,
   userName,
@@ -261,6 +263,7 @@ export default function ThreadDrawer({
         <MessageList
           ref={listRef}
           replyDrawer
+          dmPeerUserId={dmPeerUserId}
           replyRootId={rootId}
           messages={replies}
           loadingOlder={loading && nextPage !== undefined}

@@ -20,10 +20,10 @@ export default function ReadReceiptAvatars({ readers, resolveMemberLabel }: {
   return <>
     <button type="button" title={description} aria-label={description} aria-haspopup="dialog"
       onClick={() => setOpen(true)}
-      style={{ display: "flex", alignItems: "center", width: "fit-content", minHeight: 24,
-        padding: "2px 5px", marginInlineStart: -5, background: "transparent", border: 0,
+      style={{ display: "flex", alignItems: "center", width: "fit-content", minHeight: 20,
+        padding: "2px 5px", marginRight: -5, background: "transparent", border: 0,
         cursor: "pointer", borderRadius: 8, color: palette.textSecondary,
-        font: "inherit", fontSize: typography.fontSizeSmall }}>
+        font: "inherit", fontSize: typography.fontSizeSmall, lineHeight: "16px" }}>
       {shown.map((id, index) => (
         <UserAvatar key={id} userId={id} displayName={resolveMemberLabel(id)} size={16}
           style={{ marginInlineStart: index ? -3 : 0, boxShadow: `0 0 0 1px ${palette.bgPrimary}` }} />

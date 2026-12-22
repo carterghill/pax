@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Message } from "../types/matrix";
 import { getShowPublicReceipts, subscribeReceiptPrefs } from "../utils/readReceiptPrefs";
-import { PublicReadPositions, receiptEventIds, type PublicReceipt } from "../features/chat/messages/publicReceipts";
+import { dmStatuses, PublicReadPositions, receiptEventIds, type PublicReceipt } from "../features/chat/messages/publicReceipts";
 
 interface Changes {
   roomId: string;
@@ -15,7 +15,7 @@ const noReaders = new Map<string, string[]>();
 
 export function usePublicReadReceipts(
   roomId: string, accountId: string, rootId: string | null, messages: Message[],
-  ignored: ReadonlySet<string>, ready: boolean,
+  ignored: ReadonlySet<string>, ready: boolean, dmPeerUserId?: string | null,
 ) {
   const show = useSyncExternalStore(subscribeReceiptPrefs, getShowPublicReceipts, () => false);
   const enabled = show && ready;
@@ -99,5 +99,12 @@ export function usePublicReadReceipts(
   }, [view, enabled, accountId, roomId, rootId]);
 
   useEffect(() => { display.current?.(ids, ignored); }, [view, ids, ignored]);
-  return enabled && result?.view === view ? result.readers : noReaders;
+  const readers = enabled && result?.view === view ? result.readers : noReaders;
+  return useMemo(() => {
+    if (!dmPeerUserId) return { readers };
+    const statuses = enabled && !ignored.has(dmPeerUserId) && dmPeerUserId !== accountId
+      ? dmStatuses(messages, rootId, accountId, dmPeerUserId, readers)
+      : undefined;
+    return { readers: noReaders, statuses };
+  }, [dmPeerUserId, enabled, ignored, messages, rootId, accountId, readers]);
 }

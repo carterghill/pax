@@ -13,7 +13,6 @@ import UserAvatar from "../../../components/UserAvatar";
 import MemberName from "../../../components/MemberName";
 import type { MemberLabelResolver } from "../../../data/RoomMemberStore";
 import MessageContent from "./MessageContent";
-import ReadReceiptAvatars from "./ReadReceiptAvatars";
 import { RssArticleCard, useRssArticlePreview } from "./RssArticleCard";
 import type { RssArticleCandidate } from "./rssArticle";
 
@@ -49,7 +48,6 @@ export function messageRowVerticalPadding(showHeader: boolean, spacingUnit: numb
 
 export interface MessageRowProps {
   msg: Message;
-  readers?: string[];
   selfUserId: string;
   rssArticle: RssArticleCandidate | null;
   replyCount: number;
@@ -97,7 +95,6 @@ export interface MessageRowProps {
 
 const MessageRow = memo(function MessageRow({
   msg,
-  readers,
   selfUserId,
   rssArticle,
   replyCount,
@@ -429,9 +426,6 @@ const MessageRow = memo(function MessageRow({
               </button>
             ))}
           </div>
-        ) : null}
-        {readers?.length ? (
-          <ReadReceiptAvatars readers={readers} resolveMemberLabel={resolveMemberLabel} />
         ) : null}
       </div>
 
