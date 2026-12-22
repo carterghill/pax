@@ -333,7 +333,7 @@ test("reopened audio, video and sticker previews respect both saved choices", (t
 
 test("a hidden feed preview stays hidden when the subscription resolves after restart", (t) => {
   installStorage(t);
-  function renderArticle(previewFeedUrl) {
+  function renderArticle(previewFeedUrl, global = null) {
     const candidate = { url: "https://example.org/article", headline: "Story", hostname: "example.org", previewFeedUrl };
     let actions;
     function Article() {
@@ -344,16 +344,19 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
       });
     }
     const html = renderToStaticMarkup(h(ThemeProvider, null,
-      h(MediaPreviewPreferences, { userId: user, choices: {}, config: { global: null, rooms: {} } },
-        h(RoomMediaScope, { roomId, isEncrypted: false }, h(Article)))));
+      h(MediaPreviewPreferences, { userId: user, choices: {}, config: { global, rooms: {} } },
+        h(RoomMediaScope, { roomId, isEncrypted: true }, h(Article)))));
     return { html, actions };
   }
 
+  const disabled = renderArticle(undefined, { media_previews: "off" });
+  assert.match(disabled.html, /aria-label="Load external preview"/);
   const first = renderArticle();
   assert.match(first.html, /aria-label="Hide preview"/);
   first.actions.hide();
   const reopened = renderArticle("https://example.org/feed");
-  assert.match(reopened.html, /Load external preview/);
+  assert.match(reopened.html, /aria-label="Load external preview"/);
+  assert.doesNotMatch(reopened.html, />Load external preview</);
   assert.doesNotMatch(reopened.html, /<img\b|rel="preload"/);
   reopened.actions.reveal();
   assert.match(renderArticle().html, /aria-label="Hide preview"/);

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { ExternalLink, EyeOff, Rss } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Rss } from "lucide-react";
 import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
@@ -7,13 +7,14 @@ import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview 
 
 export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
-  const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
-  const { isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
+  const { roomId, joinRule } = useRoomMediaScope();
+  const { isMediaVisible, setOverride } = useMediaPreviewConfig();
   // The subscription lookup can refine the feed URL without changing the article.
   const itemKey = candidate && roomId
     ? JSON.stringify(["rss", eventId, candidate.url])
     : null;
-  const allowed = !!itemKey && isExternalPreviewAllowed(roomId, joinRule, isEncrypted !== false, itemKey);
+  // Configured RSS bot announcements follow media preferences even in encrypted rooms.
+  const allowed = !!itemKey && isMediaVisible(roomId, joinRule, itemKey);
   const feedUrl = allowed ? candidate?.previewFeedUrl ?? null : null;
   const articleUrl = allowed ? candidate?.url : undefined;
   const key = articleUrl ? JSON.stringify([feedUrl, articleUrl]) : null;
@@ -86,6 +87,8 @@ export const RssArticleCard = memo(function RssArticleCard({
 }) {
   const { palette, spacing, typography } = useTheme();
   const [brokenImages, setBrokenImages] = useState(() => new Set<string>());
+  const previewLabel = onReveal ? "Load external preview" : "Hide preview";
+  const PreviewIcon = onReveal ? Eye : EyeOff;
   const article = preview?.article;
   const via = article?.via || candidate.via;
   const preferAnnouncement = candidate.via && !article?.via;
@@ -188,15 +191,15 @@ export const RssArticleCard = memo(function RssArticleCard({
           )}
           {via && <span style={{ fontSize: "0.85em", whiteSpace: "nowrap" }}> · via {via}</span>}
         </span>
-        {onHide && (
+        {(onReveal || onHide) && (
           <button
             type="button"
-            title="Hide preview"
-            aria-label="Hide preview"
-            onClick={onHide}
+            title={previewLabel}
+            aria-label={previewLabel}
+            onClick={onReveal ?? onHide}
             style={{ marginLeft: "auto", padding: 4, color: "inherit", background: "transparent", border: 0, cursor: "pointer" }}
           >
-            <EyeOff size={15} aria-hidden />
+            <PreviewIcon size={15} aria-hidden />
           </button>
         )}
       </header>
@@ -224,19 +227,6 @@ export const RssArticleCard = memo(function RssArticleCard({
           >
             {title} <ExternalLink size={12} aria-hidden style={{ verticalAlign: "baseline", color: palette.textSecondary }} />
           </a>
-          {onReveal && (
-            <button
-              type="button"
-              onClick={onReveal}
-              style={{
-                marginTop: spacing.unit, padding: "4px 8px", borderRadius: spacing.unit,
-                border: `1px solid ${palette.border}`, background: palette.bgSecondary,
-                font: "inherit", fontSize: typography.fontSizeSmall, color: palette.textPrimary, cursor: "pointer",
-              }}
-            >
-              Load external preview
-            </button>
-          )}
           {description && (
             <p style={{
               margin: `${spacing.unit}px 0 0`,
