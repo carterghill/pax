@@ -70,7 +70,7 @@ for (const body of [url, `[photo](${url})`, `![photo](${url})`]) {
 }
 
 test("revealing one image leaves other images in the message hidden", () => {
-  const other = "https://example.org/other.gif";
+  const other = "https://example.org/other.jpg";
   const html = render(`${url} ${other}`, { isEncrypted: true, revealed: true });
   assert.ok(html.includes(`src="${url}"`));
   assert.ok(!html.includes(`src="${other}"`));
@@ -129,6 +129,55 @@ function renderMessage({
       }, h(Body)))));
   return { html, choices };
 }
+
+test("GIFs auto-load in encrypted rooms and honor disabled previews and saved hides", t => {
+  installStorage(t);
+  const gif = "https://media.giphy.com/media/example/giphy.GIF?size=original";
+  const options = { metadata: [{ ...old, isEncrypted: true }], message: { body: gif, imageMediaRequest: undefined } };
+  const { html, choices } = renderMessage(options);
+  assert.ok(html.includes(`src="${gif}"`));
+  assert.match(html, /aria-label="Hide GIF preview"/);
+  assert.doesNotMatch(html, />Hide image preview</);
+  assert.doesNotMatch(renderMessage({ ...options, global: "off" }).html, /<img\b/);
+  assert.doesNotMatch(renderMessage({ ...options, policies: { [oldId]: "off" } }).html, /<img\b/);
+  choices.setOverride(oldId, `${messageId}:img:${gif}`, false);
+  const hidden = renderMessage(options).html;
+  assert.doesNotMatch(hidden, /<img\b|giphy\.com|Load external image/);
+  assert.match(hidden, /aria-label="Show GIF preview"/);
+  assert.match(hidden, /<canvas/);
+  assert.match(renderMessage({ message: { fileMime: "image/gif", body: "cat.gif" } }).html, /aria-label="Hide GIF preview"/);
+});
+
+test("regular images use icon controls and preserve the fitted attachment size when hidden", t => {
+  installStorage(t);
+  const message = { body: "cat.png", fileDisplayName: "cat.png", imageWidth: 612, imageHeight: 800 };
+  const { html, choices } = renderMessage({ message });
+  assert.match(html, /aria-label="Hide preview"/);
+  assert.doesNotMatch(html, />Hide preview</);
+  choices.setOverride(oldId, attachmentPreviewItem(messageId, attachment), false);
+  const hidden = renderMessage({ message }).html;
+  assert.match(hidden, /aria-label="Show image preview"/);
+  assert.match(hidden, /width:306px;aspect-ratio:612 \/ 800/);
+  assert.match(hidden, /<canvas/);
+  assert.doesNotMatch(hidden, /<img\b|>Show image preview|>GIF</);
+
+  const external = renderMessage({ global: "off", message: { body: url, imageMediaRequest: undefined } }).html;
+  assert.match(external, /aria-label="Load external image"/);
+  assert.doesNotMatch(external, /<img\b|picture\.png|>Load external image/);
+});
+
+test("hidden GIFs keep their measured or supplied aspect ratio", async t => {
+  installStorage(t);
+  const { rememberImageDimensions } = await vite.ssrLoadModule("/src/utils/directImageUrl.ts");
+  const body = "https://media4.giphy.com/media/test/giphy.gif";
+  rememberImageDimensions({ getAttribute: () => body, naturalWidth: 160, naturalHeight: 159 });
+  const direct = renderMessage({ global: "off", message: { body, imageMediaRequest: undefined } });
+  assert.match(direct.html, /width:160px;aspect-ratio:160 \/ 159/);
+  const uploaded = renderMessage({ global: "off", message: {
+    body: "wide.gif", fileMime: "image/gif", imageWidth: 320, imageHeight: 180,
+  } });
+  assert.match(uploaded.html, /width:320px;aspect-ratio:320 \/ 180/);
+});
 
 test("custom emoji use marker presence and respect the same media policy as ordinary images", t => {
   installStorage(t);

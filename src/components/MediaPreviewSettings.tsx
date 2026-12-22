@@ -99,7 +99,7 @@ export default function MediaPreviewSettings({ roomId }: { roomId?: string }) {
       </fieldset>
       <p style={{ ...hint, margin: `${spacing.unit * 3}px 0` }}>
         Pax remembers individual previews you show or hide on this device.
-        RSS articles follow this setting even in encrypted rooms. Other external previews in encrypted rooms require a click.
+        GIFs and RSS articles follow this setting even in encrypted rooms. Other external previews in encrypted rooms require a click.
       </p>
       {!roomId && (
         <label style={row}>

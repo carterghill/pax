@@ -29,6 +29,7 @@ import {
 } from "../utils/mediaPreviewConfig";
 
 interface MediaPreviewContextValue {
+  choicesLoaded: boolean;
   config: MediaPreviewConfigSnapshot;
   setOverride: (roomId: string | undefined, itemKey: string, visible: boolean) => void;
   isMediaVisible: (roomId: string | undefined, joinRule: string | null | undefined, itemKey: string) => boolean;
@@ -42,6 +43,7 @@ interface MediaPreviewContextValue {
 }
 
 const DEFAULT_VALUE: MediaPreviewContextValue = {
+  choicesLoaded: false,
   config: PENDING_MEDIA_PREVIEW_CONFIG,
   setOverride: () => {},
   isMediaVisible: () => false,
@@ -255,6 +257,7 @@ export function MediaPreviewPreferences({ userId, config, choices, children }: {
 
   const value = useMemo<MediaPreviewContextValue>(
     () => ({
+      choicesLoaded: choices !== null,
       config,
       setOverride,
       isMediaVisible,
@@ -262,6 +265,7 @@ export function MediaPreviewPreferences({ userId, config, choices, children }: {
       canShowInviteAvatar,
     }),
     [
+      choices,
       config,
       setOverride,
       isMediaVisible,

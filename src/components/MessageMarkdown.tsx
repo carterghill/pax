@@ -9,15 +9,15 @@ import {
   isOnlyEmojisAndWhitespace,
 } from "../utils/emojifyTwemoji";
 import { resolveEmbed } from "../utils/urlEmbed";
+import ImagePreview from "./ImagePreview";
 import LinkEmbed from "./LinkEmbed";
-import MessageMatrixImage from "./MessageMatrixImage";
+import MessageMatrixImage, { matrixImageBox } from "./MessageMatrixImage";
 import RoomLinkPreview from "./RoomLinkPreview";
 import {
   Braces,
   Check,
   Copy,
   ExternalLink,
-  EyeOff,
   Heading1,
   Heading2,
   Heading3,
@@ -101,33 +101,16 @@ function DirectImagePreview({ src, width, height, ...props }: React.ComponentPro
 function MessageImage({
   src, alt, title, width, height, linkHref, node,
 }: React.ComponentProps<"img"> & { linkHref?: string; node?: Element }) {
-  const { palette, spacing, typography } = useTheme();
+  const { palette, spacing } = useTheme();
   const { messageId: msgId, formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
   const { isMediaVisible, isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
   const { roomId, joinRule, isEncrypted } = useRoomMediaScope();
   const source = src?.trim() ?? "";
   const itemKey = `${msgId ?? ""}:img:${source}`;
-  const gateButtonStyle = {
-    display: "inline-flex",
-    maxWidth: "100%",
-    overflowWrap: "anywhere",
-    alignItems: "center",
-    gap: 6,
-    padding: `${spacing.unit}px ${spacing.unit * 2}px`,
-    marginTop: spacing.unit,
-    marginBottom: spacing.unit,
-    borderRadius: spacing.unit,
-    border: `1px solid ${palette.border}`,
-    backgroundColor: palette.bgTertiary,
-    color: palette.textPrimary,
-    fontFamily: typography.fontFamily,
-    fontSize: typography.fontSizeSmall,
-    cursor: "pointer",
-  } as const;
-
   const matrix = isMatrixMediaUri(source);
   if (!source || (!matrix && formattedBody && !linkHref)) return alt ?? null;
-  const allowed = matrix
+  const gif = /^https?:\/\//i.test(source) && /\.gif$/i.test(source.split(/[?#]/, 1)[0]);
+  const allowed = matrix || gif
     ? isMediaVisible(roomId, joinRule, itemKey)
     : isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey);
   if (matrix && node?.properties.dataMxEmoticon !== undefined) {
@@ -153,28 +136,26 @@ function MessageImage({
       </button>
     );
   }
-  if (!allowed) {
-    return (
-      <button type="button" onClick={() => setOverride(roomId, itemKey, true)} style={gateButtonStyle}>
-        {matrix ? "Show image" : "Load external image"}{alt ? ` (${alt})` : ""}
-      </button>
-    );
-  }
-  const withHide = (image: ReactNode) => (
-    <>
+  const dimensions = imageDimensions(width, height);
+  const size = matrix
+    ? matrixImageBox(dimensions?.width, dimensions?.height)
+    : dimensions && { width: dimensions.width, aspectRatio: `${dimensions.width} / ${dimensions.height}` };
+  const withPreview = (image: ReactNode) => (
+    <ImagePreview
+      key={itemKey}
+      source={source}
+      visible={allowed}
+      gif={gif}
+      size={size}
+      showLabel={matrix ? "Show image" : "Load external image"}
+      hideLabel="Hide image preview"
+      onChange={(visible) => setOverride(roomId, itemKey, visible)}
+    >
       {image}
-      <button
-        type="button"
-        onClick={() => setOverride(roomId, itemKey, false)}
-        style={{ ...gateButtonStyle, padding: "2px 6px", background: "transparent", color: palette.textSecondary }}
-      >
-        <EyeOff size={12} aria-hidden />
-        Hide image preview
-      </button>
-    </>
+    </ImagePreview>
   );
   if (matrix) {
-    return withHide(
+    return withPreview(
       <MessageMatrixImage
         key={source}
         request={{ source: { url: source }, format: "File" }}
@@ -193,7 +174,7 @@ function MessageImage({
     marginBottom: spacing.unit,
   };
   if (linkHref) {
-    return withHide(
+    return withPreview(
       <a
         href={linkHref}
         target="_blank"
@@ -222,7 +203,7 @@ function MessageImage({
   }
   if (onOpenDirectImage && /^https?:\/\//i.test(source)) {
     const title = (alt ?? "").trim() || fileNameFromImageUrl(source);
-    return withHide(
+    return withPreview(
       <span
         role="button"
         tabIndex={0}
@@ -259,7 +240,7 @@ function MessageImage({
       </span>
     );
   }
-  return withHide(
+  return withPreview(
     <DirectImagePreview src={source} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
   );
 }

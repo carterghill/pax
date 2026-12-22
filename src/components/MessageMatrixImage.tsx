@@ -7,6 +7,11 @@ import { useTheme } from "../theme/ThemeContext";
 import { inlineMediaAspectBoxStyle } from "../utils/inlineMediaLayout";
 
 const INLINE_IMAGE_MAX_HEIGHT = 400;
+
+export function matrixImageBox(width?: number, height?: number, sticker = false) {
+  const frame = inlineMediaAspectBoxStyle(width ?? 0, height ?? 0, sticker ? 160 : INLINE_IMAGE_MAX_HEIGHT);
+  return frame && sticker ? { ...frame, maxWidth: "min(100%, 160px)" } : frame;
+}
 const BLURHASH_W = 32;
 const BLURHASH_H = 32;
 
@@ -20,7 +25,7 @@ function formatInvokeError(err: unknown): string {
   }
 }
 
-function decodeBlurhashToDataUrl(
+export function decodeBlurhashToDataUrl(
   hash: string,
   width: number,
   height: number,
@@ -122,7 +127,7 @@ export default function MessageMatrixImage({
   }, [src]);
 
   const maxSize = stickerAlt ? 160 : INLINE_IMAGE_MAX_HEIGHT;
-  const frame = inlineMediaAspectBoxStyle(metaWidth ?? 0, metaHeight ?? 0, maxSize);
+  const frame = matrixImageBox(metaWidth, metaHeight, !!stickerAlt);
   if (inline) {
     if (failed || !src) {
       if (inline.fitTile) return failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />;

@@ -5,8 +5,9 @@ import type { Message } from "../../../types/matrix";
 import type { useTheme } from "../../../theme/ThemeContext";
 import type { MediaViewerOpenPayload } from "../../../components/MediaViewerModal";
 import { HistoryMediaScope, useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
+import ImagePreview from "../../../components/ImagePreview";
 import MessageMarkdown from "../../../components/MessageMarkdown";
-import MessageMatrixImage from "../../../components/MessageMatrixImage";
+import MessageMatrixImage, { matrixImageBox } from "../../../components/MessageMatrixImage";
 import MessageMatrixVideo from "../../../components/MessageMatrixVideo";
 import MessageMatrixAudio from "../../../components/MessageMatrixAudio";
 import MessageFileAttachment from "../../../components/MessageFileAttachment";
@@ -210,8 +211,18 @@ function MessageBody({
     showCaption = shouldShowCaptionBelowMedia(msg);
     showUploadError = true;
   } else if (msg.imageMediaRequest != null) {
-    mediaElement = showMediaPreview ? (
-      <div>
+    const gif = msg.fileMime === "image/gif" || /\.gif$/i.test(msg.fileDisplayName || msg.body.trim());
+    mediaElement = (
+      <ImagePreview
+        key={mediaItemKey}
+        gif={gif}
+        showLabel={msg.sticker ? "Show sticker" : "Show image preview"}
+        hideLabel="Hide preview"
+        blurhash={msg.imageBlurhash}
+        visible={showMediaPreview}
+        size={matrixImageBox(msg.imageWidth, msg.imageHeight, msg.sticker)}
+        onChange={(visible) => setOverride(roomId, mediaItemKey, visible)}
+      >
         <MessageMatrixImage
           request={msg.imageMediaRequest}
           stickerAlt={msg.sticker ? msg.body.trim() || "Sticker" : undefined}
@@ -227,19 +238,7 @@ function MessageBody({
             })
           }
         />
-        {hideButton}
-      </div>
-    ) : (
-      <button
-        type="button"
-        onClick={() => setOverride(roomId, mediaItemKey, true)}
-        style={previewButtonStyle}
-      >
-        <Eye size={15} aria-hidden />
-        <span>{msg.sticker
-          ? `Show sticker${msg.body ? ` (${msg.body})` : ""}`
-          : `Show image preview${msg.fileDisplayName ? ` (${msg.fileDisplayName})` : ""}`}</span>
-      </button>
+      </ImagePreview>
     );
     showCaption = !msg.sticker && shouldShowCaptionBelowMedia(msg);
   } else if (
