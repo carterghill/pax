@@ -326,10 +326,11 @@ jobs:
       - name: Install Linux build and GStreamer dependencies
         run: |
           sudo apt-get update
+          # Explicitly select GStreamer's libunwind-dev over LLVM's conflicting headers.
           sudo apt-get install -y --no-install-recommends \
             clang cmake file libasound2-dev libayatana-appindicator3-dev \
             libclang-dev libdbus-1-dev libfuse2 libgbm-dev \
-            libgstreamer-plugins-base1.0-dev libssl-dev libva-dev \
+            libgstreamer-plugins-base1.0-dev libunwind-dev libssl-dev libva-dev \
             libwebkit2gtk-4.1-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb1-dev libxdo-dev libxss-dev patchelf protobuf-compiler \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \

@@ -16,6 +16,16 @@ import {
   updateVersionFiles,
 } from "./release.mjs";
 
+test("the locked Tauri API and Rust crate share a major and minor version", () => {
+  const npmLock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const cargoLock = readFileSync(new URL("../src-tauri/Cargo.lock", import.meta.url), "utf8");
+  const api = npmLock.packages["node_modules/@tauri-apps/api"].version;
+  const crate = cargoLock.match(/^name = "tauri"\r?\nversion = "([^"]+)"/m)?.[1];
+  assert.ok(crate, "Missing tauri in Cargo.lock");
+  const majorMinor = (version) => version.split(".").slice(0, 2).join(".");
+  assert.equal(majorMinor(api), majorMinor(crate), `@tauri-apps/api ${api} and tauri ${crate} must match`);
+});
+
 test("editDescription preserves pasted Markdown and removes the temporary file", () => {
   let file;
   const description = editDescription((command, args, options) => {
