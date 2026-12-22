@@ -24,15 +24,27 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$TEMP/**", "$APPCACHE/**"]
+        "scope": [
+          "$TEMP/**",
+          "$APPCACHE/**"
+        ]
       }
     }
   },
   "plugins": {
     "deep-link": {
-      "desktop": { "schemes": ["pax"] },
+      "desktop": {
+        "schemes": [
+          "pax"
+        ]
+      },
       "mobile": [
-        { "scheme": ["pax"], "appLink": false }
+        {
+          "scheme": [
+            "pax"
+          ],
+          "appLink": false
+        }
       ]
     },
     "updater": {
