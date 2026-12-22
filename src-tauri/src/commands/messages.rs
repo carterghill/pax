@@ -2296,6 +2296,7 @@ pub async fn start_sync(
         let thread_app = app.clone();
         handlers.add(move |event: matrix_sdk::ruma::events::receipt::SyncReceiptEvent, room: Room| {
             super::unread::emit_thread_receipts(&thread_app, &room, &event);
+            super::public_receipts::emit(&thread_app, &room, &event);
             let raw = raw.clone();
             let pending = pending.clone();
             let receipt_rooms = receipt_rooms.clone();

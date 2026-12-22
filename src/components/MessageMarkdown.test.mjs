@@ -130,6 +130,49 @@ function renderMessage({
   return { html, choices };
 }
 
+test("custom emoji use marker presence and respect the same media policy as ordinary images", t => {
+  installStorage(t);
+  // Node has no HTML template parser. Supply a single parsed image to exercise
+  // the real sanitiser, HAST conversion and React renderer together.
+  class ImageElement {
+    localName = "img";
+    namespaceURI = "http://www.w3.org/1999/xhtml";
+    childNodes = [];
+    attrs = new Map();
+    hasAttribute(name) { return this.attrs.has(name); }
+    getAttribute(name) { return this.attrs.get(name) ?? null; }
+    setAttribute(name, value) { this.attrs.set(name, value); }
+    get attributes() { return Array.from(this.attrs, ([name, value]) => ({ name, value })); }
+  }
+  const image = new ImageElement();
+  image.setAttribute("src", "mxc://example.org/parrot");
+  image.setAttribute("alt", "Parrot");
+  image.setAttribute("height", "32");
+  const ownerDocument = {
+    createElement: () => new ImageElement(),
+    createDocumentFragment: () => ({
+      childNodes: [], querySelectorAll: () => [],
+      append(node) { this.childNodes.push(node); this.firstElementChild = node; },
+    }),
+  };
+  const document = { createElement: () => ({ content: { childNodes: [image], ownerDocument } }) };
+  for (const [key, value] of Object.entries({ document, Node: { TEXT_NODE: 3 }, Element: ImageElement, HTMLElement: ImageElement })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+  }
+  const message = { body: "Parrot", formattedBody: "<img>", imageMediaRequest: undefined };
+  const render = global => renderMessage({ global, message }).html;
+  assert.match(render("on"), /Hide image preview/);
+  for (const value of ["", "false"]) {
+    image.setAttribute("data-mx-emoticon", value);
+    const visible = render("on");
+    assert.match(visible, /aria-label="Hide Parrot"/);
+    assert.doesNotMatch(visible, /Hide image preview/);
+    assert.match(render("off"), /aria-label="Show Parrot"/);
+  }
+});
+
 test("only confirmed notices receive special styling and edits lose announcement styling", t => {
   installStorage(t);
   const text = { body: "Maintenance", sender: "@admin:example.org", imageMediaRequest: undefined };

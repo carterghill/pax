@@ -33,6 +33,7 @@ pub mod pax_auth;
 pub mod pax_settings;
 pub mod presence;
 pub mod profile;
+pub mod public_receipts;
 pub mod push;
 pub mod push_rules;
 pub mod reconciler;

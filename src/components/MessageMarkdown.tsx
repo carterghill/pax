@@ -99,8 +99,8 @@ function DirectImagePreview({ src, width, height, ...props }: React.ComponentPro
 // Direct links and Markdown images must both pass the preview check
 // before mounting an image or its clickable viewer.
 function MessageImage({
-  src, alt, title, width, height, linkHref,
-}: React.ComponentProps<"img"> & { linkHref?: string }) {
+  src, alt, title, width, height, linkHref, node,
+}: React.ComponentProps<"img"> & { linkHref?: string; node?: Element }) {
   const { palette, spacing, typography } = useTheme();
   const { messageId: msgId, formattedBody, onOpenDirectImage } = useContext(MarkdownOptions)!;
   const { isMediaVisible, isExternalPreviewAllowed, setOverride } = useMediaPreviewConfig();
@@ -130,6 +130,29 @@ function MessageImage({
   const allowed = matrix
     ? isMediaVisible(roomId, joinRule, itemKey)
     : isExternalPreviewAllowed(roomId, joinRule, isEncrypted, itemKey);
+  if (matrix && node?.properties.dataMxEmoticon !== undefined) {
+    const label = alt || title || "custom emoji";
+    const action = allowed ? "Hide" : "Show";
+    return (
+      <button type="button" aria-label={`${action} ${label}`} title={allowed ? title || label : `Show ${label}`}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setOverride(roomId, itemKey, !allowed);
+        }}
+        style={{
+          display: "inline", padding: 0, border: 0, background: "none", font: "inherit",
+          color: allowed ? "inherit" : palette.accent, cursor: "pointer", maxWidth: "100%",
+          overflowWrap: "anywhere", verticalAlign: "baseline",
+        }}>
+        {allowed ? <MessageMatrixImage
+          key={source}
+          request={{ source: { url: source }, format: "File" }}
+          inline={{ alt: label, title, emoticon: true }}
+        /> : label}
+      </button>
+    );
+  }
   if (!allowed) {
     return (
       <button type="button" onClick={() => setOverride(roomId, itemKey, true)} style={gateButtonStyle}>

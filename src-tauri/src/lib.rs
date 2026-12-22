@@ -734,6 +734,7 @@ pub fn run() {
             commands::unread::get_all_unread_states,
             commands::unread::send_room_read_receipt,
             commands::unread::get_thread_read_positions,
+            commands::public_receipts::get_public_read_receipts,
             commands::unread::acknowledge_viewed_calls,
             commands::unavailable_messages::get_unavailable_message_acknowledgement,
             commands::unavailable_messages::acknowledge_unavailable_messages,

@@ -48,7 +48,7 @@ interface MessageMatrixImageProps {
   blurhash?: string;
   stickerAlt?: string;
   onExpand?: () => void;
-  inline?: { alt: string; title?: string; fitTile?: boolean };
+  inline?: { alt: string; title?: string; fitTile?: boolean; emoticon?: boolean };
 }
 
 export default function MessageMatrixImage({
@@ -141,7 +141,9 @@ export default function MessageMatrixImage({
         decoding="async"
         draggable={false}
         onError={() => setFailed(true)}
-        style={inline.fitTile
+        style={inline.emoticon
+          ? { height: "1.35em", maxWidth: "3em", width: "auto", objectFit: "contain", verticalAlign: "-0.28em" }
+          : inline.fitTile
           ? { position: "absolute", inset: "5%", width: "90%", height: "90%", objectFit: "contain" }
           : { maxWidth: "100%", maxHeight: INLINE_IMAGE_MAX_HEIGHT, ...frame, height: "auto", objectFit: "contain", verticalAlign: "middle" }}
       />

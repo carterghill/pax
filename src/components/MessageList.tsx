@@ -23,6 +23,7 @@ import MediaViewerModal, {
 } from "./MediaViewerModal";
 import { fileNameFromImageUrl } from "../utils/directImageUrl";
 import { useReadReceiptSender } from "../hooks/useReadReceiptSender";
+import { usePublicReadReceipts } from "../hooks/usePublicReadReceipts";
 import { useUnreadThreads } from "../context/ThreadReadsContext";
 import { removeRoomReaction, sendRoomReaction } from "../features/chat/api";
 import { receiptTargets } from "../features/chat/messages/threadReads";
@@ -167,7 +168,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   ref,
 ) {
   const { palette, typography, spacing, resolvedColorScheme } = useTheme();
-  const { userIds: ignoredUsers } = useIgnoredUsers();
+  const { userIds: ignoredUsers, revision: ignoredRevision } = useIgnoredUsers();
   const [callHistoryTime, setCallHistoryTime] = useState(Date.now);
   const { messages, anchors, callSummaries, nextCallExpiry, readThroughEventId } = useMemo(
     () => projectCallHistory(timeline, latestEventId, Math.max(callHistoryTime, Date.now()), userId),
@@ -547,6 +548,10 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   // The room head can be a reply which the main timeline never displayed.
   const separateThreads = isRssRoom || !!threads?.size || unreadThreads.size > 0;
   const threadId = replyDrawer ? replyRootId : separateThreads ? "main" : undefined;
+  const readers = usePublicReadReceipts(
+    roomId, userId, replyDrawer ? replyRootId ?? null : null, messages, ignoredUsers,
+    ignoredRevision !== null && (!replyDrawer || !!replyRootId),
+  );
   const targets = useMemo(() => receiptTargets(
     timeline, threadId, readingTail, latestEventId, readThroughEventId, viewedNotification,
   ), [timeline, threadId, readingTail, latestEventId, readThroughEventId, viewedNotification]);
@@ -1061,6 +1066,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
             {crossedUpgrade && upgradeDivider}
             <MessageRow
               msg={msg}
+              readers={isHistorical ? undefined : readers.get(msg.eventId)}
               selfUserId={userId}
               rssArticle={article}
               replyCount={!isHistorical && onOpenThread ? countReplies(msg) : 0}

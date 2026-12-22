@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../theme/ThemeContext";
 import { ColorModeControl } from "../theme/ColorModeControl";
@@ -29,6 +29,9 @@ import UserAvatar from "./UserAvatar";
 import {
   getSendPublicReceipts,
   setSendPublicReceipts,
+  getShowPublicReceipts,
+  setShowPublicReceipts,
+  subscribeReceiptPrefs,
 } from "../utils/readReceiptPrefs";
 import NotificationSettingsPanel from "./NotificationSettingsPanel";
 import EncryptionSettingsPanel from "./EncryptionSettingsPanel";
@@ -108,28 +111,8 @@ export default function SettingsMenu({
   }
 
   // ---- Notifications ----
-  /**
-   * Public vs private read receipts.  Stored in localStorage via
-   * `readReceiptPrefs`; we mirror it into React state for the checkbox.  We
-   * re-read on `storage` events so another tab / profile toggling this stays
-   * in sync.
-   */
-  const [sendPublicReceipts, setSendPublicReceiptsState] = useState<boolean>(
-    () => getSendPublicReceipts(),
-  );
-  useEffect(() => {
-    function onStorage(e: StorageEvent) {
-      if (e.key === "pax.settings.sendPublicReceipts") {
-        setSendPublicReceiptsState(getSendPublicReceipts());
-      }
-    }
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, []);
-  const handleToggleSendPublicReceipts = useCallback((next: boolean) => {
-    setSendPublicReceiptsState(next);
-    setSendPublicReceipts(next);
-  }, []);
+  const sendPublicReceipts = useSyncExternalStore(subscribeReceiptPrefs, getSendPublicReceipts);
+  const showPublicReceipts = useSyncExternalStore(subscribeReceiptPrefs, getShowPublicReceipts);
 
   /** Desktop: remembered close action, or "ask" when the confirmation dialog should show each time. */
   const [closeWindowBehavior, setCloseWindowBehavior] = useState<
@@ -329,7 +312,7 @@ export default function SettingsMenu({
       label: "Notifications",
       description: "Read receipts",
       title: "Notifications",
-      blurb: "Control what other users can see about when you've read their messages.",
+      blurb: "Manage notification preferences and read receipts.",
       icon: Bell,
     },
     {
@@ -1232,59 +1215,39 @@ export default function SettingsMenu({
 
               <h3 style={sectionHeadingStyle}>Read receipts</h3>
               <p style={{ ...sectionDescriptionStyle, marginBottom: spacing.unit * 4 }}>
-                Pax always tracks what you&rsquo;ve read so rooms with new messages stand out in
-                the sidebar &mdash; this setting controls whether that information is shared with
-                other users, not whether it&rsquo;s tracked.
+                Your read position syncs across your devices and clears unread counts. You can choose
+                whether to share it and whether to see other people&rsquo;s receipts.
               </p>
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: spacing.unit * 2,
-                  padding: `${spacing.unit * 2.5}px ${spacing.unit * 3}px`,
-                  borderRadius: 8,
-                  border: `1px solid ${palette.border}`,
-                  backgroundColor: palette.bgTertiary,
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={sendPublicReceipts}
-                  onChange={(e) => handleToggleSendPublicReceipts(e.target.checked)}
-                  style={{
-                    accentColor: palette.accent,
-                    width: 16,
-                    height: 16,
-                    marginTop: 2,
-                    cursor: "pointer",
-                  }}
-                />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: typography.fontSizeSmall,
-                      fontWeight: typography.fontWeightMedium,
-                      color: palette.textHeading,
-                    }}
-                  >
-                    Send read receipts to others
+              {[
+                {
+                  label: "Send read receipts to others",
+                  description: "Share how far you’ve read with other room members. Off by default.",
+                  checked: sendPublicReceipts, set: setSendPublicReceipts,
+                },
+                {
+                  label: "Show other people’s read receipts",
+                  description: "Show small avatars below the last message each person marked as read in a chat or thread.",
+                  checked: showPublicReceipts, set: setShowPublicReceipts,
+                },
+              ].map(({ label, description, checked, set }) => (
+                <label key={label} style={{
+                  display: "flex", alignItems: "flex-start", gap: spacing.unit * 2,
+                  padding: `${spacing.unit * 2.5}px ${spacing.unit * 3}px`, marginTop: spacing.unit * 2,
+                  borderRadius: 8, border: `1px solid ${palette.border}`,
+                  backgroundColor: palette.bgTertiary, cursor: "pointer",
+                }}>
+                  <input type="checkbox" checked={checked} onChange={(e) => set(e.target.checked)}
+                    style={{ accentColor: palette.accent, width: 16, height: 16, marginTop: 2, cursor: "pointer" }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: typography.fontSizeSmall, fontWeight: typography.fontWeightMedium, color: palette.textHeading }}>
+                      {label}
+                    </div>
+                    <div style={{ fontSize: 12, color: palette.textSecondary, marginTop: spacing.unit, lineHeight: 1.4 }}>
+                      {description}
+                    </div>
                   </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: palette.textSecondary,
-                      marginTop: spacing.unit,
-                      lineHeight: 1.4,
-                    }}
-                  >
-                    When enabled, other Matrix users can see which messages you&rsquo;ve read
-                    (the small avatar indicators in clients like Element).  When disabled
-                    (the default), your read state still syncs across your own devices and
-                    clears your unread counts, but is kept private from other users.
-                  </div>
-                </div>
-              </label>
+                </label>
+              ))}
             </section>
           )}
 

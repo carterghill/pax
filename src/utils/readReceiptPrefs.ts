@@ -20,6 +20,34 @@
  */
 
 const STORAGE_KEY = "pax.settings.sendPublicReceipts";
+const SHOW_KEY = "pax.settings.showPublicReceipts";
+
+// Displaying other readers never changes what we send to the homeserver.
+export function getShowPublicReceipts(): boolean {
+  try {
+    return localStorage.getItem(SHOW_KEY) !== "false";
+  } catch {
+    return false;
+  }
+}
+
+export function setShowPublicReceipts(show: boolean): void {
+  try {
+    localStorage.setItem(SHOW_KEY, String(show));
+    window.dispatchEvent(new CustomEvent("pax:settings-changed", { detail: { key: SHOW_KEY } }));
+  } catch {
+    // Keep the saved value if storage is unavailable.
+  }
+}
+
+export function subscribeReceiptPrefs(notify: () => void) {
+  window.addEventListener("storage", notify);
+  window.addEventListener("pax:settings-changed", notify);
+  return () => {
+    window.removeEventListener("storage", notify);
+    window.removeEventListener("pax:settings-changed", notify);
+  };
+}
 
 export function getSendPublicReceipts(): boolean {
   try {

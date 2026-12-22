@@ -121,6 +121,8 @@ export function parseMatrixMessageHtml(html: string, { forSending = false } = {}
       }
       el.setAttribute("src", src);
       el.setAttribute("alt", alt);
+      // Presence alone marks a custom emoticon, regardless of its value.
+      if (source.hasAttribute("data-mx-emoticon")) el.setAttribute("data-mx-emoticon", "");
       const title = source.getAttribute("title");
       if (title != null) el.setAttribute("title", title);
       for (const name of ["width", "height"]) {

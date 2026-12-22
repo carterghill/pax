@@ -90,6 +90,12 @@ In a group room, select the **megaphone** in the header to post a **Room announc
 
 Pax checks the sender's room permissions at the time of the post before showing a role badge. An edited announcement or one whose permissions can't be verified appears as a regular message. Other Matrix clients can read the announcement as ordinary text.
 
+## Read receipts
+
+Small avatars under a message show who has publicly marked the conversation as read up to that point. Hover to see names or select the avatars to open the full list. Thread receipts appear inside the relevant thread.
+
+In **Settings → Notifications → Read receipts**, **Show other people’s read receipts** is on by default. **Send read receipts to others** is off by default. Turning either option on or off leaves the other unchanged. Private read receipts still sync across your own devices.
+
 ## Room threads
 
 Open a message's three-dot menu and choose **Start thread**. Send the first reply to create the thread. Select the reply count under a message or choose **Open thread** to continue the discussion. The regular **Reply** button keeps replies in the main conversation, except on RSS articles.
@@ -99,6 +105,8 @@ Reading to the bottom of a room clears the main conversation. The speech bubble 
 Native Matrix threads use separate read receipts and respect your public receipt setting. Pax also groups ordinary replies to articles into threads. For those replies, Pax remembers which ones you have read on this device.
 
 ## Media previews
+
+Custom Matrix emoji appear inline at the surrounding text size. Select an emoji to hide it or select its text label to show it. When media previews are disabled, Pax shows the label first.
 
 When you show or hide a preview, Pax remembers that choice for your account on this device after restart. It applies only to that item in that message, even if someone posts the same file or link again.
 
