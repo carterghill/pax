@@ -3,13 +3,48 @@ import { test } from "node:test";
 import {
   EMPTY_MEDIA_PREVIEW_CONFIG,
   PENDING_MEDIA_PREVIEW_CONFIG,
+  applyMediaPreviewUpdate,
   isMediaItemVisible,
+  mediaPreviewSelection,
   resolveInviteAvatarPolicy,
   resolveMediaPreviewPolicy,
   shouldAutoFetchExternalPreview,
   shouldShowInviteAvatars,
   shouldShowMediaPreviews,
 } from "./mediaPreviewConfig.ts";
+
+test("settings distinguish inheritance from a matching room override and preserve invite preferences", () => {
+  const id = "!a:example.org";
+  const config = {
+    global: { media_previews: "private" },
+    rooms: { [id]: { media_previews: "private", invite_avatars: "off" } },
+  };
+  assert.equal(mediaPreviewSelection(EMPTY_MEDIA_PREVIEW_CONFIG), "on");
+  assert.equal(mediaPreviewSelection(config, id), "private");
+  assert.equal(mediaPreviewSelection(config, "!missing:example.org"), "inherit");
+  const reset = applyMediaPreviewUpdate(config, {
+    global: null, rooms: { [id]: { invite_avatars: "off" } },
+  }, [id]);
+  assert.equal(mediaPreviewSelection(reset, id), "inherit");
+  assert.equal(resolveMediaPreviewPolicy(reset, id), "private");
+  assert.equal(shouldShowInviteAvatars(reset, id), false);
+  assert.equal(mediaPreviewSelection(config, id), "private");
+});
+
+test("sync applies only the scopes that changed while waiting for saves to reach the store", () => {
+  const id = "!a:example.org";
+  const other = "!b:example.org";
+  const local = { global: { media_previews: "off" }, rooms: { [id]: { media_previews: "off" } } };
+  const remote = { global: { media_previews: "on" }, rooms: { [other]: { media_previews: "private" } } };
+  const merged = applyMediaPreviewUpdate(local, remote, [other]);
+  assert.equal(mediaPreviewSelection(merged), "off");
+  assert.equal(mediaPreviewSelection(merged, id), "off");
+  assert.equal(mediaPreviewSelection(merged, other), "private");
+  assert.equal(mediaPreviewSelection(applyMediaPreviewUpdate(merged, remote, [null])), "on");
+  assert.equal(mediaPreviewSelection(applyMediaPreviewUpdate(merged, remote, [id]), id), "inherit");
+  assert.deepEqual(applyMediaPreviewUpdate(local, remote, null), remote);
+  assert.deepEqual(applyMediaPreviewUpdate(PENDING_MEDIA_PREVIEW_CONFIG, remote, [other]), remote);
+});
 
 test("unreadable or pending settings block automatic previews until absence is confirmed", () => {
   const roomId = "!space:example.org";

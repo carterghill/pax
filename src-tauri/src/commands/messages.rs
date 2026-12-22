@@ -2428,8 +2428,8 @@ pub async fn start_sync(
             let changed = recency.record_sync(&response).await;
             recency.publish(&app, changed);
 
-            // Publish even an empty snapshot after the first successful sync.
-            let mut media_preview_config_changed = !first_sync_done;
+            // Null identifies global account data. Room IDs identify room account data.
+            let mut preview_changes = Vec::new();
             for event in &response.account_data {
                 if let Ok(value) = event.deserialize_as::<serde_json::Value>() {
                     match value.get("type").and_then(|t| t.as_str()) {
@@ -2437,7 +2437,7 @@ pub async fn start_sync(
                             let _ = app.emit("encryption-status-changed", ());
                         }
                         Some(super::media_preview::MEDIA_PREVIEW_CONFIG_EVENT_TYPE) => {
-                            media_preview_config_changed = true;
+                            preview_changes.push(None);
                         }
                         _ => {}
                     }
@@ -2448,14 +2448,15 @@ pub async fn start_sync(
                     );
                 }
             }
-            if !media_preview_config_changed {
-                media_preview_config_changed = response.rooms.joined.values().any(|update| {
-                    update.account_data.iter().any(|ev| {
-                        ev.get_field::<&str>("type").ok().flatten()
-                            == Some(super::media_preview::MEDIA_PREVIEW_CONFIG_EVENT_TYPE)
-                    })
-                });
+            for (room_id, update) in &response.rooms.joined {
+                if update.account_data.iter().any(|ev| {
+                    ev.get_field::<&str>("type").ok().flatten()
+                        == Some(super::media_preview::MEDIA_PREVIEW_CONFIG_EVENT_TYPE)
+                }) {
+                    preview_changes.push(Some(room_id));
+                }
             }
+            let initial_preview_sync = !first_sync_done;
             super::direct_calls::receive_signals(&reconcile_state_arc, &client, &app, &response)
                 .await;
             super::group_calls::receive_signals(&reconcile_state_arc, &client, &app, &response).await;
@@ -2488,10 +2489,14 @@ pub async fn start_sync(
                 );
             }
 
-            if media_preview_config_changed {
+            if initial_preview_sync || !preview_changes.is_empty() {
                 // Null invalidates the previous policy and asks the UI to retry.
                 let snapshot = super::media_preview::read_snapshot(&client).await.ok();
-                let _ = app.emit("media-preview-config-changed", &snapshot);
+                let _ = app.emit("media-preview-config-changed", serde_json::json!({
+                    "userId": client.user_id(),
+                    "snapshot": snapshot,
+                    "changedScopes": (!initial_preview_sync).then_some(preview_changes),
+                }));
             }
 
             if let Some(Ok(attempts)) = room_upgrade_tasks.try_join_next() {

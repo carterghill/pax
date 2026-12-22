@@ -7,6 +7,9 @@
 
 export type MediaPreviewPolicy = "on" | "off" | "private";
 export type InviteAvatarPolicy = "on" | "off";
+export type MediaPreviewChange =
+  | { mediaPreviews: MediaPreviewPolicy | null }
+  | { inviteAvatars: InviteAvatarPolicy };
 
 export interface MediaPreviewConfigSnapshot {
   global: Record<string, unknown> | null;
@@ -24,6 +27,23 @@ export const PENDING_MEDIA_PREVIEW_CONFIG: MediaPreviewConfigSnapshot = {
   rooms: {},
 };
 
+/** Only replace the account data that actually changed. A full store snapshot
+ * can still be waiting for a different room's successful save to sync. */
+export function applyMediaPreviewUpdate(
+  current: MediaPreviewConfigSnapshot,
+  next: MediaPreviewConfigSnapshot,
+  changedScopes: (string | null)[] | null,
+): MediaPreviewConfigSnapshot {
+  if (!changedScopes || current === PENDING_MEDIA_PREVIEW_CONFIG) return next;
+  const updated = { global: current.global, rooms: { ...current.rooms } };
+  for (const roomId of changedScopes) {
+    if (roomId === null) updated.global = next.global;
+    else if (next.rooms[roomId]) updated.rooms[roomId] = next.rooms[roomId];
+    else delete updated.rooms[roomId];
+  }
+  return updated;
+}
+
 const PRIVATE_JOIN_RULES = new Set([
   "invite",
   "knock",
@@ -37,6 +57,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function hasField(obj: unknown, key: string): obj is Record<string, unknown> {
   return isRecord(obj) && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+}
+
+/** A room may explicitly select the same value as the global preference. */
+export function mediaPreviewSelection(
+  snapshot: MediaPreviewConfigSnapshot,
+  roomId?: string,
+): MediaPreviewPolicy | "inherit" {
+  if (roomId && !hasField(snapshot.rooms[roomId], "media_previews")) return "inherit";
+  return resolveMediaPreviewPolicy(snapshot, roomId);
 }
 
 /**

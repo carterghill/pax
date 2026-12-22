@@ -1,7 +1,8 @@
 import { moderateMember } from "../utils/spaceModeration";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { X, Loader2, Users, Shield, Bell, Rss, Settings as SettingsIcon } from "lucide-react";
+import { X, Loader2, Users, Shield, Bell, Image as ImageIcon, Rss, Settings as SettingsIcon } from "lucide-react";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useTheme } from "../theme/ThemeContext";
 import { paletteDialogShellBorderStyle } from "../theme/paletteBorder";
 import Dialog from "./Dialog";
@@ -9,6 +10,7 @@ import ModerationScopeDialog from "./ModerationScopeDialog";
 import SettingsMemberCategory from "./SettingsMemberCategory";
 import PowerLevelsSettingsPanel from "./PowerLevelsSettingsPanel";
 import NotificationSettingsPanel from "./NotificationSettingsPanel";
+import MediaPreviewSettings from "./MediaPreviewSettings";
 import RssBotSettingsPanel from "./RssBotSettingsPanel";
 import RoomUpgradeSettings from "./RoomUpgradeSettings";
 import RoomEncryptionSettings from "./RoomEncryptionSettings";
@@ -47,7 +49,16 @@ const VISIBILITY_OPTIONS: {
   },
 ];
 
-type SettingsTab = "general" | "members" | "permissions" | "notifications" | "rss";
+const tabs = [
+  { id: "general", label: "General", icon: SettingsIcon },
+  { id: "rss", label: "RSS Bot", icon: Rss },
+  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "media", label: "Media previews", icon: ImageIcon },
+  { id: "members", label: "Members", icon: Users },
+  { id: "permissions", label: "Permissions", icon: Shield },
+] as const;
+
+type SettingsTab = (typeof tabs)[number]["id"];
 
 interface RoomGeneralSnapshot {
   roomId: string;
@@ -95,6 +106,8 @@ export default function RoomSettingsDialog({
   moderationSpaceRootId = null,
 }: RoomSettingsDialogProps) {
   const { palette, typography, spacing } = useTheme();
+  const isMobile = useIsMobile();
+  const visibleTabs = tabs.filter(tab => isRss || tab.id !== "rss");
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [encryptionConfirmed, setEncryptionConfirmed] = useState(false);
@@ -398,8 +411,17 @@ export default function RoomSettingsDialog({
             </button>
           </div>
 
-          <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <div
+          <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", flex: 1, minHeight: 0, overflow: "hidden" }}>
+            {isMobile ? (
+              <select
+                aria-label="Room settings section"
+                value={activeTab}
+                onChange={(event) => setActiveTab(event.target.value as SettingsTab)}
+                style={{ ...detailInputStyle, width: "auto", margin: "12px 20px 0", flexShrink: 0 }}
+              >
+                {visibleTabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+              </select>
+            ) : <div
               style={{
                 width: 220,
                 flexShrink: 0,
@@ -425,13 +447,7 @@ export default function RoomSettingsDialog({
               >
                 Room Settings
               </div>
-              {[
-                { id: "general" as SettingsTab, label: "General", icon: SettingsIcon },
-                ...(isRss ? [{ id: "rss" as SettingsTab, label: "RSS Bot", icon: Rss }] : []),
-                { id: "notifications" as SettingsTab, label: "Notifications", icon: Bell },
-                { id: "members" as SettingsTab, label: "Members", icon: Users },
-                { id: "permissions" as SettingsTab, label: "Permissions", icon: Shield },
-              ].map((cat) => {
+              {visibleTabs.map((cat) => {
                 const Icon = cat.icon;
                 const isActive = activeTab === cat.id;
                 return (
@@ -461,7 +477,7 @@ export default function RoomSettingsDialog({
                   </button>
                 );
               })}
-            </div>
+            </div>}
 
             <div
               style={{
@@ -964,6 +980,9 @@ export default function RoomSettingsDialog({
 
                 {activeTab === "notifications" && (
                   <NotificationSettingsPanel scope="room" scopeId={roomId} />
+                )}
+                {activeTab === "media" && (
+                  <MediaPreviewSettings key={roomId} roomId={roomId} />
                 )}
                 {activeTab === "rss" && isRss && (
                   <RssBotSettingsPanel key={roomId} roomId={roomId} />

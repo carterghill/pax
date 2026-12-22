@@ -106,6 +106,10 @@ Native Matrix threads use separate read receipts and respect your public receipt
 
 ## Media previews
 
+In **Settings → Privacy & Media**, choose **Always**, **Private rooms only**, or **Never** under **Automatically show media**. Private rooms require an invitation, approval or membership in another room. Encryption alone does not make a room private. **Show room invitation avatars** controls room icons and direct chat invitation avatars separately. Both settings default to on.
+
+Open **Room Settings → Media previews** to choose a different policy for one room. **Use global setting** clears that override and follows future changes to your global preference. These settings sync through your Matrix account and affect only you.
+
 Custom Matrix emoji appear inline at the surrounding text size. Select an emoji to hide it or select its text label to show it. When media previews are disabled, Pax shows the label first.
 
 When you show or hide a preview, Pax remembers that choice for your account on this device after restart. It applies only to that item in that message, even if someone posts the same file or link again.

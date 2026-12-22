@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -19,9 +20,11 @@ import {
 } from "../utils/mediaPreviewChoices";
 import {
   PENDING_MEDIA_PREVIEW_CONFIG,
+  applyMediaPreviewUpdate,
   isMediaItemVisible,
   shouldAutoFetchExternalPreview,
   shouldShowInviteAvatars,
+  type MediaPreviewChange,
   type MediaPreviewConfigSnapshot,
 } from "../utils/mediaPreviewConfig";
 
@@ -48,6 +51,26 @@ const DEFAULT_VALUE: MediaPreviewContextValue = {
 
 export const MediaPreviewContext = createContext<MediaPreviewContextValue>(DEFAULT_VALUE);
 
+interface PreviewSync {
+  userId: string;
+  snapshot: MediaPreviewConfigSnapshot | null;
+  changedScopes: (string | null)[] | null;
+}
+
+interface PreviewSettings {
+  saving: boolean;
+  save: (roomId: string | null, change: MediaPreviewChange) => Promise<void>;
+}
+
+const MediaPreviewSettingsContext = createContext<PreviewSettings | null>(null);
+
+export function useMediaPreviewSettings() {
+  const { config } = useMediaPreviewConfig();
+  const settings = useContext(MediaPreviewSettingsContext);
+  if (!settings) throw new Error("Media settings require a MediaPreviewProvider");
+  return { config, ...settings };
+}
+
 export function MediaPreviewProvider({
   userId,
   children,
@@ -57,6 +80,32 @@ export function MediaPreviewProvider({
 }) {
   const [config, setConfig] = useState<MediaPreviewConfigSnapshot>(PENDING_MEDIA_PREVIEW_CONFIG);
   const [choices, setChoices] = useState<PreviewChoices | null>(null);
+  const [saving, setSaving] = useState(false);
+  const writing = useRef(false);
+
+  const save = useCallback(async (roomId: string | null, change: MediaPreviewChange) => {
+    if (writing.current || config === PENDING_MEDIA_PREVIEW_CONFIG) {
+      throw new Error("Media settings are busy.");
+    }
+    writing.current = true;
+    setSaving(true);
+    try {
+      const content = await invoke<Record<string, unknown>>("set_media_preview_config", {
+        expectedUserId: userId, roomId, change,
+      });
+      setConfig((current) => {
+        if (current === PENDING_MEDIA_PREVIEW_CONFIG) return current;
+        return roomId === null
+          ? { ...current, global: content }
+          : { ...current, rooms: { ...current.rooms, [roomId]: content } };
+      });
+    } finally {
+      writing.current = false;
+      setSaving(false);
+    }
+  }, [config, userId]);
+
+  const settings = useMemo(() => ({ saving, save }), [saving, save]);
 
   useEffect(() => {
     let active = true;
@@ -88,7 +137,9 @@ export function MediaPreviewProvider({
 
     async function refresh() {
       const request = ++revision;
-      const next = await invoke<MediaPreviewConfigSnapshot>("get_media_preview_config").catch(() => null);
+      const next = await invoke<MediaPreviewConfigSnapshot>("get_media_preview_config", {
+        expectedUserId: userId,
+      }).catch(() => null);
       if (!active || request !== revision) return;
       setConfig(next ?? PENDING_MEDIA_PREVIEW_CONFIG);
       if (!next) retry = window.setTimeout(refresh, 10_000);
@@ -97,14 +148,19 @@ export function MediaPreviewProvider({
     // Subscribe before reading so a slow startup snapshot can't undo a sync update.
     async function subscribe() {
       try {
-        const stop = await listen<MediaPreviewConfigSnapshot | null>(
+        const stop = await listen<PreviewSync>(
           "media-preview-config-changed",
           ({ payload }) => {
-            if (!active) return;
+            if (!active || payload.userId !== userId) return;
             ++revision;
             window.clearTimeout(retry);
-            setConfig(payload ?? PENDING_MEDIA_PREVIEW_CONFIG);
-            if (!payload) void refresh();
+            const { snapshot, changedScopes } = payload;
+            if (snapshot) {
+              setConfig((current) => applyMediaPreviewUpdate(current, snapshot, changedScopes));
+            } else {
+              setConfig(PENDING_MEDIA_PREVIEW_CONFIG);
+              void refresh();
+            }
           },
         );
         if (!active) return stop();
@@ -124,9 +180,11 @@ export function MediaPreviewProvider({
   }, [userId]);
 
   return (
-    <MediaPreviewPreferences key={userId} userId={userId} config={config} choices={choices}>
-      {children}
-    </MediaPreviewPreferences>
+    <MediaPreviewSettingsContext.Provider value={settings}>
+      <MediaPreviewPreferences key={userId} userId={userId} config={config} choices={choices}>
+        {children}
+      </MediaPreviewPreferences>
+    </MediaPreviewSettingsContext.Provider>
   );
 }
 

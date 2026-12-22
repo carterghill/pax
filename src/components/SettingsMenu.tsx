@@ -14,6 +14,7 @@ import {
   Palette,
   Volume2,
   Bell,
+  Image as ImageIcon,
   LogOut,
   Monitor,
   MonitorSmartphone,
@@ -34,6 +35,7 @@ import {
   subscribeReceiptPrefs,
 } from "../utils/readReceiptPrefs";
 import NotificationSettingsPanel from "./NotificationSettingsPanel";
+import MediaPreviewSettings from "./MediaPreviewSettings";
 import EncryptionSettingsPanel from "./EncryptionSettingsPanel";
 import AccountSignInPanel from "./AccountSignInPanel";
 import SessionsSettingsPanel from "./SessionsSettingsPanel";
@@ -53,6 +55,7 @@ type SettingsSection =
   | "appearance"
   | "audio"
   | "notifications"
+  | "privacy"
   | "system"
   | "encryption"
   | "sessions"
@@ -314,6 +317,14 @@ export default function SettingsMenu({
       title: "Notifications",
       blurb: "Manage notification preferences and read receipts.",
       icon: Bell,
+    },
+    {
+      id: "privacy",
+      label: "Privacy & Media",
+      description: "Previews and invite avatars",
+      title: "Privacy & Media",
+      blurb: "Choose what Pax shows automatically. These settings sync across your devices.",
+      icon: ImageIcon,
     },
     {
       id: "system",
@@ -1248,6 +1259,12 @@ export default function SettingsMenu({
                   </div>
                 </label>
               ))}
+            </section>
+          )}
+
+          {activeSection === "privacy" && (
+            <section style={{ ...panelStyle, padding: isMobile ? spacing.unit * 3 : panelStyle.padding }}>
+              <MediaPreviewSettings />
             </section>
           )}
 
