@@ -20,6 +20,7 @@ export interface IframeEmbed {
     aspect: number;
     /** Optional title for the iframe (accessibility). */
     title?: string;
+    thumbnail?: string;
   }
   
   export interface MetadataEmbed {
@@ -83,6 +84,7 @@ export interface IframeEmbed {
         src: `https://www.youtube.com/embed/${videoId}?${params}`,
         aspect: 16 / 9,
         title: "YouTube video",
+        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
       };
     },
   };

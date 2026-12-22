@@ -217,7 +217,8 @@ struct XmlImage {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct XmlImages {
+struct XmlMediaGroup {
+    description: String,
     thumbnail: Vec<XmlImage>,
     content: Vec<XmlImage>,
 }
@@ -250,7 +251,7 @@ struct XmlEntry {
     thumbnail: Vec<XmlImage>,
     content: Vec<XmlImage>,
     enclosure: Vec<XmlImage>,
-    group: Vec<XmlImages>,
+    group: Vec<XmlMediaGroup>,
 }
 
 fn parse_xml_feed(raw: &str, base: &Url) -> Option<FeedDocument> {
@@ -363,6 +364,7 @@ fn parse_xml_feed(raw: &str, base: &Url) -> Option<FeedDocument> {
                 title: feed_text(title, 240),
                 description: [&entry.description, &entry.summary, &entry.encoded]
                     .into_iter()
+                    .chain(entry.group.iter().map(|group| &group.description))
                     .find_map(|raw| feed_text(raw, 360)),
                 site_name,
                 via,
@@ -613,6 +615,28 @@ pub(super) fn parse_article(html: &str, base: &Url, feed_author: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_youtube_atom_media_group() {
+        let base = Url::parse("https://www.youtube.com/feeds/videos.xml").unwrap();
+        let feed = parse_feed(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+            <entry><title>Full video title</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=abcdefghijk"/>
+            <media:group><media:thumbnail url="https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"/>
+            <media:description>Highlights &amp; commentary</media:description></media:group>
+            </entry></feed>"#,
+            &base,
+        ).unwrap();
+        let link = Url::parse("https://www.youtube.com/watch?v=abcdefghijk").unwrap();
+        let preview = feed.preview_for(&link).unwrap();
+        assert_eq!(preview.title.as_deref(), Some("Full video title"));
+        assert_eq!(preview.description.as_deref(), Some("Highlights & commentary"));
+        assert_eq!(
+            preview.image.as_deref(),
+            Some("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        );
+    }
 
     #[test]
     fn reads_rss_namespaced_metadata_and_matches_tracking_links() {

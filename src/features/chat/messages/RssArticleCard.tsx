@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { ExternalLink, Eye, EyeOff, Rss } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, Play, Rss } from "lucide-react";
+import { IframePlayer } from "../../../components/LinkEmbed";
+import { resolveEmbed, type IframeEmbed } from "../../../utils/urlEmbed";
 import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
-import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
+import { cachedRssArticlePreview, getRssPreviewImage, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
 
 export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -65,6 +67,74 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null, even
   };
 }
 
+function YouTubePreview({ embed, href, title, poster, description }: {
+  embed: IframeEmbed;
+  href: string;
+  title: string;
+  poster?: string;
+  description?: string | null;
+}) {
+  const { palette, spacing, typography } = useTheme();
+  const [playing, setPlaying] = useState(false);
+  const [fallback, setFallback] = useState<string>();
+  useEffect(() => {
+    if (playing || poster || !embed.thumbnail) return;
+    let active = true;
+    void getRssPreviewImage(embed.thumbnail).then((image) => {
+      if (active && image) setFallback(image);
+    });
+    return () => { active = false; };
+  }, [embed.thumbnail, playing, poster]);
+
+  const playerUrl = new URL(embed.src);
+  playerUrl.searchParams.set("autoplay", "1");
+  const image = poster ?? fallback;
+  return (
+    <>
+      <div style={{ aspectRatio: "16 / 9", borderRadius: spacing.unit * 1.5, overflow: "hidden", background: "#111" }}>
+        {playing ? (
+          <IframePlayer embed={{ ...embed, title, src: playerUrl.href }} href={href} />
+        ) : (
+          <button
+            type="button"
+            aria-label={`Play ${title}`}
+            onClick={() => setPlaying(true)}
+            style={{
+              display: "grid", placeItems: "center", position: "relative", width: "100%", height: "100%",
+              cursor: "pointer", background: "transparent", border: 0, padding: 0, outlineOffset: -3,
+            }}
+          >
+            {image && <img src={image} alt="" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />}
+            <span style={{
+              position: "relative", display: "grid", placeItems: "center", width: 64, height: 44,
+              borderRadius: 12, background: embed.color, boxShadow: "0 2px 12px #0005",
+            }}>
+              <Play size={24} fill="white" color="white" aria-hidden />
+            </span>
+          </button>
+        )}
+      </div>
+      <a
+        href={href} target="_blank" rel="noopener noreferrer"
+        style={{
+          display: "block", marginTop: spacing.unit * 2, color: palette.textHeading,
+          fontSize: typography.fontSizeBase + 2, fontWeight: typography.fontWeightBold,
+          lineHeight: 1.35, overflowWrap: "anywhere", textDecoration: "none",
+        }}
+      >
+        {title} <ExternalLink size={13} aria-hidden color={palette.textSecondary} />
+      </a>
+      {description && description !== title && (
+        <p style={{
+          margin: `${spacing.unit}px 0 0`, fontSize: typography.fontSizeSmall, lineHeight: 1.5,
+          color: palette.textSecondary, overflowWrap: "anywhere", display: "-webkit-box",
+          WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden",
+        }}>{description}</p>
+      )}
+    </>
+  );
+}
+
 const headlineLines = 2;
 const summaryLines = 3;
 const thumbnailWidth = 128;
@@ -89,10 +159,12 @@ export const RssArticleCard = memo(function RssArticleCard({
   const [brokenImages, setBrokenImages] = useState(() => new Set<string>());
   const previewLabel = onReveal ? "Load external preview" : "Hide preview";
   const PreviewIcon = onReveal ? Eye : EyeOff;
+  const embed = useMemo(() => resolveEmbed(candidate.url), [candidate.url]);
+  const youtube = embed?.kind === "iframe" && embed.provider === "YouTube" ? embed : null;
   const article = preview?.article;
   const via = article?.via || candidate.via;
   const preferAnnouncement = candidate.via && !article?.via;
-  const site = (!preferAnnouncement && article?.siteName) || candidate.siteName || candidate.hostname;
+  const site = youtube ? "YouTube" : (!preferAnnouncement && article?.siteName) || candidate.siteName || candidate.hostname;
   const usableImage = (src?: string) => src && !brokenImages.has(src) ? src : undefined;
   const authorImage = usableImage(preview?.images.authorImage);
   const siteImage = !via || article?.siteName === site ? usableImage(preview?.images.siteImage) : undefined;
@@ -103,8 +175,10 @@ export const RssArticleCard = memo(function RssArticleCard({
     if (!src) return;
     setBrokenImages((previous) => previous.has(src) ? previous : new Set(previous).add(src));
   };
-  const authors = article?.authors.join(", ");
-  const title = (!preferAnnouncement && article?.title) || candidate.headline || candidate.hostname;
+  const authors = article?.authors.join(", ") || (youtube && candidate.siteName !== site ? candidate.siteName : undefined);
+  const metadataTitle = youtube ? article?.title?.replace(/ - YouTube$/i, "").trim() : article?.title;
+  const useHeadline = preferAnnouncement || (youtube && metadataTitle === "YouTube");
+  const title = (!useHeadline && metadataTitle) || candidate.headline || candidate.hostname;
   const description = article?.description;
   const published = formatRssPublication(article?.publishedAt);
   const byline = [authors, site, published?.label, via && `via ${via}`].filter(Boolean).join(" · ");
@@ -203,67 +277,77 @@ export const RssArticleCard = memo(function RssArticleCard({
           </button>
         )}
       </header>
-      {/* Keep the card's height independent of when its metadata and images arrive. */}
-      <div style={{ display: "flex", alignItems: "flex-start", gap: spacing.unit * 3, height: bodyHeight }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <a
-            href={candidate.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={title}
+      {youtube ? (
+        onReveal ? (
+          <a href={candidate.url} target="_blank" rel="noopener noreferrer" style={{ color: palette.textHeading, overflowWrap: "anywhere" }}>
+            {title} <ExternalLink size={12} aria-hidden />
+          </a>
+        ) : (
+          <YouTubePreview key={candidate.url} embed={youtube} href={candidate.url} title={title} poster={articleImage} description={description} />
+        )
+      ) : (
+        /* Keep article height independent of when metadata and images arrive. */
+        <div style={{ display: "flex", alignItems: "flex-start", gap: spacing.unit * 3, height: bodyHeight }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <a
+              href={candidate.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={title}
+              style={{
+                display: "-webkit-box",
+                WebkitLineClamp: headlineLines,
+                WebkitBoxOrient: "vertical",
+                height: headlineLineHeight * headlineLines,
+                overflow: "hidden",
+                color: palette.textHeading,
+                fontSize: typography.fontSizeBase,
+                fontWeight: typography.fontWeightBold,
+                lineHeight: `${headlineLineHeight}px`,
+                textUnderlineOffset: "0.18em",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {title} <ExternalLink size={12} aria-hidden style={{ verticalAlign: "baseline", color: palette.textSecondary }} />
+            </a>
+            {description && (
+              <p style={{
+                margin: `${spacing.unit}px 0 0`,
+                display: "-webkit-box",
+                WebkitLineClamp: summaryLines,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+                overflowWrap: "anywhere",
+                fontSize: typography.fontSizeSmall,
+                color: palette.textSecondary,
+                lineHeight: `${summaryLineHeight}px`,
+              }}>
+                {description}
+              </p>
+            )}
+          </div>
+          {!onReveal && <div
+            aria-hidden
             style={{
-              display: "-webkit-box",
-              WebkitLineClamp: headlineLines,
-              WebkitBoxOrient: "vertical",
-              height: headlineLineHeight * headlineLines,
+              position: "relative",
+              width: `min(30%, ${thumbnailWidth}px)`,
+              aspectRatio: `${thumbnailWidth} / ${thumbnailHeight}`,
+              flexShrink: 0,
               overflow: "hidden",
-              color: palette.textHeading,
-              fontSize: typography.fontSizeBase,
-              fontWeight: typography.fontWeightBold,
-              lineHeight: `${headlineLineHeight}px`,
-              textUnderlineOffset: "0.18em",
-              overflowWrap: "anywhere",
+              borderRadius: spacing.unit,
             }}
           >
-            {title} <ExternalLink size={12} aria-hidden style={{ verticalAlign: "baseline", color: palette.textSecondary }} />
-          </a>
-          {description && (
-            <p style={{
-              margin: `${spacing.unit}px 0 0`,
-              display: "-webkit-box",
-              WebkitLineClamp: summaryLines,
-              WebkitBoxOrient: "vertical",
-              overflow: "hidden",
-              overflowWrap: "anywhere",
-              fontSize: typography.fontSizeSmall,
-              color: palette.textSecondary,
-              lineHeight: `${summaryLineHeight}px`,
-            }}>
-              {description}
-            </p>
-          )}
+            {articleImage && (
+              <img
+                src={articleImage}
+                onError={hideBrokenImage}
+                alt=""
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+              />
+            )}
+          </div>}
         </div>
-        {!onReveal && <div
-          aria-hidden
-          style={{
-            position: "relative",
-            width: `min(30%, ${thumbnailWidth}px)`,
-            aspectRatio: `${thumbnailWidth} / ${thumbnailHeight}`,
-            flexShrink: 0,
-            overflow: "hidden",
-            borderRadius: spacing.unit,
-          }}
-        >
-          {articleImage && (
-            <img
-              src={articleImage}
-              onError={hideBrokenImage}
-              alt=""
-              style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
-            />
-          )}
-        </div>}
-      </div>
+      )}
     </article>
   );
 });

@@ -73,6 +73,71 @@ function youtubeErrorMessage(code: number): string {
 
 function IframeEmbedView({ embed, href }: { embed: IframeEmbed; href: string }) {
   const { palette, spacing, typography, resolvedColorScheme } = useTheme();
+  const width = MAX_EMBED_WIDTH;
+  const height = Math.round(width / embed.aspect);
+  const clampedHeight = Math.min(height, MAX_EMBED_HEIGHT);
+
+  const containerStyle: CSSProperties = {
+    position: "relative",
+    width,
+    maxWidth: "100%",
+    borderRadius: spacing.unit * 1.5,
+    overflow: "hidden",
+    border: `1px solid ${palette.border}`,
+    borderLeft: `3px solid ${embed.color}`,
+    backgroundColor: palette.bgSecondary,
+    marginTop: spacing.unit,
+    marginBottom: spacing.unit,
+    boxShadow:
+      resolvedColorScheme === "light"
+        ? "0 1px 3px rgba(0,0,0,0.06)"
+        : "0 2px 8px rgba(0,0,0,0.25)",
+  };
+
+  return (
+    <div style={containerStyle}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: `${spacing.unit}px ${spacing.unit * 1.5}px`,
+          backgroundColor: palette.bgTertiary,
+          borderBottom: `1px solid ${palette.border}`,
+        }}
+      >
+        <span
+          style={{
+            fontSize: typography.fontSizeSmall - 1,
+            fontWeight: typography.fontWeightMedium,
+            color: embed.color,
+            textTransform: "uppercase",
+            letterSpacing: "0.05em",
+          }}
+        >
+          {embed.provider}
+        </span>
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open in browser"
+          aria-label="Open in browser"
+          style={{ color: palette.textSecondary, lineHeight: 0 }}
+        >
+          <ExternalLink size={13} strokeWidth={2} />
+        </a>
+      </div>
+
+      <div style={{ height: clampedHeight }}>
+        <IframePlayer embed={embed} href={href} />
+      </div>
+    </div>
+  );
+}
+
+export function IframePlayer({ embed, href }: { embed: IframeEmbed; href: string }) {
+  const { palette, spacing, typography } = useTheme();
   const isYouTube = embed.provider === "YouTube";
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(() => isYouTube ? youtubeCodecError() : null);
@@ -144,128 +209,72 @@ function IframeEmbedView({ embed, href }: { embed: IframeEmbed; href: string }) 
     src = url.href;
   }
 
-  const width = MAX_EMBED_WIDTH;
-  const height = Math.round(width / embed.aspect);
-  const clampedHeight = Math.min(height, MAX_EMBED_HEIGHT);
-
-  const containerStyle: CSSProperties = {
-    position: "relative",
-    width,
-    maxWidth: "100%",
-    borderRadius: spacing.unit * 1.5,
-    overflow: "hidden",
-    border: `1px solid ${palette.border}`,
-    borderLeft: `3px solid ${embed.color}`,
-    backgroundColor: palette.bgSecondary,
-    marginTop: spacing.unit,
-    marginBottom: spacing.unit,
-    boxShadow:
-      resolvedColorScheme === "light"
-        ? "0 1px 3px rgba(0,0,0,0.06)"
-        : "0 2px 8px rgba(0,0,0,0.25)",
-  };
-
   return (
-    <div style={containerStyle}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: `${spacing.unit}px ${spacing.unit * 1.5}px`,
-          backgroundColor: palette.bgTertiary,
-          borderBottom: `1px solid ${palette.border}`,
-        }}
-      >
-        <span
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+      {error && (
+        <div
           style={{
-            fontSize: typography.fontSizeSmall - 1,
-            fontWeight: typography.fontWeightMedium,
-            color: embed.color,
-            textTransform: "uppercase",
-            letterSpacing: "0.05em",
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: spacing.unit,
+            padding: spacing.unit * 2,
+            backgroundColor: "#000",
+            color: "#fff",
+            fontSize: typography.fontSizeSmall,
+            textAlign: "center",
           }}
         >
-          {embed.provider}
-        </span>
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open in browser"
-          aria-label="Open in browser"
-          style={{ color: palette.textSecondary, lineHeight: 0 }}
+          <AlertCircle size={20} aria-hidden="true" />
+          <div role="status">
+            <div>Could not {loaded ? "play" : "load"} {embed.provider} embed</div>
+            <div style={{ color: "#ccc" }}>{error}</div>
+          </div>
+          <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "#fff" }}>
+            Open in browser
+          </a>
+        </div>
+      )}
+      {!error && !loaded && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: palette.bgSecondary,
+          }}
         >
-          <ExternalLink size={13} strokeWidth={2} />
-        </a>
-      </div>
-
-      <div style={{ position: "relative", width: "100%", height: clampedHeight }}>
-        {error && (
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: spacing.unit,
-              padding: spacing.unit * 2,
-              backgroundColor: "#000",
-              color: "#fff",
-              fontSize: typography.fontSizeSmall,
-              textAlign: "center",
-            }}
-          >
-            <AlertCircle size={20} aria-hidden="true" />
-            <div role="status">
-              <div>Could not {loaded ? "play" : "load"} {embed.provider} embed</div>
-              <div style={{ color: "#ccc" }}>{error}</div>
-            </div>
-            <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "#fff" }}>
-              Open in browser
-            </a>
-          </div>
-        )}
-        {!error && !loaded && (
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: palette.bgSecondary,
-            }}
-          >
-            <Play size={32} color={palette.textSecondary} style={{ opacity: 0.4 }} />
-          </div>
-        )}
-        {!error && (
-          <iframe
-            ref={iframeRef}
-            src={src}
-            title={embed.title ?? `${embed.provider} embed`}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            allowFullScreen
-            aria-hidden={!loaded}
-            tabIndex={loaded ? undefined : -1}
-            style={{
-              position: "absolute",
-              inset: 0,
-              width: "100%",
-              height: "100%",
-              border: "none",
-              opacity: loaded ? 1 : 0,
-              pointerEvents: loaded ? undefined : "none",
-              transition: "opacity 0.2s ease",
-            }}
-            onLoad={isYouTube ? undefined : () => setLoaded(true)}
-            onError={() => setError("The embedded player failed to load.")}
-          />
-        )}
-      </div>
+          <Play size={32} color={palette.textSecondary} style={{ opacity: 0.4 }} />
+        </div>
+      )}
+      {!error && (
+        <iframe
+          ref={iframeRef}
+          src={src}
+          title={embed.title ?? `${embed.provider} embed`}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowFullScreen
+          aria-hidden={!loaded}
+          tabIndex={loaded ? undefined : -1}
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            border: "none",
+            opacity: loaded ? 1 : 0,
+            pointerEvents: loaded ? undefined : "none",
+            transition: "opacity 0.2s ease",
+          }}
+          onLoad={isYouTube ? undefined : () => setLoaded(true)}
+          onError={() => setError("The embedded player failed to load.")}
+        />
+      )}
     </div>
   );
 }

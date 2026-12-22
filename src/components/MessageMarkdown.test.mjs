@@ -361,3 +361,27 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
   reopened.actions.reveal();
   assert.match(renderArticle().html, /aria-label="Hide preview"/);
 });
+
+test("YouTube RSS cards show video details and wait for play before embedding", () => {
+  function card(url, hidden = false) {
+    return renderToStaticMarkup(h(ThemeProvider, null, h(RssArticleCard, {
+      candidate: { url, hostname: "youtube.com", headline: "Short...", siteName: "Channel" },
+      preview: hidden ? null : {
+        article: { title: "Full video title - YouTube", description: "Episode highlights", authors: ["Channel"] },
+        images: { image: "data:image/jpeg;base64,AAAA" },
+      },
+      onReveal: hidden ? () => {} : undefined,
+      onHide: hidden ? undefined : () => {},
+      sender: "Feed", postedAt: "Today",
+    })));
+  }
+  for (const url of ["https://www.youtube.com/watch?v=abcdefghijk", "https://youtu.be/abcdefghijk"]) {
+    const html = card(url);
+    assert.match(html, /aria-label="Play Full video title"/);
+    assert.match(html, /Episode highlights/);
+    assert.match(html, /src="data:image\/jpeg/);
+    assert.doesNotMatch(html, /<iframe|Short\.\.\./);
+    assert.doesNotMatch(card(url, true), /<iframe|<img|aria-label="Play /);
+  }
+  assert.doesNotMatch(card("https://youtube.com/@channel"), /aria-label="Play /);
+});
