@@ -10,6 +10,8 @@ pub mod codec;
 mod avatars;
 mod attachments;
 mod app_badge;
+#[cfg(target_os = "linux")]
+mod appimage;
 mod call_notifications;
 mod file_cache;
 mod commands;
@@ -512,6 +514,10 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "linux")]
+            appimage::appimage_launcher,
+            #[cfg(target_os = "linux")]
+            appimage::save_appimage_launcher,
             voice::recording::start_audio_recording,
             voice::recording::stop_audio_recording,
             voice::recording::cancel_audio_recording,
@@ -794,6 +800,8 @@ pub fn run() {
             commands::lifecycle::clear_close_window_preference,
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            appimage::set_file_icon(app.handle());
             #[cfg(target_os = "windows")]
             if let Some(target) = message_open::MessageTarget::from_toast_args(
                 &std::env::args().collect::<Vec<_>>(),

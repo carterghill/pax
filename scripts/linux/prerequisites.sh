@@ -1,8 +1,8 @@
-# Sourced by build.sh, which enables errexit and pipefail.
+# Sourced by the Linux build scripts, which enable errexit and pipefail.
 confirm_setup() {
   local answer
   if [[ ! -t 0 ]]; then
-    echo "$1 Run npm run build:linux in a terminal to approve setup." >&2
+    echo "$1 Run npm run ${npm_lifecycle_event:-build:linux:packages} in a terminal to approve setup." >&2
     return 1
   fi
   read -r -p "$1 [y/N] " answer || return 1

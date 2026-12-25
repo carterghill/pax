@@ -1,3 +1,4 @@
+import AppImageLauncher from "./AppImageLauncher";
 import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../theme/ThemeContext";
@@ -1000,6 +1001,8 @@ export default function SettingsMenu({
                     <option value="quit">Quit completely</option>
                   </select>
                 </div>
+
+                <AppImageLauncher />
 
                 {launchOnStartup !== null && (
                   <label

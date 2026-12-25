@@ -21,7 +21,10 @@ Run `npm ci` from the checkout to install the JavaScript dependencies. For devel
 | Command | Run on | Release output |
 | --- | --- | --- |
 | `npm run build:mac` | macOS | A native `.app` and `.dmg` for the build Mac under `src-tauri/target/release/bundle/`. |
-| `npm run build:linux` | Linux with Docker | Debian and pacman packages for ARM64 and x86_64 under `src-tauri/target/linux-packages/`. |
+| `npm run build:linux` | Linux | One native AppImage under `src-tauri/target/release/bundle/appimage/`. |
+| `npm run build:linux:deb` | Linux | A native Debian package under `src-tauri/target/release/bundle/deb/`. |
+| `npm run build:linux:rpm` | Linux | A native RPM under `src-tauri/target/release/bundle/rpm/`. |
+| `npm run build:linux:packages` | Linux with Docker | Debian and pacman packages for ARM64 and x86_64 under `src-tauri/target/linux-packages/`. |
 | `npm run build:windows` | Windows ARM64 or x64 | Standard x64 and ARM64 setup EXEs in `release/windows/`, plus an NVENC setup EXE for each architecture when `cuda.h` is available. |
 
 ### macOS distribution
@@ -46,17 +49,23 @@ Open `release/windows/` after the command finishes. Choose `x64` for an Intel or
 
 ### Linux release packages
 
-Run `npm run build:linux` from the checkout. It writes four release files to `src-tauri/target/linux-packages/`: Debian packages for `arm64` and `amd64`, and pacman packages for `aarch64` and `x86_64`. The command publishes the files after both builds succeed.
+Run `npm run build:linux` in a terminal. Before compiling, it checks for Rust and native build tools including `patchelf`. On Debian-based systems it also checks development libraries and GStreamer packages, then offers to install missing APT packages. Unattended builds require these dependencies to be installed in advance. This builds only the AppImage for the host architecture. The release workflow handles updater signing.
 
-Run the command in a terminal. On elementary OS and Ubuntu it offers to install missing Docker or QEMU support through APT, requesting `sudo` when needed. It runs a small BusyBox container to check the second architecture before compiling. Accept the setup prompts to continue directly into the build. An unattended build requires a working Docker engine with emulation already configured.
+For Debian and pacman packages across both architectures, run `npm run build:linux:packages`. It writes four release files to `src-tauri/target/linux-packages/`: Debian packages for `arm64` and `amd64`, and pacman packages for `aarch64` and `x86_64`. The command publishes the files after both builds succeed.
+
+Run the Docker build in a terminal. On elementary OS and Ubuntu it offers to install missing Docker or QEMU support through APT, requesting `sudo` when needed. It runs a small BusyBox container to check the second architecture before compiling. Accept the setup prompts to continue directly into the build. An unattended build requires a working Docker engine with emulation already configured.
 
 Each architecture builds in a separate Debian 12 container using the repository's npm and Cargo lockfiles. The first run downloads the builder images and system packages. Allow time and disk space for two release compilations, especially the emulated one.
+
+### AppImage desktop integration
+
+On first launch, Pax offers to add a searchable application menu entry. You can also create or replace it under **Settings → System → Applications menu**. Pax shows the existing user entry before replacing it. Choosing **Not now** dismisses the offer for this Linux user.
+
+The launcher at `$XDG_DATA_HOME/applications/pax.desktop` opens a separate copy at `$XDG_DATA_HOME/com.carter.pax/appimage/Pax.AppImage`. The data directory defaults to `~/.local/share`. You can move or delete the original download. Launch Pax from the menu to apply updates to the installed copy. Pax also sets the AppImage’s custom icon on launch where the file manager supports GVfs metadata.
 
 ## Linux media dependencies
 
 On Debian-based Linux, install the Pax `.deb` with APT (for example, `sudo apt install ./pax_0.1.0_arm64.deb`) so it resolves the GStreamer dependencies. When running Pax from source, use `npm run setup:linux-media` before `npm start`. The setup command reads the same dependency list and uses APT to install missing packages. Restart Pax if it was already running.
-
-Build AppImages on Ubuntu with the GStreamer packages installed so Tauri can include the media framework.
 
 ## Room and space invitations
 

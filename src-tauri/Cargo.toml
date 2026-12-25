@@ -128,6 +128,7 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3"
 keyring = { version = "3.6.3", features = ["async-secret-service", "crypto-rust", "tokio"] }
 glib = "0.18"
 zbus = { version = "4", default-features = false, features = ["tokio"] }
