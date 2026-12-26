@@ -15,10 +15,11 @@ if (import.meta.env.DEV) {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <ThemeProvider>
-      <AppUpdaterProvider>
-        <App />
-        <AppImageLauncher startup />
-      </AppUpdaterProvider>
+      <AppImageLauncher>
+        <AppUpdaterProvider>
+          <App />
+        </AppUpdaterProvider>
+      </AppImageLauncher>
     </ThemeProvider>
   </React.StrictMode>,
 );

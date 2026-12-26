@@ -57,11 +57,19 @@ Run the Docker build in a terminal. On elementary OS and Ubuntu it offers to ins
 
 Each architecture builds in a separate Debian 12 container using the repository's npm and Cargo lockfiles. The first run downloads the builder images and system packages. Allow time and disk space for two release compilations, especially the emulated one.
 
-### AppImage desktop integration
+### AppImage installation
 
-On first launch, Pax offers to add a searchable application menu entry. You can also create or replace it under **Settings → System → Applications menu**. Pax shows the existing user entry before replacing it. Choosing **Not now** dismisses the offer for this Linux user.
+Open the downloaded AppImage and choose **Install Pax**. Installation needs no administrator privileges. Pax verifies the new file at `~/Applications/Pax.AppImage`, sets up the menu entry and starts the installed executable before removing the download. The updater runs from the installed location. If installation fails or another file occupies the destination, choose **Run once without installing**. This choice is temporary. Retry in **Settings → System → Installation** or reopen the installer.
 
-The launcher at `$XDG_DATA_HOME/applications/pax.desktop` opens a separate copy at `$XDG_DATA_HOME/com.carter.pax/appimage/Pax.AppImage`. The data directory defaults to `~/.local/share`. You can move or delete the original download. Launch Pax from the menu to apply updates to the installed copy. Pax also sets the AppImage’s custom icon on launch where the file manager supports GVfs metadata.
+The desktop entry lives at `$XDG_DATA_HOME/applications/pax.desktop` and the icon at `$XDG_DATA_HOME/icons/hicolor/256x256/apps/pax.png`. The data directory defaults to `~/.local/share`. Pax previews existing entries before replacing them. It also requests a custom AppImage file icon and writes thumbnails. File managers decide whether to display them.
+
+Quit Pax before opening a different AppImage. When Pax recognizes an installation, the installer shows both file paths and versions. **Open installed Pax and delete installer** removes the download only after the installed executable starts. If cleanup fails, you can open the installed copy and keep the file. **Reinstall Pax** replaces the installed version and launcher after confirmation, including a warning for downgrades. **Uninstall Pax for this user** keeps the installer, account data and system packages. Pax can migrate the old `com.carter.pax/appimage/Pax.AppImage` installation when the original launcher is still present. It leaves an unknown destination file alone. If another launcher already points to the download, manage it through that launcher.
+
+When a Debian, RPM or pacman package owns both `/usr/bin/pax` and the Pax system launcher, the installer offers **Switch to AppImage**. The switch updates your personal launcher and any recognized Pax login entry. It preserves account data. **Keep existing and quit** leaves your setup unchanged.
+
+After **Switch to AppImage**, Pax asks whether to uninstall the system version. **Yes** is recommended and selected by default. Choose **No, keep both versions** if other users need the package. Each explicit switch asks again. Removal affects all users and requires a separate authorization step through PolicyKit after the installed AppImage starts. It removes only the `pax` package. If you keep both, the menu opens the AppImage and the system command still runs the packaged version. You can revisit removal in Settings.
+
+From the installed app, use **Settings → System → Installation** to locate the file, repair its desktop entry or uninstall. Uninstall keeps account data and edited launchers. If the system package is still installed, removing the AppImage launcher makes its system counterpart visible again. Dock pins for `pax.desktop` can then open the system version. A repair replaces the displayed entry, so save any custom edits first.
 
 ## Linux media dependencies
 

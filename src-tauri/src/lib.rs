@@ -273,6 +273,8 @@ unsafe extern "system" fn JNI_OnLoad(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    appimage::wait_for_installer();
     // On KDE Plasma running a native Wayland session, force GTK/GDK to use
     // the XWayland backend.
     //
@@ -416,6 +418,14 @@ pub fn run() {
                     // branches we don't need a round-trip — deciding here
                     // keeps the close event cycle atomic from GTK's POV.
                     let app = window.app_handle().clone();
+                    #[cfg(target_os = "linux")]
+                    if appimage::installer_active() {
+                        api.prevent_close();
+                        if !appimage::busy() {
+                            app.exit(0);
+                        }
+                        return;
+                    }
                     let pref = commands::lifecycle::get_close_window_preference(app.clone())
                         .ok()
                         .flatten();
