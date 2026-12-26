@@ -59,7 +59,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: pax
             CFBundleURLSchemes: [pax]
-        CFBundleVersion: "0.1.0"
+        CFBundleVersion: "0.1.1"
     entitlements:
       path: pax_iOS/pax_iOS.entitlements
       properties:
