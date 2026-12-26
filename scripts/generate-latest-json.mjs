@@ -36,9 +36,7 @@ export function buildLatestManifest({
       requireArtifact(artifactsDir, `pax_${version}_${arch}.dmg`);
       expected.set(`darwin-${arch}`, `pax_${version}_${arch}.app.tar.gz`);
       expected.set(`linux-${arch}`, `pax_${version}_${linux}.AppImage`);
-      for (const suffix of ["", "-nvenc"]) {
-        expected.set(`windows-${arch}${suffix}`, `pax_${version}_${label}${suffix}-setup.exe`);
-      }
+      expected.set(`windows-${arch}`, `pax_${version}_${label}-setup.exe`);
     }
   }
   for (const metaFile of entries) {
@@ -75,6 +73,11 @@ export function buildLatestManifest({
   }
 
   if (expected.size) throw new Error(`Missing updater targets: ${[...expected.keys()].join(", ")}`);
+  // v0.1.0 NVENC clients request these custom targets. Both channels now
+  // install the exact same signed executable for their architecture.
+  for (const target of ["windows-x86_64", "windows-aarch64"]) {
+    if (platforms[target]) platforms[`${target}-nvenc`] ??= platforms[target];
+  }
   return {
     version,
     notes: notes ?? "",

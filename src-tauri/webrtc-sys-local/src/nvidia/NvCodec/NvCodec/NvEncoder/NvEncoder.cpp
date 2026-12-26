@@ -53,7 +53,7 @@ NvEncoder::NvEncoder(NV_ENC_DEVICE_TYPE eDeviceType,
       m_hEncoder(nullptr) {
   LoadNvEncApi();
 
-  if (!m_nvenc.nvEncOpenEncodeSession) {
+  if (!m_nvenc.nvEncOpenEncodeSessionEx) {
     m_nEncoderBuffer = 0;
     NVENC_THROW_ERROR("EncodeAPI not found", NV_ENC_ERR_NO_ENCODE_DEVICE);
   }
@@ -72,12 +72,14 @@ NvEncoder::NvEncoder(NV_ENC_DEVICE_TYPE eDeviceType,
 void NvEncoder::LoadNvEncApi() {
 #if defined(_WIN32)
 #if defined(_M_ARM64) || defined(__aarch64__)
-  HMODULE hModule = LoadLibrary(TEXT("nvEncodeAPIa64.dll"));
+  constexpr auto dll = L"nvEncodeAPIa64.dll";
 #elif defined(_WIN64)
-  HMODULE hModule = LoadLibrary(TEXT("nvEncodeAPI64.dll"));
+  constexpr auto dll = L"nvEncodeAPI64.dll";
 #else
-  HMODULE hModule = LoadLibrary(TEXT("nvEncodeAPI.dll"));
+  constexpr auto dll = L"nvEncodeAPI.dll";
 #endif
+  // Share one driver reference across the capability probe and encoder sessions.
+  static HMODULE hModule = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #else
   void* hModule = dlopen("libnvidia-encode.so.1", RTLD_LAZY);
 #endif
@@ -88,7 +90,9 @@ void NvEncoder::LoadNvEncApi() {
         NV_ENC_ERR_NO_ENCODE_DEVICE);
   }
 
+#if !defined(_WIN32)
   m_hModule = hModule;
+#endif
 
   typedef NVENCSTATUS(NVENCAPI *
                       NvEncodeAPIGetMaxSupportedVersion_Type)(uint32_t*);
@@ -102,6 +106,9 @@ void NvEncoder::LoadNvEncApi() {
           hModule, "NvEncodeAPIGetMaxSupportedVersion");
 #endif
 
+  if (!NvEncodeAPIGetMaxSupportedVersion) {
+    NVENC_THROW_ERROR("NVENC version query unavailable", NV_ENC_ERR_INVALID_VERSION);
+  }
   uint32_t version = 0;
   uint32_t currentVersion =
       (NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION;
@@ -976,9 +983,9 @@ int NvEncoder::GetCapabilityValue(GUID guidCodec, NV_ENC_CAPS capsToQuery) {
   }
   NV_ENC_CAPS_PARAM capsParam = {NV_ENC_CAPS_PARAM_VER};
   capsParam.capsToQuery = capsToQuery;
-  int v;
-  m_nvenc.nvEncGetEncodeCaps(m_hEncoder, guidCodec, &capsParam, &v);
-  return v;
+  int v = 0;
+  return m_nvenc.nvEncGetEncodeCaps(m_hEncoder, guidCodec, &capsParam, &v) ==
+                 NV_ENC_SUCCESS ? v : 0;
 }
 
 int NvEncoder::GetFrameSize() const {

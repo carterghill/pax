@@ -6,6 +6,19 @@ This template should help get you started developing with Tauri, React and Types
 
 - [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
 
+## Development setup
+
+Install Node.js with npm, Rust through rustup, and the native build tools for your platform. From the repository root, run the following after cloning or pulling changes.
+
+```sh
+npm run setup
+npm start
+```
+
+`npm run setup` updates the stable Rust toolchain selected by `rust-toolchain.toml`, reinstalls JavaScript packages from `package-lock.json`, and fetches Rust dependencies for this computer from `src-tauri/Cargo.lock`. The pinned Matrix SDK requires Rust 1.96 or newer.
+
+Use `npm run update:all` when maintaining dependencies. It updates stable Rust, runs `npm update` and `cargo update` within the declared version ranges, checks release compatibility, and fetches the updated Rust packages. Review both lockfile diffs before committing. Node.js, npm, and native system tools are managed separately.
+
 ## Rust build storage
 
 Development and test builds keep full debugger information for Pax and file and line numbers for dependencies. Incremental compilation is disabled to avoid accumulating object files on macOS. Cargo still reuses compiled dependencies between edits.
@@ -25,7 +38,7 @@ Run `npm ci` from the checkout to install the JavaScript dependencies. For devel
 | `npm run build:linux:deb` | Linux | A native Debian package under `src-tauri/target/release/bundle/deb/`. |
 | `npm run build:linux:rpm` | Linux | A native RPM under `src-tauri/target/release/bundle/rpm/`. |
 | `npm run build:linux:packages` | Linux with Docker | Debian and pacman packages for ARM64 and x86_64 under `src-tauri/target/linux-packages/`. |
-| `npm run build:windows` | Windows ARM64 or x64 | Standard x64 and ARM64 setup EXEs in `release/windows/`, plus an NVENC setup EXE for each architecture when `cuda.h` is available. |
+| `npm run build:windows` | Windows ARM64 or x64 | One installer per architecture (x64 and ARM64) in `release/windows/` with automatic NVENC detection. |
 
 ### macOS distribution
 
@@ -41,11 +54,9 @@ In Visual Studio Installer, enable **Desktop development with C++**, the Windows
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 ```
 
-Run `npm run build:windows` from either Windows machine. It checks for `cuda.h` beside `package.json`, then under `CUDA_PATH\include`. If the header is missing, the terminal offers to download it before compilation. Answer **Y** to build all four installers, or press **Enter** to build the two standard installers.
+Run `npm run build:windows` to build both installers. The build checks for `cuda.h` beside `package.json` and in `CUDA_PATH\include`. If missing, it downloads NVIDIA's pinned Windows CUDA package from PyPI, verifies its SHA-256 checksum, and extracts just the header into the checkout. Run `npm run setup:cuda-header` to prepare it separately.
 
-To install the header separately, run `npm run setup:cuda-header`. This downloads NVIDIA's pinned Windows CUDA package from PyPI, verifies its SHA-256 checksum, and extracts just `cuda.h` into the checkout. The same header works for both architectures. In unattended builds, run the setup command first if you want NVENC. Otherwise a missing header selects the two standard installers automatically.
-
-Open `release/windows/` after the command finishes. Choose `x64` for an Intel or AMD PC and `arm64` for a Windows on Arm PC. The regular `-setup.exe` works without NVIDIA drivers. Choose `-nvenc-setup.exe` for a machine with a compatible NVIDIA GPU and driver to enable NVIDIA hardware video encoding. The end user's PC only needs the driver for that variant. Both variants install the same Pax app.
+Open `release/windows/` and choose `x64` for an Intel or AMD PC or `arm64` for Windows on Arm. With the screen sharing codec set to Auto, Pax checks whether the installed NVIDIA driver can open an NVENC session for H.264. If unavailable, Pax uses software VP9. Users need no separate encoder download or CUDA toolkit.
 
 ### Linux release packages
 

@@ -5,17 +5,12 @@
 
 #if defined(WIN32)
 #include <windows.h>
+#include <delayimp.h>
 #else
 #include <dlfcn.h>
 #endif
 
 #include <iostream>
-
-#if defined(WIN32)
-static const char CUDA_DYNAMIC_LIBRARY[] = "nvcuda.dll";
-#else
-static const char CUDA_DYNAMIC_LIBRARY[] = "libcuda.so.1";
-#endif
 
 namespace livekit_ffi {
 
@@ -30,35 +25,46 @@ namespace livekit_ffi {
 
 #define CUCTX_CUDA_CALL_ERROR(call) \
   do {                              \
-    __CUCTX_CUDA_CALL(call, err__); \
+    __CUCTX_CUDA_CALL(call, false); \
   } while (0)
 
-static void* s_module_ptr = nullptr;
 static const int kRequiredDriverVersion = 11000;
 
-static bool load_cuda_modules() {
-  if (s_module_ptr)
-    return true;
-
 #if defined(WIN32)
-  // dll delay load
-  HMODULE module = LoadLibrary(TEXT("nvcuda.dll"));
-  if (!module) {
-    RTC_LOG(LS_INFO) << "nvcuda.dll is not found.";
+// Resolve every delayed CUDA import before calling any of them. Older
+// drivers may have nvcuda.dll but lack the context API selected by cuda.h.
+static bool resolve_cuda_imports() {
+  __try {
+    return SUCCEEDED(__HrLoadAllImportsForDll("nvcuda.dll"));
+  } __except (GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR, ERROR_PROC_NOT_FOUND) ||
+              GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND)
+                  ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
     return false;
   }
-  s_module_ptr = module;
-#elif defined(__linux__)
-  s_module_ptr = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_GLOBAL);
-  if (!s_module_ptr)
+}
+#endif
+
+static bool load_cuda_modules() {
+#if defined(WIN32)
+  static const bool available = [] {
+    HMODULE module = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module)
+      return false;
+    const bool resolved = resolve_cuda_imports();
+    FreeLibrary(module);  // delayimp retains its own reference
+    return resolved;
+  }();
+  return available;
+#else
+  void* module = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_GLOBAL);
+  if (!module)
     return false;
 
   // Close handle immediately because going to call `dlopen` again
   // in the implib module when cuda api called on Linux.
-  dlclose(s_module_ptr);
-  s_module_ptr = nullptr;
-#endif
+  dlclose(module);
   return true;
+#endif
 }
 
 static bool check_cuda_device() {
@@ -171,13 +177,13 @@ CUcontext CudaContext::GetContext() const {
   // Ensure the context is current
   CUcontext current;
   if (cuCtxGetCurrent(&current) != CUDA_SUCCESS) {
-    throw;
+    return nullptr;
   }
   if (cu_context_ == current) {
     return cu_context_;
   }
   if (cuCtxSetCurrent(cu_context_) != CUDA_SUCCESS) {
-    throw;
+    return nullptr;
   }
   return cu_context_;
 }
@@ -187,14 +193,6 @@ void CudaContext::Shutdown() {
   if (cu_context_) {
     cuCtxDestroy(cu_context_);
     cu_context_ = nullptr;
-  }
-  if (s_module_ptr) {
-#if defined(WIN32)
-    FreeLibrary((HMODULE)s_module_ptr);
-#elif defined(__linux__)
-    dlclose(s_module_ptr);
-#endif
-    s_module_ptr = nullptr;
   }
 }
 

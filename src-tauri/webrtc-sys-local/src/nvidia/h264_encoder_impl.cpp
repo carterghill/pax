@@ -387,7 +387,11 @@ int32_t NvidiaH264EncoderImpl::Encode(
     }
   } catch (const NVENCException& e) {
     RTC_LOG(LS_ERROR) << "Failed EncodeFrame NvEncoder " << e.what();
+#if defined(_WIN32)
+    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+#else
     return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
+#endif
   }
 
   return WEBRTC_VIDEO_CODEC_OK;

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "start": "concurrently --kill-others \"vite\" \"tauri dev\"",
+    "setup": "rustup update stable --no-self-update && npm ci && cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target host-tuple",
+    "update:all": "rustup update stable --no-self-update && npm update && cargo update --manifest-path src-tauri/Cargo.toml && npm run test:release && cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target host-tuple",
     "setup:linux-media": "node scripts/setup-linux-media.mjs",
     "setup:cuda-header": "node scripts/setup-cuda-header.mjs",
     "build": "tsc && vite build",

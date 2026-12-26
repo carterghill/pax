@@ -12,6 +12,8 @@ dist
 dist-ssr
 /release/windows/
 /cuda.h
+# Machine-specific Cargo settings for this checkout
+/.cargo/config.toml
 *.local
 
 # Editor directories and files

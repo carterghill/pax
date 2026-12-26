@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 
 // The driver header in this NVIDIA wheel is shared by both Windows targets.
@@ -16,27 +15,13 @@ function findCudaInclude() {
   );
 }
 
-async function confirmDownload() {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await terminal.question(
-      "No cuda.h found. Download NVIDIA's header to this checkout and build both NVENC installers? [y/N] "
-    );
-    return /^(y|yes)$/i.test(answer.trim());
-  } finally {
-    terminal.close();
-  }
-}
-
-export async function prepareCudaHeader({ prompt = false } = {}) {
+export async function prepareCudaHeader() {
   if (process.platform !== "win32") throw new Error("Run Windows CUDA header setup on Windows.");
   const existing = findCudaInclude();
   if (existing) {
     console.log(`Using CUDA header at ${join(existing, "cuda.h")}`);
     return existing;
   }
-  if (prompt && !(await confirmDownload())) return undefined;
 
   console.log("Downloading NVIDIA's CUDA 13.5.37 header package from PyPI (2.8 MB)...");
   const response = await fetch(wheelUrl, { signal: AbortSignal.timeout(120_000) });
@@ -67,5 +52,8 @@ export async function prepareCudaHeader({ prompt = false } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await prepareCudaHeader();
+  const include = await prepareCudaHeader();
+  if (process.env.GITHUB_ENV) {
+    appendFileSync(process.env.GITHUB_ENV, `PAX_WINDOWS_NVENC_INCLUDE=${include}\n`);
+  }
 }

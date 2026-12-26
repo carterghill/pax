@@ -480,18 +480,6 @@ pub fn run() {
             let mut updater_builder = tauri_plugin_updater::Builder::new();
             if let Some(target) = option_env!("PAX_UPDATE_TARGET").filter(|v| !v.is_empty()) {
                 updater_builder = updater_builder.target(target);
-            } else {
-                #[cfg(all(target_os = "windows", has_nvenc))]
-                {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        updater_builder = updater_builder.target("windows-x86_64-nvenc");
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        updater_builder = updater_builder.target("windows-aarch64-nvenc");
-                    }
-                }
             }
             app_builder
                 .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -859,6 +847,8 @@ fn detect_codec_early() {
     }));
     if let Ok(adapter) = adapter {
         codec::detect_best_codec(&adapter.get_info().name);
+    } else if cfg!(target_os = "windows") {
+        codec::detect_best_codec("unknown");
     } else {
         log::warn!("GPU adapter probe failed — defaulting to VP9 (safe software fallback)");
     }

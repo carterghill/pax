@@ -1,16 +1,8 @@
 //! Video codec selection for screen share publishing.
 //!
-//! Picks the best codec based on GPU hardware capabilities AND what
-//! hardware encoders were actually compiled into this build:
-//!
-//! Cascade:  HW-accelerated H264 → VP9 (libvpx) → VP8 (ultimate fallback)
-//!
-//! The key insight: just because a GPU *supports* hardware encoding doesn't
-//! mean every encoder path was compiled into *our* webrtc-sys fork.  On Windows,
-//! the patched NVENC path requires the CUDA SDK at build time (`has_nvenc`).
-//! On Linux, bundled libwebrtc can still use H264 (including NVENC paths at
-//! runtime) without that cfg, so NVIDIA + Auto still prefers H264 there.
-//! AMD on Windows gets VP9 (libvpx) rather than OpenH264 at high resolutions.
+//! Windows builds use cuda.h at compile time and probe the installed driver
+//! at runtime. Auto selects H.264 when WebRTC can open an NVENC session and
+//! software VP9 otherwise. Other platforms use the adapter and build flags.
 //!
 //! Compile-time cfg flags from build.rs:
 //!   has_nvenc         — NVIDIA NVENC encoder compiled in
@@ -83,9 +75,19 @@ pub fn resolve_codec() -> VideoCodec {
     }
 }
 
-// ── Compile-time hardware encoder availability ──────────────────────────
+// ── Hardware encoder availability ──────────────────────────────────────
 
-/// Returns true if this build has a hardware H264 encoder for NVIDIA GPUs.
+/// The Windows WebRTC factory caches a real H.264 encode session probe.
+#[cfg(all(target_os = "windows", has_nvenc))]
+fn has_hw_h264_nvidia() -> bool {
+    unsafe extern "C" {
+        fn pax_nvenc_available() -> bool;
+    }
+    // SAFETY: no arguments or shared Rust data. The native probe is thread-safe.
+    unsafe { pax_nvenc_available() }
+}
+
+#[cfg(not(all(target_os = "windows", has_nvenc)))]
 fn has_hw_h264_nvidia() -> bool {
     cfg!(has_nvenc)
 }
@@ -101,7 +103,7 @@ fn has_hw_videotoolbox() -> bool {
     cfg!(has_videotoolbox)
 }
 
-/// Returns true if ANY hardware video encoder was compiled into this build.
+/// Returns true if a hardware video encoder is available.
 /// Used by screen share to decide whether simulcast is safe (hardware encoders
 /// handle multiple layers cheaply; software encoders starve).
 pub fn has_hw_encoder() -> bool {
@@ -120,8 +122,8 @@ pub fn resolved_codec_is_hw_accelerated() -> bool {
     match codec {
         VideoCodec::H264 => has_hw_h264_nvidia() || has_hw_h264_vaapi() || has_hw_videotoolbox(),
         VideoCodec::AV1 => {
-            // AV1 is only selected when we know HW encode is available (NVENC AV1, VA-API AV1)
-            has_hw_h264_nvidia() || has_hw_h264_vaapi()
+            // The Windows NVIDIA factory only implements H264 and HEVC.
+            !cfg!(target_os = "windows") && (has_hw_h264_nvidia() || has_hw_h264_vaapi())
         }
         // VP8 / VP9 are always software (libvpx)
         _ => false,
@@ -136,11 +138,11 @@ pub fn resolved_codec_is_hw_accelerated() -> bool {
 ///
 /// Cascade per GPU vendor:
 ///
-///   NVIDIA + has_nvenc:
+///   Windows → H264 if the NVENC session probe succeeds, otherwise VP9.
+///   NVIDIA + has_nvenc on Linux:
 ///     RTX 40xx/50xx → AV1 (NVENC AV1)
 ///     Anything else → H264 (NVENC H264)
 ///   NVIDIA without has_nvenc + Linux → VP9 (NVENC not compiled; install cuda & rebuild)
-///   NVIDIA without has_nvenc + Windows → VP9
 ///
 ///   AMD + has_vaapi (Linux):
 ///     RX 7000+/9000+ → AV1 (if supported)
@@ -158,7 +160,15 @@ pub fn resolved_codec_is_hw_accelerated() -> bool {
 pub fn detect_best_codec(adapter_name: &str) {
     let name = adapter_name.to_uppercase();
 
-    let codec = if name.contains("NVIDIA") || name.contains("GEFORCE") {
+    // On hybrid laptops the display adapter can be Intel or AMD even when
+    // a separate NVIDIA GPU can encode the share.
+    let codec = if cfg!(target_os = "windows") {
+        if has_hw_h264_nvidia() {
+            VideoCodec::H264
+        } else {
+            VideoCodec::VP9
+        }
+    } else if name.contains("NVIDIA") || name.contains("GEFORCE") {
         if has_hw_h264_nvidia() {
             if has_nvidia_av1_support(&name) {
                 eprintln!("[Pax Codec] NVIDIA with AV1 (NVENC AV1)");
@@ -273,5 +283,16 @@ pub fn resolved_codec_label() -> &'static str {
         VideoCodec::AV1 => "AV1",
         VideoCodec::VP8 => "VP8",
         _ => "Unknown",
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn windows_auto_uses_encoder_availability_independent_of_display_adapter() {
+    let available = has_hw_h264_nvidia();
+    for adapter in ["Intel UHD Graphics", "NVIDIA GeForce RTX 4090", "unknown"] {
+        detect_best_codec(adapter);
+        assert_eq!(resolved_codec_label(), if available { "H264" } else { "VP9" });
+        assert_eq!(resolved_codec_is_hw_accelerated(), available);
     }
 }

@@ -230,65 +230,64 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Download NVIDIA CUDA header for NVENC variant
+      - name: Prepare NVIDIA CUDA header for runtime NVENC detection
         run: npm run setup:cuda-header
 
-      - name: Build Windows standard and NVENC NSIS installers
+      - name: Build signed Windows NSIS installer
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          CPU: ${{ matrix.cpu }}
+          PAX_UPDATE_TARGET: windows-${{ matrix.cpu }}
           LABEL: ${{ matrix.label }}
           RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
 
-          $variants = @(
-            @{ profile = "release"; suffix = ""; include = "off"; target = "windows-$env:CPU" },
-            @{ profile = "release-nvenc"; suffix = "-nvenc"; include = (Get-Location).Path; target = "windows-$env:CPU-nvenc" }
-          )
-
-          foreach ($v in $variants) {
-            Write-Host "Building Windows $env:LABEL ($($v.target))..."
-            $env:PAX_WINDOWS_NVENC_INCLUDE = $v.include
-            $env:PAX_UPDATE_TARGET = $v.target
-
-            npx tauri build `
-              --target $env:RUST_TARGET `
-              --bundles nsis `
-              --config src-tauri/tauri.release.conf.json `
-              -- --profile $v.profile --locked
-            if ($LASTEXITCODE -ne 0) {
-              throw "tauri build failed for $($v.target)"
-            }
-
-            $bundleDir = "src-tauri/target/$env:RUST_TARGET/$($v.profile)/bundle/nsis"
-            $installers = @(Get-ChildItem -Path $bundleDir -File -Filter "*-setup.exe")
-            if ($installers.Count -ne 1) {
-              throw "Expected one NSIS installer in $bundleDir, found $($installers.Count)"
-            }
-            $srcExe = $installers[0]
-            $srcSig = "$($srcExe.FullName).sig"
-            if (-not (Test-Path $srcSig)) {
-              throw "Missing updater signature $srcSig"
-            }
-
-            $dstExe = "pax_$($env:VERSION)_$($env:LABEL)$($v.suffix)-setup.exe"
-            $dstSig = "$dstExe.sig"
-
-            Copy-Item -Path $srcExe.FullName -Destination "release-artifacts/$dstExe" -Force
-            Copy-Item -Path $srcSig -Destination "release-artifacts/$dstSig" -Force
-
-            $meta = @{
-              target  = $v.target
-              file    = $dstExe
-              sigFile = $dstSig
-            } | ConvertTo-Json
-            Set-Content -Path "release-artifacts/updater-$($v.target).json" -Value $meta -Encoding UTF8
+          npx tauri build `
+            --target $env:RUST_TARGET `
+            --bundles nsis `
+            --config src-tauri/tauri.release.conf.json `
+            -- --locked
+          if ($LASTEXITCODE -ne 0) {
+            throw "tauri build failed for $env:PAX_UPDATE_TARGET"
           }
+
+          # A normal CUDA import prevents Windows from starting Pax without NVIDIA drivers.
+          $releaseDir = "src-tauri/target/$env:RUST_TARGET/release"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' |
+            Select-Object -First 1
+          $imports = & $dumpbin /imports:nvcuda.dll "$releaseDir/pax.exe" | Out-String
+          if ($LASTEXITCODE -ne 0 -or $imports -notmatch 'delay load imports:\s+nvcuda\.dll') {
+            throw "Expected a delay-loaded CUDA driver in $releaseDir/pax.exe"
+          }
+
+          $bundleDir = "$releaseDir/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $bundleDir -File -Filter "*-setup.exe")
+          if ($installers.Count -ne 1) {
+            throw "Expected one NSIS installer in $bundleDir, found $($installers.Count)"
+          }
+          $srcExe = $installers[0]
+          $srcSig = "$($srcExe.FullName).sig"
+          if (-not (Test-Path $srcSig)) {
+            throw "Missing updater signature $srcSig"
+          }
+
+          $dstExe = "pax_$($env:VERSION)_$($env:LABEL)-setup.exe"
+          $dstSig = "$dstExe.sig"
+
+          Copy-Item -Path $srcExe.FullName -Destination "release-artifacts/$dstExe" -Force
+          Copy-Item -Path $srcSig -Destination "release-artifacts/$dstSig" -Force
+
+          $meta = @{
+            target  = $env:PAX_UPDATE_TARGET
+            file    = $dstExe
+            sigFile = $dstSig
+          } | ConvertTo-Json
+          Set-Content -Path "release-artifacts/updater-$env:PAX_UPDATE_TARGET.json" -Value $meta -Encoding UTF8
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -441,6 +440,15 @@ jobs:
             --out release-assets/latest.json
           rm -f release-assets/updater-*.json
           cat release-assets/latest.json
+
+      - name: Link Windows installers above the collapsed asset list
+        run: |
+          node -e '
+            const { platforms } = require("./release-assets/latest.json");
+            console.log("\n## Windows downloads\n");
+            console.log(`[x64 (Intel or AMD)](${platforms["windows-x86_64"].url}) · [ARM64](${platforms["windows-aarch64"].url})`);
+            console.log("\nPax automatically uses NVENC on supported NVIDIA GPUs.");
+          ' >> release-meta/release-notes.txt
 
       - name: Create or update GitHub Release
         env:

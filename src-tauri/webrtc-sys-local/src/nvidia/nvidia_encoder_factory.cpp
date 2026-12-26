@@ -9,6 +9,32 @@
 
 namespace webrtc {
 
+#if defined(_WIN32)
+// Use the same device and session API as the real encoder. CUDA alone does
+// not imply that the GPU can encode H.264. Release the test session and GPU
+// context immediately, even when opening the session fails.
+extern "C" bool pax_nvenc_available() noexcept {
+  static const bool available = [] {
+    livekit_ffi::CudaContext cuda;
+    if (!cuda.Initialize())
+      return false;
+    bool supported = false;
+    try {
+      if (auto context = cuda.GetContext()) {
+        NvEncoderCuda probe(context, 640, 480, NV_ENC_BUFFER_FORMAT_IYUV, 0);
+        supported = probe.GetCapabilityValue(NV_ENC_CODEC_H264_GUID,
+                                             NV_ENC_CAPS_WIDTH_MAX) > 0;
+      }
+    } catch (const std::exception& error) {
+      RTC_LOG(LS_INFO) << "NVENC unavailable: " << error.what();
+    }
+    cuda.Shutdown();
+    return supported;
+  }();
+  return available;
+}
+#endif
+
 NvidiaVideoEncoderFactory::NvidiaVideoEncoderFactory() {
   std::map<std::string, std::string> baselineParameters = {
       {"profile-level-id", "42e01f"},
@@ -35,6 +61,9 @@ NvidiaVideoEncoderFactory::NvidiaVideoEncoderFactory() {
 NvidiaVideoEncoderFactory::~NvidiaVideoEncoderFactory() {}
 
 bool NvidiaVideoEncoderFactory::IsSupported() {
+#if defined(_WIN32)
+  return pax_nvenc_available();
+#else
   if (!livekit_ffi::CudaContext::IsAvailable()) {
     RTC_LOG(LS_WARNING) << "Cuda Context is not available.";
     return false;
@@ -42,6 +71,7 @@ bool NvidiaVideoEncoderFactory::IsSupported() {
 
   std::cout << "Nvidia Encoder is supported." << std::endl;
   return true;
+#endif
 }
 
 std::unique_ptr<VideoEncoder> NvidiaVideoEncoderFactory::Create(
@@ -51,24 +81,28 @@ std::unique_ptr<VideoEncoder> NvidiaVideoEncoderFactory::Create(
   for (const auto& supported_format : supported_formats_) {
     if (format.IsSameCodec(supported_format)) {
       if (!cu_context_) {
-        cu_context_ = livekit_ffi::CudaContext::GetInstance();
-        if (!cu_context_->Initialize()) {
+        auto* cuda = livekit_ffi::CudaContext::GetInstance();
+        if (!cuda->Initialize()) {
           RTC_LOG(LS_ERROR) << "Failed to initialize CUDA context.";
           return nullptr;
         }
+        cu_context_ = cuda;
       }
 
+      auto context = cu_context_->GetContext();
+      if (!context)
+        return nullptr;
       if (format.name == "H264") {
         RTC_LOG(LS_INFO) << "Using NVIDIA HW encoder (NVENC) for H264";
         return std::make_unique<NvidiaH264EncoderImpl>(
-            env, cu_context_->GetContext(), CU_MEMORYTYPE_DEVICE,
+            env, context, CU_MEMORYTYPE_DEVICE,
             NV_ENC_BUFFER_FORMAT_IYUV, format);
       }
 
       if (format.name == "H265" || format.name == "HEVC") {
         RTC_LOG(LS_INFO) << "Using NVIDIA HW encoder (NVENC) for H265/HEVC";
         return std::make_unique<NvidiaH265EncoderImpl>(
-            env, cu_context_->GetContext(), CU_MEMORYTYPE_DEVICE,
+            env, context, CU_MEMORYTYPE_DEVICE,
             NV_ENC_BUFFER_FORMAT_IYUV, format);
       }
     }

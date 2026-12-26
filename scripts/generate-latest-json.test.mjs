@@ -103,7 +103,7 @@ test("buildLatestManifest throws if a signature file is missing", () => {
   }
 });
 
-test("desktop releases require both DMGs and all eight matching updater bundles", (t) => {
+test("desktop releases use six bundles and migrate both legacy NVENC targets", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pax-desktop-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const build = () => buildLatestManifest({
@@ -123,14 +123,25 @@ test("desktop releases require both DMGs and all eight matching updater bundles"
   add("linux-aarch64", "aarch64.AppImage");
   add("linux-x86_64", "amd64.AppImage");
   add("windows-aarch64", "arm64-setup.exe");
-  add("windows-aarch64-nvenc", "arm64-nvenc-setup.exe");
-  add("windows-x86_64", "x64-setup.exe");
   put("pax_1.2.3_aarch64.dmg");
   assert.throws(build, /x86_64\.dmg/);
   put("pax_1.2.3_x86_64.dmg");
-  assert.throws(build, /Missing updater targets: windows-x86_64-nvenc/);
+  assert.throws(build, /Missing updater targets: windows-x86_64/);
+  add("windows-x86_64", "x64-setup.exe");
+  const { platforms } = build();
+  assert.equal(Object.keys(platforms).length, 8);
+  for (const [arch, label] of [["x86_64", "x64"], ["aarch64", "arm64"]]) {
+    const file = `pax_1.2.3_${label}-setup.exe`;
+    const target = `windows-${arch}`;
+    assert.ok(platforms[target].url.endsWith(`/${file}`));
+    assert.deepEqual(platforms[`${target}-nvenc`], platforms[target]);
+    rmSync(join(dir, file));
+    assert.throws(build, { message: `Missing or empty release artifact: ${file}` });
+    put(file);
+  }
   add("windows-x86_64-nvenc", "x64-nvenc-setup.exe");
-  assert.equal(Object.keys(build().platforms).length, 8);
+  assert.throws(build, /Unexpected release files for windows-x86_64-nvenc/);
+  rmSync(join(dir, "updater-windows-x86_64-nvenc.json"));
   add("darwin-x86_64", "aarch64.app.tar.gz");
   assert.throws(build, /Unexpected release files for darwin-x86_64/);
 });

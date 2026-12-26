@@ -38,6 +38,9 @@
 #endif
 
 #if defined(USE_NVIDIA_VIDEO_CODEC)
+#if defined(_WIN32)
+#include "api/video_codecs/video_encoder_software_fallback_wrapper.h"
+#endif
 #include "nvidia/nvidia_encoder_factory.h"
 #endif
 
@@ -112,8 +115,21 @@ VideoEncoderFactory::InternalFactory::Create(
     const webrtc::SdpVideoFormat& format) {
   for (const auto& factory : factories_) {
     for (const auto& supported_format : factory->GetSupportedFormats()) {
-      if (supported_format.IsSameCodec(format))
-        return factory->Create(env, format);
+      if (supported_format.IsSameCodec(format)) {
+        if (auto encoder = factory->Create(env, format)) {
+#if defined(_WIN32) && defined(USE_NVIDIA_VIDEO_CODEC)
+          // The session limit can be reached after the startup probe. Keep
+          // the negotiated H.264 codec if a share needs to fall back later.
+          if (format.name == "H264") {
+            if (auto fallback = Factory().Create(env, format)) {
+              return webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
+                  env, std::move(fallback), std::move(encoder), false);
+            }
+          }
+#endif
+          return encoder;
+        }
+      }
     }
   }
 

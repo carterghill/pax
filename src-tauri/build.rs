@@ -157,6 +157,10 @@ fn main() {
     match target_os.as_str() {
         "windows" if matches!(target_arch.as_str(), "x86_64" | "aarch64") => {
             if windows_nvenc::include_dir().is_some() {
+                // Apply to the final executable, DLL and test harnesses. Without
+                // delay loading Windows refuses to launch Pax on non-NVIDIA PCs.
+                println!("cargo:rustc-link-arg=/DELAYLOAD:nvcuda.dll");
+                println!("cargo:rustc-link-lib=delayimp");
                 println!("cargo:rustc-cfg=has_nvenc");
                 println!("cargo:warning=Pax: NVENC hardware encoding enabled");
             } else {
