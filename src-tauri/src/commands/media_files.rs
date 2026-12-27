@@ -37,14 +37,46 @@ pub async fn get_matrix_image_path(
     state: State<'_, Arc<AppState>>,
     request: serde_json::Value,
     lease_id: String,
+    preview_edge: Option<u32>,
 ) -> Result<String, String> {
-    let params: MediaRequestParameters =
+    let mut params: MediaRequestParameters =
         serde_json::from_value(request).map_err(|e| format!("Invalid media request: {e}"))?;
-    let identity = crate::attachments::request_key(&params)?;
+    let edge = preview_edge.map(|size| size.clamp(64, 4096));
+    let identity = media_identity(&mut params, edge)?;
     state
         .attachments
-        .acquire(&identity, &lease_id, fetch_matrix_media(&state, &params))
+        .acquire(&identity, &lease_id, async {
+            let (bytes, ext) = fetch_matrix_media(&state, &params).await?;
+            match edge {
+                Some(edge) => super::image_preview::prepare(bytes, ext, edge).await,
+                None => Ok((bytes, ext)),
+            }
+        })
         .await
+}
+
+fn media_identity(params: &mut MediaRequestParameters, edge: Option<u32>) -> Result<String, String> {
+    // The viewer (and its Save action) receives the same event as the row.
+    // Only the row opts into a preview. Always fetch originals for the viewer.
+    let Some(edge) = edge else {
+        params.format = MediaFormat::File;
+        return crate::attachments::request_key(params);
+    };
+    if matches!(params.source, MediaSource::Encrypted(_)) {
+        // The SDK decrypts the original even for thumbnail requests. Use the
+        // full timeout and avoid retrying the same file as a fallback.
+        params.format = MediaFormat::File;
+    } else if let MediaFormat::Thumbnail(settings) = &mut params.format {
+        // Keep the existing server size as a floor. Some servers choose the
+        // closest preset and some silently return the full image.
+        settings.width = settings.width.max(UInt::from(edge));
+        settings.height = settings.height.max(UInt::from(edge));
+        settings.animated = true;
+    }
+    Ok(format!(
+        "preview-{edge}:{}",
+        crate::attachments::request_key(params)?
+    ))
 }
 
 #[tauri::command]

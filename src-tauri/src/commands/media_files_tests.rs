@@ -12,6 +12,56 @@ const UPLOAD: &str = "/_matrix/media/v3/upload";
 const URI: &str = "mxc://example.org/attachment";
 const ENCRYPTION: &str = "/_matrix/client/v3/rooms/!test:example.org/state/m.room.encryption/";
 
+#[test]
+fn chat_previews_and_originals_have_distinct_cache_entries() {
+    for media in [
+        json!({"url": URI}),
+        json!({"file": {
+            "url": URI, "v": "v2", "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+            "key": {"kty":"oct","key_ops":["encrypt","decrypt"],"alg":"A256CTR","k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ext":true},
+            "hashes": {"sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+        }}),
+    ] {
+        let mut event = json!({"msgtype":"m.image", "body":"photo.jpg","info":{"w":3200,"h":2400}});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(media.as_object().unwrap().clone());
+        let display = super::super::message_display::extract_message_display(
+            &serde_json::from_value(event).unwrap(),
+        );
+        assert_eq!(
+            (display.image_width, display.image_height),
+            (Some(3200), Some(2400))
+        );
+        let request: MediaRequestParameters =
+            serde_json::from_value(display.image_media_request.unwrap()).unwrap();
+        let mut preview = request.clone();
+        let key = media_identity(&mut preview, Some(1088)).unwrap();
+        assert_eq!(
+            key,
+            media_identity(&mut request.clone(), Some(1088)).unwrap()
+        );
+        assert_ne!(
+            key,
+            media_identity(&mut request.clone(), Some(576)).unwrap()
+        );
+        if media.get("file").is_some() {
+            assert!(matches!(preview.source, MediaSource::Encrypted(_)));
+            assert!(matches!(preview.format, MediaFormat::File));
+        } else {
+            let MediaFormat::Thumbnail(settings) = preview.format else {
+                panic!()
+            };
+            assert_eq!(u64::from(settings.width), 1088);
+            assert!(settings.animated);
+        }
+        let mut original = request;
+        assert_ne!(key, media_identity(&mut original, None).unwrap());
+        assert!(matches!(original.format, MediaFormat::File));
+    }
+}
+
 async fn fixture(encrypted: bool) -> (Server, TestDir, Room) {
     let server = Server::start().await;
     let dir = TestDir::new();

@@ -290,8 +290,8 @@ export function sendTypingNotice(request: TypingNoticeRequest): Promise<void> {
   return invoke("send_typing_notice", invokeArgs(request));
 }
 
-export function getMatrixImagePath(request: unknown, leaseId: string): Promise<string> {
-  return invoke<string>("get_matrix_image_path", { request, leaseId });
+export function getMatrixImagePath(request: unknown, leaseId: string, previewEdge?: number): Promise<string> {
+  return invoke<string>("get_matrix_image_path", { request, leaseId, previewEdge });
 }
 
 export function releaseMatrixMedia(leaseId: string): Promise<void> {

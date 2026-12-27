@@ -4,9 +4,12 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { decode } from "blurhash";
 import { acquireMatrixMedia } from "../features/chat/media";
 import { useTheme } from "../theme/ThemeContext";
-import { inlineMediaAspectBoxStyle } from "../utils/inlineMediaLayout";
+import { inlineMediaAspectBoxStyle, matrixPreviewEdge } from "../utils/inlineMediaLayout";
 
 const INLINE_IMAGE_MAX_HEIGHT = 400;
+// Learn missing dimensions for subsequent mounts without retaining the event
+// (which can contain decryption keys) beyond its lifetime in the message cache.
+const measuredSizes = new WeakMap<object, { width: number; height: number }>();
 
 export function matrixImageBox(width?: number, height?: number, sticker = false) {
   const frame = inlineMediaAspectBoxStyle(width ?? 0, height ?? 0, sticker ? 160 : INLINE_IMAGE_MAX_HEIGHT);
@@ -72,10 +75,17 @@ export default function MessageMatrixImage({
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const wrapperRef = useRef<HTMLElement>(null);
-  const frame = matrixImageBox(metaWidth, metaHeight, !!stickerAlt);
-  // Only unload rows with a stable box. Inline emoticons and images without
-  // dimensions must keep their intrinsic size for text layout and scroll anchoring.
-  const defer = !inline && !!frame && typeof IntersectionObserver !== "undefined";
+  const isInline = !!inline;
+  const sticker = !!stickerAlt;
+  const maxSize = sticker ? 160 : INLINE_IMAGE_MAX_HEIGHT;
+  // Freeze the fallback until remount. Changing it on load shifts every
+  // following message, even if the user has already scrolled past this row.
+  const [measured] = useState(() => !inline && request && typeof request === "object"
+    ? measuredSizes.get(request) : undefined);
+  const width = metaWidth ?? measured?.width;
+  const height = metaHeight ?? measured?.height;
+  const frame = matrixImageBox(width, height, sticker);
+  const defer = !isInline && typeof IntersectionObserver !== "undefined";
   const [nearby, setNearby] = useState(false);
   const active = !defer || nearby;
 
@@ -90,7 +100,7 @@ export default function MessageMatrixImage({
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [defer, failed, !!onExpand]);
+  }, [defer, !!onExpand]);
 
   const blurhashDataUrl = useMemo(
     () => (active && !loaded && blurhash ? decodeBlurhashToDataUrl(blurhash, BLURHASH_W, BLURHASH_H) : null),
@@ -118,7 +128,13 @@ export default function MessageMatrixImage({
       };
     }
 
-    const media = acquireMatrixMedia(parsed);
+    // Matrix GIF messages already use the original file. Reuse that lease
+    // identity in the viewer rather than downloading the animation twice.
+    const original = !sticker && (parsed as { format?: unknown } | null)?.format === "File";
+    const edge = isInline || original
+      ? undefined
+      : matrixPreviewEdge(width ?? 0, height ?? 0, sticker, window.devicePixelRatio);
+    const media = acquireMatrixMedia(parsed, edge);
     media.path
       .then((path) => {
         if (!cancelled) setSrc(convertFileSrc(path));
@@ -135,7 +151,7 @@ export default function MessageMatrixImage({
       cancelled = true;
       media.dispose();
     };
-  }, [requestKey, active]);
+  }, [requestKey, active, width, height, sticker, isInline]);
 
   useEffect(() => {
     const img = imgRef.current;
@@ -144,7 +160,6 @@ export default function MessageMatrixImage({
     };
   }, [src]);
 
-  const maxSize = stickerAlt ? 160 : INLINE_IMAGE_MAX_HEIGHT;
   if (inline) {
     if (failed || !src) {
       if (inline.fitTile) return failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />;
@@ -172,35 +187,33 @@ export default function MessageMatrixImage({
     );
   }
 
-  if (failed) {
-    return (
-      <div style={{ marginTop: spacing.unit }}>
+  const failure = failed && (
+    <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
+      <p
+        style={{
+          margin: 0,
+          color: palette.textSecondary,
+          fontSize: typography.fontSizeSmall,
+        }}
+      >
+        {stickerAlt ? `Sticker unavailable · ${stickerAlt}` : "Could not load image."}
+      </p>
+      {errorDetail ? (
         <p
           style={{
-            margin: 0,
+            margin: `${spacing.unit}px 0 0`,
             color: palette.textSecondary,
-            fontSize: typography.fontSizeSmall,
+            fontSize: typography.fontSizeSmall * 0.92,
+            opacity: 0.85,
+            wordBreak: "break-word",
+            fontFamily: "ui-monospace, monospace",
           }}
         >
-          {stickerAlt ? `Sticker unavailable · ${stickerAlt}` : "Could not load image."}
+          {errorDetail}
         </p>
-        {errorDetail ? (
-          <p
-            style={{
-              margin: `${spacing.unit}px 0 0`,
-              color: palette.textSecondary,
-              fontSize: typography.fontSizeSmall * 0.92,
-              opacity: 0.85,
-              wordBreak: "break-word",
-              fontFamily: "ui-monospace, monospace",
-            }}
-          >
-            {errorDetail}
-          </p>
-        ) : null}
-      </div>
-    );
-  }
+      ) : null}
+    </div>
+  );
 
   const handleError = () => {
     setFailed(true);
@@ -217,15 +230,22 @@ export default function MessageMatrixImage({
     height: metaHeight,
     decoding: "async" as const,
     draggable: false,
-    onLoad: () => setLoaded(true),
+    onLoad: (event: React.SyntheticEvent<HTMLImageElement>) => {
+      const { naturalWidth, naturalHeight } = event.currentTarget;
+      if (!frame && request && typeof request === "object" && naturalWidth && naturalHeight) {
+        measuredSizes.set(request, { width: naturalWidth, height: naturalHeight });
+      }
+      setLoaded(true);
+    },
     onError: handleError,
   };
 
   const imgStyle: React.CSSProperties = {
-    width: "auto",
-    maxWidth: "100%",
-    maxHeight: maxSize,
-    height: "auto",
+    position: "absolute",
+    inset: 0,
+    width: "100%",
+    height: "100%",
+    objectFit: frame ? "contain" : "scale-down",
     borderRadius: spacing.unit,
     display: "block",
   };
@@ -251,7 +271,7 @@ export default function MessageMatrixImage({
       {...wrapperProps}
       style={{
         display: "inline-block",
-        ...(frame ?? (!loaded ? { width: maxSize, aspectRatio: "1" } : {})),
+        ...(frame ?? { width: maxSize, aspectRatio: "1" }),
         maxWidth: stickerAlt ? `min(100%, ${maxSize}px)` : "100%",
         marginTop: spacing.unit,
         marginBottom: spacing.unit,
@@ -261,7 +281,8 @@ export default function MessageMatrixImage({
         cursor: onExpand ? "pointer" : undefined,
       }}
     >
-      {active && !loaded && (
+      {failure}
+      {active && !loaded && !failed && (
         <div
           style={{
             position: "absolute",
@@ -308,8 +329,7 @@ export default function MessageMatrixImage({
           {...imgProps}
           style={{
             ...imgStyle,
-            ...(frame && { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain" }),
-            ...(!loaded && { position: "absolute", opacity: 0, pointerEvents: "none" }),
+            ...(!loaded && { opacity: 0, pointerEvents: "none" }),
           }}
         />
       )}
