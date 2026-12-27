@@ -5,6 +5,9 @@ use tauri::Manager;
 use crate::commands;
 use crate::AppState;
 
+#[cfg(target_os = "windows")]
+mod windows_frame;
+
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(tauri_temp) = app.path().temp_dir() {
         let _ = std::fs::create_dir_all(&tauri_temp);
@@ -39,7 +42,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     renderer_recovery::install(&main_window)?;
     #[cfg(target_os = "windows")]
-    crate::app_badge::windows::initialize(&main_window);
+    {
+        crate::app_badge::windows::initialize(&main_window);
+        windows_frame::install(&main_window);
+    }
     #[cfg(desktop)]
     {
         let icon = tauri::include_image!("icons/128x128.png");
