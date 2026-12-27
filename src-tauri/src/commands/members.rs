@@ -104,6 +104,10 @@ pub async fn get_room_management_members(
         .map_err(|e| format!("Failed to get members: {}", fmt_error_chain(&e)))?;
 
     let avatar_snapshot = state.file_cache.snapshot().await;
+    let cached_avatar = |mxc: &str| {
+        avatar_snapshot.get(&crate::avatars::display_key(mxc))
+            .or_else(|| avatar_snapshot.get(mxc)).cloned()
+    };
 
     let my_id = ac.client.user_id().ok_or("Not logged in")?;
     let self_member_opt = room
@@ -118,7 +122,7 @@ pub async fn get_room_management_members(
             let (presence, status_msg) = state.presence.get(&user_id);
             let avatar_url = member
                 .avatar_url()
-                .and_then(|mxc| avatar_snapshot.get(&mxc.to_string()).cloned());
+                .and_then(|mxc| cached_avatar(mxc.as_str()));
 
             let (can_kick, can_ban) = if member.user_id() == my_id {
                 (false, false)
@@ -181,7 +185,7 @@ pub async fn get_room_management_members(
             let content = &event["content"];
             let avatar_url = content["avatar_url"]
                 .as_str()
-                .and_then(|mxc| avatar_snapshot.get(mxc).cloned());
+                .and_then(cached_avatar);
 
             Some(RoomManagementMemberInfo {
                 user_id,

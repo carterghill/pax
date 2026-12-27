@@ -8,35 +8,24 @@ import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, withStableRo
 import { useUserAvatarStoreOptional, type UserAvatarStore } from "../context/UserAvatarStore";
 import { avatarSrc } from "../utils/avatarSrc";
 
-/**
- * Upper bound on how long we wait for DM peer avatars to fetch +
- * decode before letting the sidebar render anyway. If federation is
- * slow or the homeserver is down we don't want the user staring at a
- * loading spinner forever — better a brief sidebar flash than a
- * stuck "Loading rooms..." screen.
- */
+// Warm a screenful of DM icons before first paint, without waiting for the
+// entire account. Mounted avatars outside this group still load normally.
 const AVATAR_PREPAINT_TIMEOUT_MS = 500;
-
-/**
- * Kick off fetch + decode for every DM peer avatar path in the list
- * and resolve when they've all landed (or the timeout expires). The
- * sidebar can render with zero flash once this resolves, because
- * the browser already has the pixels ready for every `<img src>` it's
- * about to mount.
- */
 async function waitForDmAvatarsDecoded(
   list: Room[],
   store: UserAvatarStore | null,
 ): Promise<void> {
-  // Collect every DM peer path we're about to render. Prefer the
+  // Collect the first DM peer paths we're about to render. Prefer the
   // store (it's authoritative — populated from both the rooms list
   // and hydrated from localStorage on warm restart) and fall back
   // to the room's own avatarUrl on cold start when the store might
   // not have the entry yet.
   const urls: string[] = [];
+  const limit = Math.ceil(window.innerHeight / 32) + 2;
   const seen = new Set<string>();
   for (const r of list) {
-    if (!r.isDirect || !r.dmPeerUserId) continue;
+    if (urls.length >= limit) break;
+    if (!r.isDirect || !r.dmPeerUserId || r.membership === "invited") continue;
     const fromStore = store?.lookup(r.dmPeerUserId);
     const url = typeof fromStore === "string" && fromStore
       ? fromStore
@@ -48,10 +37,6 @@ async function waitForDmAvatarsDecoded(
   }
 
   if (urls.length === 0) return;
-
-  // eslint-disable-next-line no-console
-  console.log(`[waitForDmAvatarsDecoded] awaiting ${urls.length} images:`, urls);
-  const start = performance.now();
 
   const decodes = urls.map((u) => {
     const src = avatarSrc(u);
@@ -84,10 +69,6 @@ async function waitForDmAvatarsDecoded(
     Promise.all(decodes),
     new Promise<void>((resolve) => setTimeout(resolve, AVATAR_PREPAINT_TIMEOUT_MS)),
   ]);
-  // eslint-disable-next-line no-console
-  console.log(
-    `[waitForDmAvatarsDecoded] done after ${(performance.now() - start).toFixed(0)}ms`,
-  );
 }
 
 export type RoomsForLayout = {
@@ -174,17 +155,7 @@ export function useRooms(userId: string | null) {
     savePersistedRooms(userId, next);
   }, [userId]);
 
-  // Hydrate from disk so "Loading rooms…" can skip when we have a
-  // prior snapshot for this user. On warm restart, `UserAvatarStore`
-  // has already hydrated its entries and kicked off `new Image()`
-  // preloads for them during its constructor — so the browser's
-  // image cache is already warming up by the time React gets here.
-  //
-  // We still kick off a short decode wait before clearing
-  // `initialLoadComplete` so we don't race the preloads to the
-  // first sidebar paint. If the preloads have already finished the
-  // decode resolves on the next microtask; if they're still in
-  // flight we hold the loading screen briefly rather than flash.
+  // Decode the first sidebar icons from persisted paths while refreshing room data.
   useLayoutEffect(() => {
     refreshSession.current = { userId, fetching: false };
     const cached = userId ? loadPersistedRooms(userId) : null;

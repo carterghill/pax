@@ -12,8 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { Picker } from "emoji-mart";
-import data from "@emoji-mart/data";
+import { mountEmojiPicker } from "../features/chat/emojiPicker";
 import { ArrowDown, Check, CheckCheck, Phone } from "lucide-react";
 import { Message, MessageReaction, RoomRedactionPolicy } from "../types/matrix";
 import { useResolveMemberLabel } from "../hooks/useResolveMemberLabel";
@@ -225,7 +224,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   const shouldAutoScrollRef = useRef(true);
   const holdingNotificationPosition = useRef(false);
   const reactionPickerMountRef = useRef<HTMLDivElement>(null);
-  const reactionPickerMountKeyRef = useRef<string | null>(null);
 
   /**
    * React-visible mirror of `shouldAutoScrollRef` so `useReadReceiptSender`'s
@@ -590,9 +588,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     if (!hasOlderRef.current) return;
     if (timelinePaginationEdge(el) !== "older") return;
 
-    console.log("[MessageList] → triggering loadOlder", {
-      scrollTop: Math.round(el.scrollTop),
-    });
     loadCooldownRef.current = true;
     setTimeout(() => {
       loadCooldownRef.current = false;
@@ -608,9 +603,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     if (isAtLatestRef.current) return;
     if (timelinePaginationEdge(el) !== "newer") return;
 
-    console.log("[MessageList] → triggering loadNewer", {
-      distFromBottom: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight),
-    });
     loadCooldownRef.current = true;
     setTimeout(() => {
       loadCooldownRef.current = false;
@@ -661,13 +653,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
       }
       if (nextAtBottom && isAtLatestRef.current) setHasNewMessages(false);
 
-      console.log("[MessageList] scroll", {
-        scrollTop: Math.round(scrollTop),
-        distFromBottom: Math.round(distFromBottom),
-        cooldown: loadCooldownRef.current,
-        loadingOlder: loadingOlderRef.current,
-      });
-
       tryTriggerLoadOlder();
       if (scrollingDown) tryTriggerLoadNewer();
     });
@@ -707,7 +692,6 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     const wasLoading = wasLoadingOlderRef.current;
     wasLoadingOlderRef.current = loadingOlder;
     if (wasLoading && !loadingOlder) {
-      console.log("[MessageList] load completed, re-checking older history");
       // Defer one frame so overflow-anchor / measurement adjustments
       // land before we read scrollTop.
       const frame = requestAnimationFrame(() => {
@@ -759,38 +743,15 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
   /*  Reaction emoji picker mount                                      */
   /* ================================================================ */
 
+  const reactionPositioned = reactionPicker.fixedPos != null;
   useLayoutEffect(() => {
-    if (!reactionPicker.openId) {
-      reactionPickerMountKeyRef.current = null;
-      if (reactionPickerMountRef.current) {
-        reactionPickerMountRef.current.innerHTML = "";
-      }
-      return;
-    }
-    if (!reactionPicker.fixedPos) return;
     const mount = reactionPickerMountRef.current;
-    if (!mount) return;
-    const mountKey = `${reactionPicker.openId}\0${resolvedColorScheme}`;
-    if (reactionPickerMountKeyRef.current === mountKey) {
-      return;
-    }
-    reactionPickerMountKeyRef.current = mountKey;
-    mount.innerHTML = "";
     const targetId = reactionPicker.openId;
-    const theme = resolvedColorScheme === "light" ? "light" : "dark";
-    new Picker({
-      parent: mount,
-      data,
-      theme,
-      set: "native",
-      maxFrequentRows: 3,
-      previewPosition: "none",
-      searchPosition: "sticky",
-      onEmojiSelect: (emoji: { native: string }) => {
-        void handlePickReaction(targetId, emoji.native);
-      },
+    if (!mount || !targetId || !reactionPositioned) return;
+    return mountEmojiPicker(mount, resolvedColorScheme, "reaction", (native) => {
+      void handlePickReaction(targetId, native);
     });
-  }, [reactionPicker.openId, reactionPicker.fixedPos, resolvedColorScheme, handlePickReaction]);
+  }, [reactionPicker.openId, reactionPositioned, resolvedColorScheme, handlePickReaction]);
 
   const openMenuMsg =
     menu.openId === null
@@ -880,6 +841,7 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     }}>
     <div
       ref={scrollContainerRef}
+      data-timeline-scroll
       onScroll={handleScroll}
       onWheelCapture={handleScrollIntent}
       onTouchStartCapture={handleScrollIntent}

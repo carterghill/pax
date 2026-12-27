@@ -398,6 +398,8 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     if (!roomId) return;
 
     const onTimelineEntry = ({ roomId: rid, message }: RoomMessagePayload) => {
+      // A later reader must see events received since the request started.
+      cache.forgetPendingPages(rid);
       if (rid !== roomId || activeRoomIdRef.current !== roomId) return;
       if (cache.isRedacted(rid, message.eventId)) return;
       const existing = messagesRef.current.find((m) => m.eventId === message.eventId);
@@ -574,6 +576,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   const refresh = useCallback(async () => {
     if (!roomId) return;
     const target = roomId;
+    cache.forgetPendingPages(target);
 
     try {
       const batch = await getMessages({

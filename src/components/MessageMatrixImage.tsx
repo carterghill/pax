@@ -71,12 +71,30 @@ export default function MessageMatrixImage({
   const [failed, setFailed] = useState(false);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const wrapperRef = useRef<HTMLElement>(null);
+  const frame = matrixImageBox(metaWidth, metaHeight, !!stickerAlt);
+  // Only unload rows with a stable box. Inline emoticons and images without
+  // dimensions must keep their intrinsic size for text layout and scroll anchoring.
+  const defer = !inline && !!frame && typeof IntersectionObserver !== "undefined";
+  const [nearby, setNearby] = useState(false);
+  const active = !defer || nearby;
 
   const requestKey = JSON.stringify(request);
 
+  useEffect(() => {
+    const node = wrapperRef.current;
+    if (!defer || !node) return;
+    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), {
+      root: node.closest("[data-timeline-scroll]"),
+      rootMargin: "1000px 0px",
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [defer, failed, !!onExpand]);
+
   const blurhashDataUrl = useMemo(
-    () => (blurhash ? decodeBlurhashToDataUrl(blurhash, BLURHASH_W, BLURHASH_H) : null),
-    [blurhash],
+    () => (active && !loaded && blurhash ? decodeBlurhashToDataUrl(blurhash, BLURHASH_W, BLURHASH_H) : null),
+    [active, loaded, blurhash],
   );
 
   useEffect(() => {
@@ -85,6 +103,7 @@ export default function MessageMatrixImage({
     setLoaded(false);
     setFailed(false);
     setErrorDetail(null);
+    if (!active) return;
 
     let parsed: unknown;
     try {
@@ -105,19 +124,18 @@ export default function MessageMatrixImage({
         if (!cancelled) setSrc(convertFileSrc(path));
       })
       .catch((err) => {
+        if (cancelled) return;
         const msg = formatInvokeError(err);
         console.error("get_matrix_image_path:", msg);
-        if (!cancelled) {
-          setFailed(true);
-          setErrorDetail(msg.length > 200 ? `${msg.slice(0, 200)}…` : msg);
-        }
+        setFailed(true);
+        setErrorDetail(msg.length > 200 ? `${msg.slice(0, 200)}…` : msg);
       });
 
     return () => {
       cancelled = true;
       media.dispose();
     };
-  }, [requestKey]);
+  }, [requestKey, active]);
 
   useEffect(() => {
     const img = imgRef.current;
@@ -127,7 +145,6 @@ export default function MessageMatrixImage({
   }, [src]);
 
   const maxSize = stickerAlt ? 160 : INLINE_IMAGE_MAX_HEIGHT;
-  const frame = matrixImageBox(metaWidth, metaHeight, !!stickerAlt);
   if (inline) {
     if (failed || !src) {
       if (inline.fitTile) return failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />;
@@ -230,6 +247,7 @@ export default function MessageMatrixImage({
 
   return (
     <Wrapper
+      ref={(node) => { wrapperRef.current = node; }}
       {...wrapperProps}
       style={{
         display: "inline-block",
@@ -243,7 +261,7 @@ export default function MessageMatrixImage({
         cursor: onExpand ? "pointer" : undefined,
       }}
     >
-      {!loaded && (
+      {active && !loaded && (
         <div
           style={{
             position: "absolute",

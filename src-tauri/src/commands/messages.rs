@@ -645,18 +645,7 @@ pub async fn get_messages(
     }
 
     // Second pass: resolve display name + avatar once per unique sender
-    let mut sender_meta: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    for uid in &unique_senders {
-        let meta = match room.get_member_no_sync(uid).await {
-            Ok(Some(member)) => {
-                let name = member.display_name().map(|n| n.to_string());
-                let avatar = avatars.cached(member.avatar_url()).await;
-                (name, avatar)
-            }
-            _ => (None, None),
-        };
-        sender_meta.insert(uid.to_string(), meta);
-    }
+    let sender_meta = sender_metadata(&room, &avatars, unique_senders).await;
 
     // Third pass: build final messages using the cached sender metadata
     let mut messages: Vec<_> = raw_msgs
@@ -693,6 +682,26 @@ pub async fn get_messages(
         latest_event_id,
         ..batch
     })
+}
+
+async fn sender_metadata(
+    room: &Room,
+    avatars: &crate::avatars::AvatarService,
+    senders: Vec<OwnedUserId>,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    futures_util::stream::iter(senders.into_iter().map(|uid| async move {
+        let meta = match room.get_member_no_sync(&uid).await {
+            Ok(Some(member)) => (
+                member.display_name().map(str::to_owned),
+                avatars.cached(member.avatar_url()).await,
+            ),
+            _ => (None, None),
+        };
+        (uid.to_string(), meta)
+    }))
+    .buffer_unordered(8)
+    .collect()
+    .await
 }
 
 fn extend_timeline_entries(
@@ -993,18 +1002,7 @@ pub(super) async fn build_message_infos_from_timeline_events(
         }
     }
 
-    let mut sender_meta: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    for uid in &unique_senders {
-        let meta = match room.get_member_no_sync(uid).await {
-            Ok(Some(member)) => {
-                let name = member.display_name().map(|n| n.to_string());
-                let avatar = avatars.cached(member.avatar_url()).await;
-                (name, avatar)
-            }
-            _ => (None, None),
-        };
-        sender_meta.insert(uid.to_string(), meta);
-    }
+    let sender_meta = sender_metadata(room, avatars, unique_senders).await;
 
     let mut messages: Vec<_> = raw_msgs
         .into_iter()

@@ -2,9 +2,14 @@
 //! `cached`; visible avatar requests use `load`. No network work is started by
 //! reading a message, room list, or voice participant snapshot.
 
+use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
+use avatar_image::{
+    codecs::{jpeg::JpegDecoder, png::PngDecoder},
+    DynamicImage, ImageDecoder, ImageFormat,
+};
 use futures_util::future::BoxFuture;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
@@ -13,6 +18,45 @@ use matrix_sdk::Client;
 use tokio::sync::{watch, Semaphore};
 
 use crate::file_cache::FileCache;
+
+// One shared display size covers the profile dialog as well as high-DPI sidebar icons.
+const DISPLAY_SIZE: u32 = 256;
+static RESIZE_SLOT: Semaphore = Semaphore::const_new(1);
+
+pub(crate) fn display_key(mxc: &str) -> String {
+    format!("avatar-{DISPLAY_SIZE}:{mxc}")
+}
+
+fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+    let input = Cursor::new(bytes);
+    let mut decoder: Box<dyn ImageDecoder + '_> = match avatar_image::guess_format(bytes).ok()? {
+        ImageFormat::Jpeg => Box::new(JpegDecoder::new(input).ok()?),
+        ImageFormat::Png => {
+            let png = PngDecoder::new(input).ok()?;
+            if png.is_apng().ok()? {
+                return None;
+            }
+            Box::new(png)
+        }
+        // Preserve animated GIF/WebP and any formats only the WebView supports.
+        _ => return None,
+    };
+    let (w, h) = decoder.dimensions();
+    let short = w.min(h);
+    if short <= DISPLAY_SIZE || decoder.total_bytes() > 64 * 1024 * 1024 {
+        return None;
+    }
+    // Preserve the aspect ratio so each view keeps its own crop.
+    let long = (w.max(h) * DISPLAY_SIZE / short).min(1024);
+    let orientation = decoder.orientation().ok()?;
+    let mut preview = DynamicImage::from_decoder(decoder)
+        .ok()?
+        .thumbnail(long, long);
+    preview.apply_orientation(orientation);
+    let mut output = Cursor::new(Vec::new());
+    preview.write_to(&mut output, ImageFormat::Png).ok()?;
+    Some(output.into_inner())
+}
 
 pub struct AvatarService {
     files: Arc<FileCache>,
@@ -74,7 +118,11 @@ impl AvatarService {
     }
 
     pub async fn cached(&self, mxc: Option<&MxcUri>) -> Option<String> {
-        self.files.get_file(mxc?.as_str()).await
+        let key = mxc?.as_str();
+        match self.files.get_file(&display_key(key)).await {
+            Some(path) => Some(path),
+            None => self.files.get_file(key).await,
+        }
     }
 
     pub fn load<'a>(
@@ -102,19 +150,36 @@ impl AvatarService {
         bytes: impl std::future::Future<Output = Result<Vec<u8>, matrix_sdk::Error>>,
     ) -> Result<String, String> {
         self.session()
-            .run(self.files.get_or_load(mxc.as_str(), async {
+            .run(self.files.get_or_load(&display_key(mxc.as_str()), async {
                 let _permit = self.downloads.acquire().await.map_err(|e| e.to_string())?;
-                let bytes = tokio::time::timeout(Duration::from_secs(10), bytes)
-                    .await
-                    .map_err(|_| "Avatar download timed out".to_string())?
-                    .map_err(|e| e.to_string())?;
-                let ext = match crate::commands::sniff_image_mime(&bytes) {
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => "png",
+                // Upgrade old file-cache entries on demand, including offline.
+                let existing = match self.files.get_file(mxc.as_str()).await {
+                    Some(path) => tokio::fs::read(path).await.ok(),
+                    None => None,
                 };
-                Ok((bytes, ext))
+                let bytes = match existing {
+                    Some(bytes) => bytes,
+                    None => tokio::time::timeout(Duration::from_secs(10), bytes)
+                        .await
+                        .map_err(|_| "Avatar download timed out".to_string())?
+                        .map_err(|e| e.to_string())?,
+                };
+                let slot = RESIZE_SLOT.acquire().await.map_err(|e| e.to_string())?;
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    if let Some(preview) = thumbnail(&bytes) {
+                        return (preview, "png");
+                    }
+                    let ext = match crate::commands::sniff_image_mime(&bytes) {
+                        "image/jpeg" => "jpg",
+                        "image/gif" => "gif",
+                        "image/webp" => "webp",
+                        _ => "png",
+                    };
+                    (bytes, ext)
+                })
+                .await
+                .map_err(|e| e.to_string())
             }))
             .await
     }
@@ -166,6 +231,22 @@ impl AvatarService {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn large_static_images_keep_their_aspect_ratio_and_small_images_pass_through() {
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let mut input = Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(800, 400)
+                .write_to(&mut input, format)
+                .unwrap();
+            let output = thumbnail(input.get_ref()).unwrap();
+            let decoded = avatar_image::load_from_memory(&output).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (512, 256));
+            assert!(thumbnail(&output).is_none());
+        }
+        assert!(thumbnail(b"GIF89a").is_none());
+        assert!(thumbnail(b"broken").is_none());
+    }
 
     #[tokio::test]
     async fn a_late_profile_cannot_start_loading_in_a_replacement_session() {

@@ -7,8 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Picker } from "emoji-mart";
-import data from "@emoji-mart/data";
+import { mountEmojiPicker } from "../emojiPicker";
 import { hrefLooksLikeDirectImageUrl, type ImageDimensions } from "../../../utils/directImageUrl";
 import { insertImageAtSelection } from "../../../utils/composerEditorDom";
 import type { ComposerPickerTab } from "./ComposerMediaPickerPopover";
@@ -100,29 +99,14 @@ export function useComposerPicker({
     setPickerOpen(false);
   };
 
+  const positioned = popoverPos !== null;
   useLayoutEffect(() => {
-    if (!pickerOpen || pickerTab !== "emoji") return;
     const mount = emojiPickerMountRef.current;
-    if (!mount) return;
-    mount.innerHTML = "";
-    const theme = resolvedColorScheme === "light" ? "light" : "dark";
-    new Picker({
-      parent: mount,
-      data,
-      theme,
-      set: "native",
-      maxFrequentRows: 4,
-      skinTonePosition: "search",
-      previewPosition: "bottom",
-      searchPosition: "sticky",
-      onEmojiSelect: (emoji: { native: string }) => {
-        insertEmojiFromPickerRef.current(emoji.native);
-      },
+    if (!pickerOpen || pickerTab !== "emoji" || !positioned || !mount) return;
+    return mountEmojiPicker(mount, resolvedColorScheme, "composer", (native) => {
+      insertEmojiFromPickerRef.current(native);
     });
-    return () => {
-      mount.innerHTML = "";
-    };
-  }, [pickerOpen, pickerTab, popoverPos, resolvedColorScheme]);
+  }, [pickerOpen, pickerTab, positioned, resolvedColorScheme]);
 
   const handleGifSelect = useCallback(
     (gifUrl: string, dimensions?: ImageDimensions) => {

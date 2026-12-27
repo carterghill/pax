@@ -151,6 +151,26 @@ type RedactionListener = (roomId: string, eventId: string) => void;
 
 export class MessageCache {
   private snapshots = new Map<string, RoomSnapshot>();
+  private pendingPages = new Map<string, Map<string, Promise<MessageBatch>>>();
+
+  // Share only overlapping reads. No completed page outlives the request here.
+  readPage(roomId: string, from: string | null, limit: number, load: () => Promise<MessageBatch>) {
+    let pages = this.pendingPages.get(roomId);
+    if (!pages) this.pendingPages.set(roomId, pages = new Map());
+    const key = JSON.stringify([from, limit]);
+    const pending = pages.get(key);
+    if (pending) return pending;
+    const request = load().finally(() => {
+      pages.delete(key);
+      if (!pages.size && this.pendingPages.get(roomId) === pages) this.pendingPages.delete(roomId);
+    });
+    pages.set(key, request);
+    return request;
+  }
+
+  forgetPendingPages(roomId: string) {
+    this.pendingPages.delete(roomId);
+  }
   // Revisions and tombstones outlive individual snapshots. An edit can arrive
   // before its target or on a different history page.
   private edits = new Map<string, RoomEdits>();
@@ -324,9 +344,13 @@ export class MessageCache {
 
   invalidateSnapshots(rooms?: string[] | null) {
     if (rooms) {
-      for (const roomId of rooms) this.snapshots.delete(roomId);
+      for (const roomId of rooms) {
+        this.snapshots.delete(roomId);
+        this.forgetPendingPages(roomId);
+      }
     } else {
       this.snapshots.clear();
+      this.pendingPages.clear();
     }
   }
 }

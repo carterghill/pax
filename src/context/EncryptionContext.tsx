@@ -76,6 +76,12 @@ interface EncryptionContextValue {
 
 const EncryptionContext = createContext<EncryptionContextValue | null>(null);
 
+// These are small, fixed-shape IPC records. Preserve React state identity on
+// identical polls, including nested backup progress and verification emojis.
+function stableSnapshot<T>(previous: T, next: T): T {
+  return previous === next || JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+}
+
 export function EncryptionProvider({ children, userId }: { children: ReactNode; userId: string }) {
   const [status, setStatus] = useState<EncryptionStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -99,7 +105,7 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
     try {
       const next = await invoke<EncryptionStatus>("get_encryption_status");
       if (mounted.current) {
-        setStatus(next);
+        setStatus(previous => stableSnapshot(previous, next));
         setConnectionError(null);
         if (next.paxLogin) { setRecoveryKey(null); setRecoveryKeyDismissed(false); }
         // Keep an unacknowledged generated key available after a webview reload.
@@ -118,16 +124,23 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
   const refreshIdentityChange = useCallback(async () => {
     const request = ++identityRequest.current;
     const next = await invoke<IdentityChange | null>("get_encryption_identity_change");
-    if (mounted.current && request === identityRequest.current) setIdentityChange(next);
+    if (mounted.current && request === identityRequest.current) {
+      setIdentityChange(previous => stableSnapshot(previous, next));
+    }
   }, []);
 
   const refreshVerification = useCallback(async () => {
     const next = await invoke<VerificationStatus | null>("get_encryption_verification");
     if (mounted.current && next?.flowId !== dismissedFlow.current) {
-      setVerification(next);
-      if (next?.state === "done") void refreshIdentityChange().catch(() => {});
+      setVerification(previous => stableSnapshot(previous, next));
     }
-  }, [refreshIdentityChange]);
+  }, []);
+
+  useEffect(() => {
+    if (verification?.state !== "done") return;
+    void refreshIdentityChange().catch(() => {});
+    void refresh();
+  }, [verification?.flowId, verification?.state, refreshIdentityChange, refresh]);
 
   useEffect(() => {
     mounted.current = true;
@@ -147,14 +160,22 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
         return unlisten;
       }),
     ];
-    const timer = setInterval(() => void refresh(), 15_000);
+    const reconnect = () => { void refresh(); };
+    window.addEventListener("online", reconnect);
     return () => {
       mounted.current = false;
-      clearInterval(timer);
+      window.removeEventListener("online", reconnect);
       clearTimeout(refreshTimer);
       for (const listener of listeners) void listener.then((unlisten) => unlisten());
     };
   }, [refresh, refreshVerification, refreshIdentityChange]);
+
+  // Sync events and operations refresh immediately. Keep a fallback for
+  // changes on other devices and retry failures at the original cadence.
+  useEffect(() => {
+    const timer = setInterval(() => void refresh(), connectionError ? 15_000 : 120_000);
+    return () => clearInterval(timer);
+  }, [refresh, connectionError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -162,7 +183,7 @@ export function EncryptionProvider({ children, userId }: { children: ReactNode; 
     const poll = async () => {
       try { await refreshVerification(); }
       catch (e) { if (!cancelled && mounted.current) setError(String(e)); }
-      if (!cancelled) timer = setTimeout(poll, verification && !["done", "cancelled"].includes(verification.state) ? 700 : 5_000);
+      if (!cancelled) timer = setTimeout(poll, verification && !["done", "cancelled"].includes(verification.state) ? 700 : 30_000);
     };
     void poll();
     return () => { cancelled = true; clearTimeout(timer); };

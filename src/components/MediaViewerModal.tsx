@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import Dialog from "./Dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -18,9 +18,10 @@ import {
   inferPrismLanguage,
   TEXT_PREVIEW_MAX_BYTES,
 } from "../utils/textPreview";
-import MediaViewerTextBody from "./MediaViewerTextBody";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+const MediaViewerTextBody = lazy(() => import("./MediaViewerTextBody"));
 
 function formatInvokeError(err: unknown): string {
   if (typeof err === "string") return err;
@@ -430,6 +431,11 @@ export default function MediaViewerModal({
     </div>
   );
 
+  const textLoadingView = (
+    <div style={{ padding: spacing.unit * 6, color: palette.textSecondary }}>
+      Loading file…
+    </div>
+  );
   const body = (() => {
     if (loadingPath || (effectiveKind === "pdf" && pdfLoading && pdfNumPages === 0)) {
       return (
@@ -439,11 +445,7 @@ export default function MediaViewerModal({
       );
     }
     if (effectiveKind === "text" && textLoading) {
-      return (
-        <div style={{ padding: spacing.unit * 6, color: palette.textSecondary }}>
-          Loading file…
-        </div>
-      );
+      return textLoadingView;
     }
     if (loadError && !fileUrl) {
       return (
@@ -530,14 +532,16 @@ export default function MediaViewerModal({
     if (effectiveKind === "text" && textContent != null) {
       const lang = inferPrismLanguage(payload.fileName, payload.mimeType);
       return (
-        <MediaViewerTextBody
-          text={textContent}
-          language={lang}
-          resolvedColorScheme={resolvedColorScheme}
-          zoom={zoom}
-          fontSizePx={Math.round(typography.fontSizeSmall * 1.05)}
-          truncated={textTruncated}
-        />
+        <Suspense fallback={textLoadingView}>
+          <MediaViewerTextBody
+            text={textContent}
+            language={lang}
+            resolvedColorScheme={resolvedColorScheme}
+            zoom={zoom}
+            fontSizePx={Math.round(typography.fontSizeSmall * 1.05)}
+            truncated={textTruncated}
+          />
+        </Suspense>
       );
     }
 

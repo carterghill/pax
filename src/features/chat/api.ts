@@ -158,7 +158,8 @@ async function messageBatch<T extends { roomId: string }>(command: string, reque
 }
 
 export function getMessages(request: GetMessagesRequest): Promise<MessageBatch> {
-  return messageBatch("get_messages", request);
+  return sessionCache.readPage(request.roomId, request.from ?? null, request.limit,
+    () => messageBatch("get_messages", request));
 }
 
 /** A null page requests local search because the native encryption check ruled out server search. */

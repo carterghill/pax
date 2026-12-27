@@ -20,7 +20,6 @@ type Flight = { epoch: number; revision: number; presenceRevision: number };
 type Entry = {
   snapshot: RoomMemberSnapshot;
   listeners: Set<() => void>;
-  memberIds: Set<string>;
   labels: Map<string, string>;
   loaded: boolean;
   dirty: boolean;
@@ -60,7 +59,7 @@ export class RoomMemberStore {
     if (!entry) {
       entry = {
         snapshot: { ...emptySnapshot, loading: true },
-        listeners: new Set(), memberIds: new Set(), labels: new Map(),
+        listeners: new Set(), labels: new Map(),
         loaded: false, dirty: true, revision: 0, flight: null, timer: null,
       };
       this.rooms.set(roomId, entry);
@@ -143,19 +142,21 @@ export class RoomMemberStore {
         return old && sameMember(old, next) ? old : next;
       }).sort((a, b) => keyForUser(a.userId).localeCompare(keyForUser(b.userId)));
 
-      const labels = new Map([...byId.values()].map((member) => [
-        keyForUser(member.userId), memberLabel(member.userId, member.displayName, member.nameAmbiguous),
-      ]));
-      const labelsChanged = labels.size !== entry.labels.size
-        || [...labels].some(([id, label]) => entry.labels.get(id) !== label);
+      // Labels include invited users and already serve as the membership index.
+      const labels = new Map<string, string>();
+      let labelsChanged = byId.size !== entry.labels.size;
+      for (const [id, member] of byId) {
+        const label = memberLabel(member.userId, member.displayName, member.nameAmbiguous);
+        if (entry.labels.get(id) !== label) labelsChanged = true;
+        labels.set(id, label);
+      }
       const resolveMemberLabel: MemberLabelResolver = labelsChanged
         ? (userId, name) => labels.get(keyForUser(userId)) ?? fallbackLabel(userId, name)
         : entry.snapshot.resolveMemberLabel;
       const old = entry.snapshot;
       const sameMembers = members.length === old.members.length
         && members.every((member, index) => member === old.members[index]);
-      entry.memberIds = new Set(byId.keys());
-      entry.labels = labels;
+      if (labelsChanged) entry.labels = labels;
       entry.loaded = true;
       this.options.onMembers?.(members);
       if (!sameMembers || old.loading || old.error !== null || labelsChanged) {
@@ -180,22 +181,26 @@ export class RoomMemberStore {
     if (!this.active) return;
     this.presenceRevision += 1;
     const patches = new Map([...updates].map((patch) => [keyForUser(patch.userId), patch]));
-    const fetching = [...this.rooms.values()].some((entry) => entry.flight !== null);
-    for (const [id, patch] of patches) {
-      if (fetching || [...this.rooms.values()].some((entry) => entry.memberIds.has(id))) {
+    const rooms = [...this.rooms.values()];
+    const fetching = rooms.some((entry) => entry.flight !== null);
+    if (fetching) {
+      for (const [id, patch] of patches) {
         this.presence.set(id, { ...patch, revision: this.presenceRevision });
       }
     }
-    for (const entry of this.rooms.values()) {
-      if (![...patches.keys()].some((id) => entry.memberIds.has(id))) continue;
-      let changed = false;
-      const members = entry.snapshot.members.map((member) => {
+    const ids = [...patches.keys()];
+    for (const entry of rooms) {
+      if (!ids.some((id) => entry.labels.has(id))) continue;
+      const current = entry.snapshot.members;
+      let members = current;
+      for (let i = 0; i < current.length; i++) {
+        const member = current[i];
         const patch = patches.get(keyForUser(member.userId));
-        if (!patch || (member.presence === patch.presence && member.statusMsg === patch.statusMsg)) return member;
-        changed = true;
-        return { ...member, presence: patch.presence, statusMsg: patch.statusMsg };
-      });
-      if (changed) this.publish(entry, { ...entry.snapshot, members });
+        if (!patch || (member.presence === patch.presence && member.statusMsg === patch.statusMsg)) continue;
+        if (members === current) members = current.slice();
+        members[i] = { ...member, presence: patch.presence, statusMsg: patch.statusMsg };
+      }
+      if (members !== current) this.publish(entry, { ...entry.snapshot, members });
     }
   }
 
@@ -206,8 +211,8 @@ export class RoomMemberStore {
       if (!entry.listeners.size && !entry.flight) this.rooms.delete(roomId);
     }
     if ([...this.rooms.values()].some((entry) => entry.flight !== null)) return;
-    const knownUsers = new Set([...this.rooms.values()].flatMap((entry) => [...entry.memberIds]));
-    for (const id of this.presence.keys()) if (!knownUsers.has(id)) this.presence.delete(id);
+    // Only concurrent loads need a replay of updates newer than their snapshot.
+    this.presence.clear();
   }
 
   /** Called only after the provider has registered event listeners. */

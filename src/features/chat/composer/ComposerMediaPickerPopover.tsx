@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import type { RefObject } from "react";
+import { lazy, Suspense, useState, useEffect, type RefObject } from "react";
 import type {
   ResolvedColorScheme,
   ThemePalette,
@@ -7,8 +7,9 @@ import type {
   ThemeTypography,
 } from "../../../theme/types";
 import StickerPicker, { type StickerChoice } from "./StickerPicker";
-import GiphyPicker from "./GiphyPicker";
 import type { ImageDimensions } from "../../../utils/directImageUrl";
+
+const GiphyPicker = lazy(() => import("./GiphyPicker"));
 
 export type ComposerPickerTab = "emoji" | "gif" | "stickers";
 
@@ -56,6 +57,12 @@ export default function ComposerMediaPickerPopover({
   stickerDisabled,
   onStickerSelect,
 }: ComposerMediaPickerPopoverProps) {
+  // Keep a GIF search alive across tab changes, but only after its first use.
+  const [gifOpened, setGifOpened] = useState(false);
+  useEffect(() => {
+    if (!open) setGifOpened(false);
+    else if (pickerTab === "gif") setGifOpened(true);
+  }, [open, pickerTab]);
   if (!open || !popoverPos) return null;
 
   return createPortal(
@@ -134,13 +141,17 @@ export default function ComposerMediaPickerPopover({
       />
       <div style={{ display: pickerTab === "gif" ? "block" : "none" }}>
         {giphyApiKey ? (
-          <GiphyPicker
-            palette={palette}
-            typography={typography}
-            spacing={spacing}
-            apiKey={giphyApiKey}
-            onGifSelect={onGifSelect}
-          />
+          (gifOpened || pickerTab === "gif") && (
+            <Suspense fallback={<div style={{ width: 350, height: 380 }} aria-busy />}>
+              <GiphyPicker
+                palette={palette}
+                typography={typography}
+                spacing={spacing}
+                apiKey={giphyApiKey}
+                onGifSelect={onGifSelect}
+              />
+            </Suspense>
+          )
         ) : (
           <div
             style={{

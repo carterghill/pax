@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 import { useEncryption } from "../context/EncryptionContext";
 import { useTheme } from "../theme/ThemeContext";
 import HistoryBackupPanel from "./HistoryBackupPanel";
@@ -8,7 +8,12 @@ import { Fingerprint } from "./PeerIdentity";
 export default function EncryptionSettingsPanel({ compact = false }: { compact?: boolean }) {
   const { palette, typography } = useTheme();
   const encryption = useEncryption();
-  const { status, error, busy, identityChange } = encryption;
+  const { status, error, busy, identityChange, refresh } = encryption;
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 15_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
   const [key, setKey] = useState("");
   const [password, setPassword] = useState("");
   const [replaceConfirm, setReplaceConfirm] = useState(false);

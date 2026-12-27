@@ -134,7 +134,7 @@ test("user IDs differing only in server case remain distinct", (t) => {
   assert.equal(store.lookup("@ann:dev.example"), "/lower-user.png");
 });
 
-test("hydrating cached room paths waits for the viewer to allow an avatar before loading it", (t) => {
+test("hydration and offscreen hints do not preload avatars", (t) => {
   const stored = { "!space:server": "https://example.org/space.png", "@peer:server": "/peer.png" };
   const preloaded = [];
   const store = storeFor(t, async () => ({}), {
@@ -142,7 +142,12 @@ test("hydrating cached room paths waits for the viewer to allow an avatar before
     preload: (path) => preloaded.push(path),
   });
   assert.equal(store.lookup("!space:server"), stored["!space:server"]);
-  assert.deepEqual(preloaded, ["/peer.png"]);
+  assert.equal(store.lookup("@peer:server"), "/peer.png");
+  store.primeMany([{ userId: "@hidden:server", avatarUrl: "/hidden.png" }]);
+  assert.deepEqual(preloaded, []);
+  store.subscribe("@peer:server", () => {});
+  store.prime("@peer:server", "/new.png");
+  assert.deepEqual(preloaded, ["/new.png"]);
 });
 
 test("storage is scoped and runtime absence is not restored as permanent absence", (t) => {

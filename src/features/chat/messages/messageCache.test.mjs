@@ -12,6 +12,45 @@ const deleted = { eventId: "$gone", body: "deleted text", reactions: [] };
 const kept = { eventId: "$keep", body: "still here", reactions: [] };
 const snapshot = (...messages) => ({ messages, olderToken: "older", isAtLatest: true });
 
+test("history reads coalesce by session, room, cursor and limit, only while pending", async t => {
+  clearMessageCache();
+  const calls = [];
+  globalThis.window = { __TAURI_INTERNALS__: {
+    invoke: () => {
+      const pending = Promise.withResolvers();
+      calls.push(pending);
+      return pending.promise;
+    },
+  } };
+  t.after(() => { delete globalThis.window; clearMessageCache(); });
+  const page = { roomId: roomA, limit: 50 };
+  const first = getMessages(page);
+  assert.equal(first, getMessages({ ...page, from: null }));
+  const others = [
+    getMessages({ ...page, from: "older" }),
+    getMessages({ ...page, limit: 100 }),
+    getMessages({ ...page, roomId: roomB }),
+  ];
+  assert.equal(calls.length, 4);
+  sessionCache.invalidateSnapshots([roomA]);
+  const fresh = getMessages(page);
+  calls[0].resolve(snapshot(deleted));
+  await first;
+  assert.equal(fresh, getMessages(page));
+  assert.equal(others[2], getMessages({ ...page, roomId: roomB }));
+  clearMessageCache();
+  const switched = getMessages(page);
+  assert.equal(calls.length, 6);
+  for (const call of calls.slice(1)) call.resolve(snapshot(kept));
+  await Promise.all([...others, fresh, switched]);
+  const failed = getMessages(page);
+  calls[6].reject(new Error("network"));
+  await assert.rejects(failed, /network/);
+  const retry = getMessages(page);
+  calls[7].resolve(snapshot(kept));
+  assert.deepEqual((await retry).messages, [kept]);
+});
+
 test("server notices cannot be rewritten or survive tag removal in stale results", () => {
   const cache = new MessageCache();
   const official = { eventId: "$notice", sender: "@server:example.org", body: "Capacity", notice: "server" };
