@@ -50,6 +50,12 @@ function previewCache<T>(limit: number) {
 
 const cacheArticle = previewCache<ArticleMetadata>(160);
 const cacheImage = previewCache<string>(32);
+export type YouTubeDetails = { title: string; channel: string };
+const youtubeDetails = previewCache<YouTubeDetails>(128);
+
+export function getYouTubeDetails(videoId: string) {
+  return youtubeDetails.load(videoId, () => invoke<YouTubeDetails | null>("get_youtube_preview", { videoId }));
+}
 
 export function getRssPreviewImage(url: string) {
   return cacheImage.load(url, () => invoke<string | null>("get_rss_preview_image", { url }));

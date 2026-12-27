@@ -6,6 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { createServer } from "vite";
 import { attachmentPreviewItem, previewChoiceKey } from "../utils/mediaPreviewChoices.ts";
 import { shouldAutoFetchExternalPreview } from "../utils/mediaPreviewConfig.ts";
+import { resolveEmbed } from "../utils/urlEmbed.ts";
 
 // Load the TSX through the app's bundler without opening any network listeners.
 const vite = await createServer({
@@ -411,6 +412,34 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
   assert.match(renderArticle().html, /aria-label="Hide preview"/);
 });
 
+test("chat YouTube links reserve the player space without creating an iframe or bypassing privacy", (t) => {
+  installStorage(t);
+  for (const body of [
+    "https://www.youtube.com/watch?v=abcdefghijk",
+    "https://youtu.be/abcdefghijk?t=1m30s",
+    "https://youtube.com/shorts/abcdefghijk",
+    "https://youtube.com/live/abcdefghijk",
+    "https://youtube.com/embed/abcdefghijk?start=42",
+  ]) {
+    const message = { body, imageMediaRequest: undefined };
+    const { html } = renderMessage({ message });
+    assert.match(html, /aria-label="Play YouTube video"/);
+    assert.match(html, /height:270px/);
+    assert.doesNotMatch(html, /<iframe|i\.ytimg\.com/);
+    const hidden = renderMessage({ message, metadata: [{ ...old, isEncrypted: true }] }).html;
+    assert.match(hidden, /Load external preview/);
+    assert.doesNotMatch(hidden, /<iframe|aria-label="Play |i\.ytimg\.com/);
+    const embed = resolveEmbed(body);
+    assert.equal(embed.youtubeId, "abcdefghijk");
+    const params = new URL(embed.src).searchParams;
+    assert.equal(params.get("autoplay"), "1");
+    assert.equal(params.get("enablejsapi"), "1");
+    assert.equal(params.get("start"), body.includes("1m30s") ? "90" : body.includes("start=42") ? "42" : null);
+  }
+  const other = renderMessage({ message: { body: "https://vimeo.com/123456", imageMediaRequest: undefined } });
+  assert.match(other.html, /<iframe/);
+});
+
 test("YouTube RSS cards show video details and wait for play before embedding", () => {
   function card(url, hidden = false) {
     return renderToStaticMarkup(h(ThemeProvider, null, h(RssArticleCard, {
@@ -427,6 +456,7 @@ test("YouTube RSS cards show video details and wait for play before embedding", 
   for (const url of ["https://www.youtube.com/watch?v=abcdefghijk", "https://youtu.be/abcdefghijk"]) {
     const html = card(url);
     assert.match(html, /aria-label="Play Full video title"/);
+    assert.match(html, />Channel<\/strong>/);
     assert.match(html, /Episode highlights/);
     assert.match(html, /src="data:image\/jpeg/);
     assert.doesNotMatch(html, /<iframe|Short\.\.\./);

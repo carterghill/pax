@@ -21,6 +21,7 @@ export interface IframeEmbed {
     /** Optional title for the iframe (accessibility). */
     title?: string;
     thumbnail?: string;
+    youtubeId?: string;
   }
   
   export interface MetadataEmbed {
@@ -60,7 +61,6 @@ export interface IframeEmbed {
       hostMatches(u, "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"),
     embed: (u) => {
       let videoId: string | null = null;
-      let start: string | null = null;
   
       if (hostMatches(u, "youtu.be")) {
         videoId = u.pathname.slice(1).split("/")[0] || null;
@@ -71,15 +71,20 @@ export interface IframeEmbed {
           u.pathname.match(/^\/(shorts|embed|live)\/([\w-]+)/)?.[2] ??
           null;
       }
-      if (!videoId || !/^[\w-]{5,}$/.test(videoId)) return null;
-  
-      start = u.searchParams.get("t");
-      const params = new URLSearchParams({ autoplay: "0", rel: "0", enablejsapi: "1" });
-      if (start) params.set("start", start.replace(/s$/, ""));
+      if (!videoId || !/^[\w-]{5,64}$/.test(videoId)) return null;
+
+      const start = u.searchParams.get("t") ?? u.searchParams.get("start");
+      const params = new URLSearchParams({ autoplay: "1", rel: "0", enablejsapi: "1" });
+      const time = start?.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+      if (time && start) {
+        const seconds = Number(time[1] ?? 0) * 3600 + Number(time[2] ?? 0) * 60 + Number(time[3] ?? 0);
+        if (Number.isSafeInteger(seconds)) params.set("start", String(seconds));
+      }
   
       return {
         kind: "iframe",
         provider: "YouTube",
+        youtubeId: videoId,
         color: "#FF0000",
         src: `https://www.youtube.com/embed/${videoId}?${params}`,
         aspect: 16 / 9,

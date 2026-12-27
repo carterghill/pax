@@ -119,6 +119,7 @@ enum Resource {
     Feed,
     Page,
     Image,
+    YouTubeMetadata,
 }
 
 impl Resource {
@@ -126,6 +127,7 @@ impl Resource {
         match self {
             Self::Feed => "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, application/json, */*;q=0.1",
             Self::Page => "text/html, application/xhtml+xml",
+            Self::YouTubeMetadata => "application/json",
             Self::Image => "image/png, image/jpeg, image/webp, image/avif, image/gif, image/x-icon, image/vnd.microsoft.icon",
         }
     }
@@ -135,6 +137,7 @@ impl Resource {
             Self::Feed => FEED_LIMIT,
             Self::Page => PAGE_LIMIT,
             Self::Image => IMAGE_LIMIT,
+            Self::YouTubeMetadata => 16 * 1024,
         }
     }
 
@@ -142,6 +145,7 @@ impl Resource {
         match self {
             Self::Feed => !content_type.starts_with("image/"),
             Self::Page => matches!(content_type, "text/html" | "application/xhtml+xml" | ""),
+            Self::YouTubeMetadata => content_type == "application/json",
             Self::Image => matches!(
                 content_type,
                 "image/png"
@@ -277,9 +281,66 @@ pub async fn get_rss_preview_image(url: String) -> Option<String> {
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
+// Only use oEmbed's plain text fields. The actual player URL and poster
+// are built locally, never taken from returned HTML.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct YouTubePreview {
+    title: String,
+    #[serde(rename(deserialize = "author_name"))]
+    channel: String,
+}
+
+fn youtube_metadata_url(video_id: &str) -> Option<Url> {
+    if !(5..=64).contains(&video_id.len())
+        || !video_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let mut url = Url::parse("https://www.youtube.com/oembed").ok()?;
+    url.query_pairs_mut()
+        .append_pair(
+            "url",
+            &format!("https://www.youtube.com/watch?v={video_id}"),
+        )
+        .append_pair("format", "json");
+    Some(url)
+}
+
+#[tauri::command]
+pub async fn get_youtube_preview(video_id: String) -> Option<YouTubePreview> {
+    let (_, _, body) = fetch(youtube_metadata_url(&video_id)?, Resource::YouTubeMetadata).await?;
+    serde_json::from_slice(&body).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::preview_url;
+
+    #[test]
+    fn youtube_previews_request_only_the_video_id_and_return_plain_fields() {
+        for invalid in ["", "abcde&list=one", "abcde/path", "https://example.org"] {
+            assert!(super::youtube_metadata_url(invalid).is_none());
+        }
+        let url = super::youtube_metadata_url("ab_cd-12345").unwrap();
+        assert_eq!(url.host_str(), Some("www.youtube.com"));
+        assert_eq!(url.path(), "/oembed");
+        assert_eq!(
+            url.query_pairs().next().unwrap().1,
+            "https://www.youtube.com/watch?v=ab_cd-12345"
+        );
+        let info: super::YouTubePreview = serde_json::from_value(serde_json::json!({
+            "title": "Example", "author_name": "Channel", "html": "<iframe>"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(info).unwrap(),
+            serde_json::json!({
+                "title": "Example", "channel": "Channel"
+            })
+        );
+    }
 
     #[test]
     fn preview_requests_are_limited_to_public_web_urls() {

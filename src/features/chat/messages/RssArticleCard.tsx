@@ -1,11 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { ExternalLink, Eye, EyeOff, Play, Rss } from "lucide-react";
-import { IframePlayer } from "../../../components/LinkEmbed";
+import { ExternalLink, Eye, EyeOff, Rss } from "lucide-react";
+import { YouTubePlayer } from "../../../components/LinkEmbed";
 import { resolveEmbed, type IframeEmbed } from "../../../utils/urlEmbed";
 import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
-import { cachedRssArticlePreview, getRssPreviewImage, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
+import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
 
 export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -75,44 +75,10 @@ function YouTubePreview({ embed, href, title, poster, description }: {
   description?: string | null;
 }) {
   const { palette, spacing, typography } = useTheme();
-  const [playing, setPlaying] = useState(false);
-  const [fallback, setFallback] = useState<string>();
-  useEffect(() => {
-    if (playing || poster || !embed.thumbnail) return;
-    let active = true;
-    void getRssPreviewImage(embed.thumbnail).then((image) => {
-      if (active && image) setFallback(image);
-    });
-    return () => { active = false; };
-  }, [embed.thumbnail, playing, poster]);
-
-  const playerUrl = new URL(embed.src);
-  playerUrl.searchParams.set("autoplay", "1");
-  const image = poster ?? fallback;
   return (
     <>
       <div style={{ aspectRatio: "16 / 9", borderRadius: spacing.unit * 1.5, overflow: "hidden", background: "#111" }}>
-        {playing ? (
-          <IframePlayer embed={{ ...embed, title, src: playerUrl.href }} href={href} />
-        ) : (
-          <button
-            type="button"
-            aria-label={`Play ${title}`}
-            onClick={() => setPlaying(true)}
-            style={{
-              display: "grid", placeItems: "center", position: "relative", width: "100%", height: "100%",
-              cursor: "pointer", background: "transparent", border: 0, padding: 0, outlineOffset: -3,
-            }}
-          >
-            {image && <img src={image} alt="" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />}
-            <span style={{
-              position: "relative", display: "grid", placeItems: "center", width: 64, height: 44,
-              borderRadius: 12, background: embed.color, boxShadow: "0 2px 12px #0005",
-            }}>
-              <Play size={24} fill="white" color="white" aria-hidden />
-            </span>
-          </button>
-        )}
+        <YouTubePlayer embed={embed} href={href} title={title} poster={poster} />
       </div>
       <a
         href={href} target="_blank" rel="noopener noreferrer"

@@ -4,6 +4,7 @@ import { Play, ExternalLink, AlertCircle, Eye, EyeOff } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../context/MediaPreviewContext";
 import type { EmbedInfo, IframeEmbed } from "../utils/urlEmbed";
+import { getRssPreviewImage, getYouTubeDetails, type YouTubeDetails } from "../features/chat/messages/rssPreview";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -130,13 +131,104 @@ function IframeEmbedView({ embed, href }: { embed: IframeEmbed; href: string }) 
       </div>
 
       <div style={{ height: clampedHeight }}>
-        <IframePlayer embed={embed} href={href} />
+        {embed.provider === "YouTube" ? (
+          <YouTubePlayer embed={embed} href={href} />
+        ) : (
+          <IframePlayer embed={embed} href={href} />
+        )}
       </div>
     </div>
   );
 }
 
-export function IframePlayer({ embed, href }: { embed: IframeEmbed; href: string }) {
+/** RSS supplies its own title, byline and optional poster. Chat links show
+ * the title and channel over the poster inside the existing player frame. */
+export function YouTubePlayer({ embed, href, title, poster }: {
+  embed: IframeEmbed;
+  href: string;
+  title?: string;
+  poster?: string;
+}) {
+  const { typography } = useTheme();
+  const button = useRef<HTMLButtonElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [nearby, setNearby] = useState(typeof IntersectionObserver === "undefined");
+  const [fallback, setFallback] = useState<string>();
+  const [details, setDetails] = useState<YouTubeDetails | null>(null);
+
+  useEffect(() => {
+    if (playing || !button.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), {
+      rootMargin: "300px 0px",
+    });
+    observer.observe(button.current);
+    return () => observer.disconnect();
+  }, [playing]);
+
+  useEffect(() => {
+    if (playing || !nearby || poster || !embed.thumbnail) {
+      setFallback(undefined);
+      return;
+    }
+    let active = true;
+    void getRssPreviewImage(embed.thumbnail).then((image) => {
+      if (active && image) setFallback(image);
+    });
+    return () => { active = false; };
+  }, [nearby, playing, poster, embed.thumbnail]);
+
+  useEffect(() => {
+    if (playing || !nearby || title || details || !embed.youtubeId) return;
+    let active = true;
+    void getYouTubeDetails(embed.youtubeId).then((info) => {
+      if (active) setDetails(info);
+    });
+    return () => { active = false; };
+  }, [nearby, playing, title, details, embed.youtubeId]);
+
+  const label = title || details?.title || "YouTube video";
+  // The click mounts the player immediately, even if neither request finished.
+  // Scrolling affects only the poster and can never unload a playing video.
+  if (playing) return <IframePlayer embed={{ ...embed, title: label }} href={href} />;
+  const image = poster || fallback;
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-label={`Play ${label}`}
+      onClick={() => setPlaying(true)}
+      style={{
+        display: "grid", placeItems: "center", position: "relative", width: "100%", height: "100%",
+        cursor: "pointer", background: "#111", border: 0, padding: 0, outlineOffset: -3, font: "inherit",
+      }}
+    >
+      {image && <img src={image} alt="" decoding="async" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />}
+      {details && (
+        <span style={{
+          position: "absolute", inset: "0 0 auto", padding: "12px 14px 32px", textAlign: "left",
+          background: "linear-gradient(#000c, transparent)", color: "#fff", textShadow: "0 1px 3px #000",
+        }}>
+          <strong title={details.title} style={{
+            display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden",
+            overflowWrap: "anywhere", fontSize: typography.fontSizeBase + 2, lineHeight: 1.3,
+          }}>{details.title}</strong>
+          <span style={{
+            display: "block", marginTop: 3, overflow: "hidden", textOverflow: "ellipsis",
+            whiteSpace: "nowrap", fontSize: typography.fontSizeSmall,
+          }}>{details.channel}</span>
+        </span>
+      )}
+      <span style={{
+        position: "relative", display: "grid", placeItems: "center", width: 64, height: 44,
+        borderRadius: 12, background: embed.color, boxShadow: "0 2px 12px #0005",
+      }}>
+        <Play size={24} fill="white" color="white" aria-hidden />
+      </span>
+    </button>
+  );
+}
+
+function IframePlayer({ embed, href }: { embed: IframeEmbed; href: string }) {
   const { palette, spacing, typography } = useTheme();
   const isYouTube = embed.provider === "YouTube";
   const [loaded, setLoaded] = useState(false);
@@ -159,6 +251,7 @@ export function IframePlayer({ embed, href }: { embed: IframeEmbed; href: string
 
     const listen = () => send({ event: "listening" });
     let subscribed = false;
+    let ready = false;
     const interval = window.setInterval(listen, 250);
     const timeout = window.setTimeout(() => {
       setError("The YouTube player took too long to respond.");
@@ -183,9 +276,13 @@ export function IframePlayer({ embed, href }: { embed: IframeEmbed; href: string
         send({ event: "command", func: "addEventListener", args: ["onError"] });
         subscribed = true;
       }
-      if (message.event === "onReady") {
+      if (message.event === "onReady" && !ready) {
+        ready = true;
         window.clearInterval(interval);
         window.clearTimeout(timeout);
+        // Some players wait at the poster despite autoplay=1. Honor the
+        // original click once, without restarting after a later pause.
+        send({ event: "command", func: "playVideo", args: [] });
         setLoaded(true);
       }
       if (message.event === "onError" && typeof message.info === "number") {
