@@ -4,37 +4,18 @@ import { listen } from "@tauri-apps/api/event";
 import { withLiveActivity } from "../utils/homeRoomOrdering";
 import { indexSpaceChildren } from "../utils/spaceTree";
 import { Room } from "../types/matrix";
-import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, withStableRoomName, type FetchedRoom } from "../utils/roomsCache";
+import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, sidebarAvatarPaths, withStableRoomName, type FetchedRoom } from "../utils/roomsCache";
 import { useUserAvatarStoreOptional, type UserAvatarStore } from "../context/UserAvatarStore";
 import { avatarSrc } from "../utils/avatarSrc";
 
-// Warm a screenful of DM icons before first paint, without waiting for the
+// Warm a screenful of sidebar icons before first paint, without waiting for the
 // entire account. Mounted avatars outside this group still load normally.
 const AVATAR_PREPAINT_TIMEOUT_MS = 500;
-async function waitForDmAvatarsDecoded(
+async function waitForSidebarAvatarsDecoded(
   list: Room[],
   store: UserAvatarStore | null,
 ): Promise<void> {
-  // Collect the first DM peer paths we're about to render. Prefer the
-  // store (it's authoritative — populated from both the rooms list
-  // and hydrated from localStorage on warm restart) and fall back
-  // to the room's own avatarUrl on cold start when the store might
-  // not have the entry yet.
-  const urls: string[] = [];
-  const limit = Math.ceil(window.innerHeight / 32) + 2;
-  const seen = new Set<string>();
-  for (const r of list) {
-    if (urls.length >= limit) break;
-    if (!r.isDirect || !r.dmPeerUserId || r.membership === "invited") continue;
-    const fromStore = store?.lookup(r.dmPeerUserId);
-    const url = typeof fromStore === "string" && fromStore
-      ? fromStore
-      : r.avatarUrl;
-    if (!url) continue;
-    if (seen.has(url)) continue;
-    seen.add(url);
-    urls.push(url);
-  }
+  const urls = sidebarAvatarPaths(list, (id) => store?.lookup(id), window.innerHeight);
 
   if (urls.length === 0) return;
 
@@ -115,7 +96,7 @@ export function useRooms(userId: string | null) {
       if (session !== refreshSession.current) return [];
       primeDmPeerAvatars(list);
       if (prepaint) {
-        await waitForDmAvatarsDecoded(list, userAvatarStore);
+        await waitForSidebarAvatarsDecoded(list, userAvatarStore);
         if (session !== refreshSession.current) return [];
       }
 
@@ -167,7 +148,7 @@ export function useRooms(userId: string | null) {
     setInitialLoadComplete(!userId);
     let cancelled = false;
     if (cached) {
-      void waitForDmAvatarsDecoded(cached, userAvatarStore).then(() => {
+      void waitForSidebarAvatarsDecoded(cached, userAvatarStore).then(() => {
         if (!cancelled) setInitialLoadComplete(true);
       });
     }

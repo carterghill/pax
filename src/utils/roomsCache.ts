@@ -76,10 +76,34 @@ function isRoom(x: unknown): x is Room {
   );
 }
 
-/** Avatar URLs are filesystem paths into the Tauri temp dir, which is
- *  wiped on every app launch; persisting them across restarts only yields
- *  broken-image icons. Consumers should resolve avatars at runtime via
- *  `<UserAvatar>` / the backend cache. DM presence also belongs to the current session. */
+/** Only warm local files for the two visible sidebars. The account's avatar
+ * store supplies paths on restart, and fresh room rows can fill in misses. */
+export function sidebarAvatarPaths(
+  rooms: Room[],
+  lookup: (id: string) => string | null | undefined,
+  viewportHeight: number,
+) {
+  const paths = new Set<string>();
+  let spaces = Math.ceil(viewportHeight / 48) + 1;
+  let peers = Math.ceil(viewportHeight / 32) + 2;
+  for (const room of rooms) {
+    if (!spaces && !peers) break;
+    if (room.membership !== "joined") continue;
+    const space = room.isSpace && !room.parentSpaceIds.length;
+    const id = space ? room.id : room.isDirect ? room.dmPeerUserId : null;
+    if (!id || !(space ? spaces : peers)) continue;
+    const cached = lookup(id);
+    const path = cached === undefined ? room.avatarUrl : cached;
+    if (!path || paths.has(path) || !/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path)) continue;
+    paths.add(path);
+    if (space) spaces--;
+    else peers--;
+  }
+  return [...paths];
+}
+
+/** AvatarStore persists paths separately by account. DM presence belongs
+ * to the current session. */
 function stripForPersistence(rooms: Room[]): Room[] {
   return rooms.map((r) => ({ ...r, avatarUrl: null, dmPeerPresence: undefined, dmPeerStatusMsg: undefined }));
 }

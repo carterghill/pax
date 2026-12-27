@@ -2,11 +2,8 @@
  * Persisted snapshot of `get_space_info` per space so space home loads instantly
  * after restart; background refresh still updates from the server.
  *
- * NOTE: `avatarUrl` is intentionally stripped before persisting. Avatar URLs
- * are either filesystem paths into the Tauri temp dir (wiped on every app
- * launch) or `asset://` URLs that reference the same. Persisting them
- * across restarts only produces broken images; consumers should resolve
- * avatars via the in-memory cache / `<UserAvatar>` / backend fetch instead.
+ * AvatarStore persists avatar paths separately by account so this snapshot
+ * cannot restore an outdated path after an avatar change.
  */
 
 const STORAGE_KEY = "pax_space_home_cache_v2";

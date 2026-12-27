@@ -64,6 +64,11 @@ pub struct AvatarService {
     session: watch::Sender<u64>,
 }
 
+pub(crate) enum AvatarCache {
+    Resume,
+    Clear,
+}
+
 /// Captured before profile/state lookup, preserving the session across awaits
 /// that happen before the media download starts.
 pub struct AvatarSession<'a> {
@@ -98,9 +103,14 @@ impl AvatarService {
         }
     }
 
-    /// Wake and cancel active loads when the authenticated session is replaced.
-    pub fn reset(&self) {
+    /// Cancel work from the previous client in either case. On a saved-session
+    /// restore the sidebar already has paths into the hydrated disk cache.
+    pub(crate) async fn reset(&self, cache: AvatarCache) {
         self.session.send_modify(|generation| *generation += 1);
+        match cache {
+            AvatarCache::Resume => self.files.invalidate_loads(),
+            AvatarCache::Clear => self.files.clear().await,
+        }
     }
 
     pub fn session(&self) -> AvatarSession<'_> {
@@ -249,10 +259,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restoring_a_session_keeps_sidebar_paths_and_never_downloads_cached_icons() {
+        let dir = crate::file_cache::tests::TestDir::new();
+        let mxc = "mxc://server/space";
+        let key = display_key(mxc);
+        let filename = FileCache::filename_for_key(&key, "png");
+        let path = dir.0.join(&filename);
+        let legacy = "mxc://server/legacy";
+        let old_filename = FileCache::filename_for_key(legacy, "png");
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(32, 32)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&path, png.get_ref()).unwrap();
+        std::fs::write(dir.0.join(&old_filename), png.get_ref()).unwrap();
+        std::fs::write(
+            dir.0.join("index.json"),
+            serde_json::to_vec(&serde_json::json!({ (key): filename, (legacy): old_filename }))
+                .unwrap(),
+        )
+        .unwrap();
+
+        let files = Arc::new(FileCache::new());
+        files.clone().init_with_dir(dir.0.clone()).await.unwrap();
+        let service = AvatarService::new(files);
+        let previous = service.session();
+        service.reset(AvatarCache::Resume).await;
+        assert!(previous.run(async { Ok(()) }).await.is_err());
+        assert_eq!(
+            service.cached(Some(mxc.into())).await.as_deref(),
+            path.to_str()
+        );
+        let offline = || async { panic!("cached icon requested from Matrix") };
+        let icon = service.fetch(mxc.into(), offline()).await.unwrap();
+        assert_eq!(std::path::Path::new(&icon), path);
+        assert_eq!(std::fs::read(&icon).unwrap(), *png.get_ref());
+        let upgraded = service.fetch(legacy.into(), offline()).await.unwrap();
+        assert_eq!(std::fs::read(&upgraded).unwrap(), *png.get_ref());
+
+        service.reset(AvatarCache::Clear).await;
+        assert!(service.cached(Some(mxc.into())).await.is_none());
+        assert!(!path.exists());
+        assert!(!std::path::Path::new(&upgraded).exists());
+    }
+
+    #[tokio::test]
     async fn a_late_profile_cannot_start_loading_in_a_replacement_session() {
         let service = AvatarService::new(Arc::new(FileCache::new()));
         let request = service.session();
-        service.reset();
+        service.reset(AvatarCache::Clear).await;
         let called = AtomicUsize::new(0);
         assert!(request
             .run(async {
@@ -283,7 +338,7 @@ mod tests {
             .cached(Some("mxc://server/pending".into()))
             .await
             .is_none());
-        service.reset();
+        service.reset(AvatarCache::Resume).await;
         assert!(tokio::time::timeout(Duration::from_secs(1), download)
             .await
             .unwrap()

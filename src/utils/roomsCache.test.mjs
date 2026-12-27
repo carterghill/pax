@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms } from "./roomsCache.ts";
+import { loadPersistedRooms, mergeRoomSnapshot, savePersistedRooms, sidebarAvatarPaths } from "./roomsCache.ts";
 import { indexSpaceChildren } from "./spaceTree.ts";
 
 const user = "@alice:example.org";
@@ -30,6 +30,32 @@ function reopen(rows) {
   savePersistedRooms(user, rows);
   return loadPersistedRooms(user);
 }
+
+test("warm restart decodes joined space and DM icons from the account's local paths", (t) => {
+  installCache(t);
+  const rows = reopen([
+    projects,
+    { ...projects, id: "invite", membership: "invited" },
+    { ...projects, id: "nested", parentSpaceIds: [projects.id] },
+    { ...projects, id: "remote" },
+    { ...unlinked, isDirect: true, dmPeerUserId: user },
+  ]);
+  const paths = new Map([
+    [projects.id, "C:\\cache\\space.png"], ["invite", "/invite.png"],
+    ["nested", "/child.png"], ["remote", "https://example.org/space.png"], [user, "/peer.png"],
+  ]);
+  assert.deepEqual(sidebarAvatarPaths(rows, (id) => paths.get(id), 900), ["C:\\cache\\space.png", "/peer.png"]);
+});
+
+test("warming a full screen of DMs still leaves room for cached spaces", () => {
+  const peers = Array.from({ length: 10 }, (_, i) => ({
+    ...unlinked, isDirect: true, dmPeerUserId: "@peer" + i, avatarUrl: "/peer" + i,
+  }));
+  const rows = [...peers, { ...projects, avatarUrl: "/space.png" }];
+  assert.deepEqual(sidebarAvatarPaths(rows, () => undefined, 32), [
+    "/peer0", "/peer1", "/peer2", "/space.png",
+  ]);
+});
 
 test("leaving the space keeps its joined channel in Home after reopening", (t) => {
   installCache(t);

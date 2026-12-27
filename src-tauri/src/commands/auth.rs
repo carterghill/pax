@@ -24,6 +24,7 @@ use tauri::{Emitter, Manager, State};
 use tokio::time::timeout;
 
 use crate::{
+    avatars::AvatarCache,
     crypto_store::{self, OpenMode},
     AppState,
 };
@@ -302,8 +303,7 @@ async fn clear_local_session(state: &Arc<AppState>, app: &tauri::AppHandle) {
     *state.client.lock().await = None;
     state.browser_login.store(false, std::sync::atomic::Ordering::Release);
     *state.session_store_dir.lock().await = None;
-    state.avatars.reset();
-    state.file_cache.clear().await;
+    state.avatars.reset(AvatarCache::Clear).await;
     super::unread::clear_unread_cache(state).await;
     if let Ok(mut active) = state.active_room.lock() {
         *active = None;
@@ -1136,9 +1136,11 @@ async fn install_session(
     mode: AccountMode,
     store_dir: String,
     browser_login: bool,
+    avatar_cache: AvatarCache,
 ) -> Result<String, String> {
     state.browser_login.store(browser_login, std::sync::atomic::Ordering::Release);
     let user = client.user_id().ok_or("Missing account ID")?.to_string();
+    state.avatars.reset(avatar_cache).await;
     *state.account_mode.lock().await = mode;
     *state.session_store_dir.lock().await = Some(store_dir);
     *state.client.lock().await = Some(client);
@@ -1147,8 +1149,6 @@ async fn install_session(
     state.voice_presence.start_session();
     state.attachments.start_session();
     *state.sync_running.lock().await = false;
-    state.avatars.reset();
-    state.file_cache.clear().await;
     Ok(user)
 }
 
@@ -1219,7 +1219,7 @@ pub async fn register(
         if persist_session {
             save_client_session(&app, &client, &rel, mode)?;
         }
-        return Ok(install_session(&state, client, mode, rel, false).await?);
+        return Ok(install_session(&state, client, mode, rel, false, AvatarCache::Clear).await?);
     }
     pax_auth::ensure_trusted(&homeserver, &state.auth_config)?;
     if password.chars().count() < 12 {
@@ -1579,7 +1579,7 @@ pub async fn login(
     if persist_session {
         save_client_session(&app, &client, &rel, mode)?;
     }
-    install_session(&state, client, mode, rel, false).await
+    install_session(&state, client, mode, rel, false, AvatarCache::Clear).await
 }
 
 // Only a validated saved token can resume an unmarked Matrix session without
@@ -1767,7 +1767,15 @@ pub async fn restore_session(
     if mode != creds.account_mode {
         save_client_session(&app, &client, store_dir, mode)?;
     }
-    install_session(&state, client, mode, store_dir.to_owned(), creds.browser.is_some()).await
+    install_session(
+        &state,
+        client,
+        mode,
+        store_dir.to_owned(),
+        creds.browser.is_some(),
+        AvatarCache::Resume,
+    )
+    .await
 }
 
 #[cfg(test)]

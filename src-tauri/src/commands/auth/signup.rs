@@ -4,7 +4,7 @@ use super::{
     credentials_path, discover_sign_in, initial_sync, install_session, password_change,
     progress, request_password_session, restore_authenticated_client, save_client_session,
     stage_password_session, stop_previous_session, validate_password_session, AppState,
-    PasswordLoginError, ProfileUse, SavedSession,
+    AvatarCache, PasswordLoginError, ProfileUse, SavedSession,
 };
 use crate::commands::pax_auth::{self, AccountMode, Descriptor, Enrollment, MappedSignup, PaxKeys};
 use crate::crypto_store::OpenMode;
@@ -129,7 +129,7 @@ pub(super) async fn finish(
     if persist_session {
         save_client_session(app, &client, &record.store_dir, mode)?;
     }
-    install_session(state, client, mode, record.store_dir, false).await
+    install_session(state, client, mode, record.store_dir, false, AvatarCache::Clear).await
 }
 
 async fn enroll(

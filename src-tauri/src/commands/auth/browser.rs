@@ -366,7 +366,7 @@ pub async fn browser_login(
             Some(BrowserSession::from_client(&client)),
         )?;
     }
-    install_session(&state, client, AccountMode::Matrix, rel, true).await
+    install_session(&state, client, AccountMode::Matrix, rel, true, AvatarCache::Clear).await
 }
 
 #[cfg(test)]
