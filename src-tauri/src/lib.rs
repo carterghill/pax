@@ -433,6 +433,10 @@ pub fn run() {
                         Some("minimize_tray") => {
                             api.prevent_close();
                             let _ = window.hide();
+                            #[cfg(target_os = "windows")]
+                            if let Some(main) = app.get_webview_window("main") {
+                                setup::update_memory_target(&main);
+                            }
                         }
                         Some("quit") => {
                             // Let the close proceed; app.exit(0) matches
@@ -600,6 +604,7 @@ pub fn run() {
             commands::room_discovery::resolve_room_alias,
             commands::room_discovery::get_room_parent_spaces,
             commands::messages::get_messages,
+            commands::messages::get_local_messages,
             commands::ignored_users::get_ignored_users,
             commands::ignored_users::set_user_ignored,
             commands::media_files::get_matrix_image_path,
@@ -660,6 +665,8 @@ pub fn run() {
             commands::voice_matrix::voice_toggle_noise_suppression,
             voice::echo::set_echo_cancellation,
             voice::camera::voice_start_camera,
+            voice::camera::local_camera_preview,
+            voice::camera::cancel_local_camera,
             voice::camera::voice_stop_camera,
             voice::camera::voice_camera_frame,
             commands::voice_matrix::voice_start_screen_share,

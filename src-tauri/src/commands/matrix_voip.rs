@@ -888,21 +888,25 @@ pub(crate) async fn update_matrix_voip_media(
 
 #[tauri::command]
 pub(crate) async fn start_matrix_voip_camera(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     call_id: String,
     camera_id: String,
     width: u32,
     height: u32,
-    jpeg: String,
+    jpeg: Option<String>,
 ) -> Result<Option<Description>, String> {
+    // Never hold the peer signaling lock while opening a physical device.
+    if !state.matrix_voip.media.lock().await.as_ref().is_some_and(|m| m.id == call_id) {
+        return Err("The call ended".into());
+    }
+    let capture = CameraCapture::start(app, camera_id, width, height, jpeg).await?;
     let mut slot = state.matrix_voip.media.lock().await;
     let media = slot
         .as_mut()
         .filter(|m| m.id == call_id)
         .ok_or("The call ended")?;
-    media
-        .start_camera(CameraCapture::open(camera_id, width, height, &jpeg)?)
-        .await
+    media.start_camera(capture).await
 }
 
 #[tauri::command]

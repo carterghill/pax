@@ -1,6 +1,6 @@
 export const CAMERA_FRAME_RATE = 15;
 
-export type LocalCameraPreview = MediaStream | { error: string };
+export type LocalCameraPreview = MediaStream | { error: string } | { nativeCameraId: string };
 
 interface CameraFrame {
   jpeg: string;
@@ -37,7 +37,7 @@ function encodeCameraFrame(canvas: HTMLCanvasElement) {
   });
 }
 
-export async function openCallCamera(signal: AbortSignal) {
+export async function openCallCamera(signal: AbortSignal, disconnected?: { width: number; height: number }) {
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
@@ -58,6 +58,7 @@ export async function openCallCamera(signal: AbortSignal) {
   };
 
   try {
+    if (disconnected) throw new Error("The camera disconnected.");
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera access is unavailable on this device.");
     stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -85,8 +86,8 @@ export async function openCallCamera(signal: AbortSignal) {
 
   // Native camera tracks keep their initial dimensions, including after device loss.
   const settings = track?.getSettings();
-  const width = video.videoWidth || settings?.width || 640;
-  const height = video.videoHeight || settings?.height || 480;
+  const width = disconnected?.width || video.videoWidth || settings?.width || 640;
+  const height = disconnected?.height || video.videoHeight || settings?.height || 480;
   const scale = Math.min(1, 640 / Math.max(width, height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(2, 2 * Math.floor(width * scale / 2));

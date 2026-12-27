@@ -938,12 +938,51 @@ async fn current_pinned_event_ids(room: &Room) -> Result<Vec<OwnedEventId>, Stri
     }
 }
 
+/// A provisional tail from the SDK's existing event store. It cannot supply a
+/// /messages pagination token or establish a safe read-receipt position.
+#[tauri::command]
+pub async fn get_local_messages(
+    state: State<'_, Arc<AppState>>,
+    room_id: String,
+) -> Result<Option<MessageBatch>, String> {
+    let client = get_client(&state).await?;
+    let room = resolve_room(&client, &room_id)?;
+    let Some(events) = local_tail(&room).await else { return Ok(None) };
+    let ignored = state.ignored_users.users(&client).await;
+    let batch = project_timeline(&room, events, &state.avatars, &ignored, false).await?;
+    Ok(Some(batch))
+}
+
+async fn local_tail(room: &Room) -> Option<Vec<TimelineEvent>> {
+    let client = room.client();
+    let (local, _handles) = client.event_cache()?.room(room.room_id()).await.ok()?;
+    // Opening the SDK room restores its latest stored chunk. Bound the
+    // copies even when search or pagination has loaded many more chunks.
+    let mut events = Vec::new();
+    local.rfind_map_event_in_memory_by(|event| {
+        events.push(event.clone());
+        (events.len() == 50).then_some(())
+    }).await.ok()?;
+    events.reverse();
+    (!events.is_empty()).then_some(events)
+}
+
 /// Build [`MessageInfo`] rows from decrypted timeline events (chronological order in, any order out).
 pub(super) async fn build_message_infos_from_timeline_events(
+    room: &Room,
+    timeline_events: Vec<TimelineEvent>,
+    avatars: &std::sync::Arc<crate::avatars::AvatarService>,
+    ignored: &IgnoredUserIds,
+) -> Result<MessageBatch, String> {
+    project_timeline(room, timeline_events, avatars, ignored, true).await
+}
+
+async fn project_timeline(
     room: &Room,
     mut timeline_events: Vec<TimelineEvent>,
     avatars: &std::sync::Arc<crate::avatars::AvatarService>,
     ignored: &IgnoredUserIds,
+    wait_for_keys: bool,
 ) -> Result<MessageBatch, String> {
 
     let mut raw_msgs = Vec::new();
@@ -953,7 +992,9 @@ pub(super) async fn build_message_infos_from_timeline_events(
     let mut seen_senders = HashSet::new();
 
     let encrypted_room = room.encryption_state().is_encrypted();
-    retry_timeline_decryption(room, &mut timeline_events, ignored, &mut None).await;
+    if wait_for_keys {
+        retry_timeline_decryption(room, &mut timeline_events, ignored, &mut None).await;
+    }
     let mut rss = super::rss::activity::Filter::for_room(room).await;
     if let Some(filter) = &mut rss {
         filter.remember_commands(&timeline_events);
@@ -2434,9 +2475,9 @@ pub async fn start_sync(
                 .map(|(id, _)| id)
                 .chain(response.rooms.left.keys())
                 .collect();
-            if !changed_timelines.is_empty() {
-                let _ = app.emit("timelines-changed", changed_timelines);
-            }
+            // An empty diff still confirms the cached room tails through
+            // this sync. No frontend timer or per-room IPC is necessary.
+            let _ = app.emit("timelines-changed", changed_timelines);
 
             unread_projection.invalidate(response.rooms.joined.iter()
                 .filter(|(_, update)| !update.timeline.events.is_empty() || update.ephemeral.iter().any(|event| {

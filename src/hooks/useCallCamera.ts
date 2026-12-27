@@ -1,13 +1,26 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { CAMERA_FRAME_RATE, openCallCamera, type LocalCameraPreview } from "../utils/callCameraCapture";
 
 const STILL_REFRESH_MS = 30_000;
 const VIEWER_STARTUP_MS = 3_000;
 const VIEWER_FRAME_MS = 200;
 
+type FrameSize = { width: number; height: number };
+
+async function canUseNativeCamera() {
+  if (!navigator.userAgent.includes("Windows")) return false;
+  // Keep the WebView's existing permission prompt and honor prior denials.
+  try {
+    return (await navigator.permissions.query({ name: "camera" as PermissionName })).state === "granted";
+  } catch {
+    return false;
+  }
+}
+
 export interface CameraTransport {
-  start: (callId: string, cameraId: string, width: number, height: number, jpeg: string, signal: AbortSignal) => Promise<void>;
+  start: (callId: string, cameraId: string, width: number, height: number, jpeg: string | null, signal: AbortSignal) => Promise<void>;
   frame: (callId: string, cameraId: string, jpeg: string) => Promise<void>;
   stop: (callId: string, cameraId: string) => Promise<void>;
 }
@@ -67,14 +80,20 @@ export function useCallCamera(callId: string | null, transport = livekit) {
       setError(message);
     };
 
-    try {
-      const capture = await openCallCamera(signal);
-      await closing.current;
+    const startWebCapture = async (disconnected?: FrameSize) => {
+      if (signal.aborted) return;
+      // After device loss keep the negotiated track and publish the same
+      // unavailable-camera still at the original capture dimensions.
+      const capture = await openCallCamera(signal, disconnected);
       if (signal.aborted) return;
       const first = await capture.readFrame();
       if (signal.aborted) return;
-      publish = transport.start(callId, cameraId, capture.width, capture.height, first.jpeg, signal);
-      await publish;
+      if (disconnected) {
+        await transport.frame(callId, cameraId, first.jpeg);
+      } else {
+        publish = transport.start(callId, cameraId, capture.width, capture.height, first.jpeg, signal);
+        await publish;
+      }
       if (signal.aborted) return;
       let preview = first.preview;
       setLocalCamera(preview);
@@ -111,6 +130,43 @@ export function useCallCamera(callId: string | null, transport = livekit) {
         }
       };
       timer = setTimeout(send, 1000 / CAMERA_FRAME_RATE);
+    };
+
+    try {
+      await closing.current;
+      if (signal.aborted) return;
+      const native = await canUseNativeCamera();
+      if (signal.aborted) return;
+      if (!native) return await startWebCapture();
+
+      // Install the loss listener before opening the device. The peer may
+      // still be negotiating when the camera disconnects.
+      let lost = false;
+      const unlisten = await listen<[string, number, number]>("native-camera-lost", ({ payload: [id, width, height] }) => {
+        if (id !== cameraId || signal.aborted || lost) return;
+        lost = true;
+        void publish?.then(() => startWebCapture({ width, height })).catch(error => fail(String(error)));
+      });
+      if (signal.aborted) { unlisten(); return; }
+      const cancelDevice = () => {
+        unlisten();
+        void invoke("cancel_local_camera", { cameraId }).catch(() => {});
+      };
+      signal.addEventListener("abort", cancelDevice, { once: true });
+      try {
+        publish = transport.start(callId, cameraId, 0, 0, null, signal);
+        await publish;
+      } catch (error) {
+        // A transport failure must not start a second publication.
+        if (error !== "NATIVE_CAMERA_UNAVAILABLE") throw error;
+        signal.removeEventListener("abort", cancelDevice);
+        unlisten();
+        publish = undefined;
+        return await startWebCapture();
+      }
+      if (signal.aborted) return;
+      setLocalCamera({ nativeCameraId: cameraId });
+      setPending(false);
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error));
     }

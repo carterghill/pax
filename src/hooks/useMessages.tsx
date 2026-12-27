@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import { getMessages, getMessagesAroundEvent } from "../features/chat/api";
+import { getLocalMessages, getMessages, getMessagesAroundEvent } from "../features/chat/api";
 import { listen } from "@tauri-apps/api/event";
 import { useUserAvatarStoreOptional } from "../context/UserAvatarStore";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
@@ -145,9 +145,7 @@ export { clearMessageCache } from "../features/chat/messages/messageCache";
 export function useMessageUpdates() {
   useEffect(() => {
     const invalidations = [
-      listen<string[]>("timelines-changed", ({ payload }) => {
-        for (const room of payload) sessionCache.forgetPendingPages(room);
-      }),
+      listen<string[]>("timelines-changed", ({ payload }) => sessionCache.synced(payload)),
       listen("sync-ready", () => sessionCache.invalidateTails()),
       listen("ignored-users-changed", () => sessionCache.invalidateTails()),
       listen("encryption-keys-received", () => sessionCache.invalidateTails()),
@@ -363,14 +361,30 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       setInitialLoading(false);
       return;
     }
-    initialFetchingRef.current = true;
+    // Race the SDK's local tail against the network only on a memory miss.
+    // Never overwrite a sync update, another room, or an authoritative page.
+    let reconciled = false;
+    if (!messagesRef.current.length) {
+      const revision = cache.revision(target);
+      void getLocalMessages(target).then(batch => {
+        if (!batch?.messages.length || cancelled || reconciled || sessionCache !== cache ||
+            activeRoomIdRef.current !== target || messagesRef.current.length ||
+            cache.revision(target) !== revision || contextRequestRef.current) return;
+        const rows = cache.localPreview(target, batch);
+        if (!rows.length) return;
+        commit(rows, null, true);
+        primeAvatarsFromMessagesRef.current(rows);
+        setInitialLoading(false);
+      }).catch(() => { /* The normal fetch also handles unavailable local stores. */ });
+    }
 
-    // Attachment retention has its own budget and reader leases. Room changes
-    // can load messages immediately without clearing or scanning media files.
-    void (async () => {
+    let cancelRetry: (() => void) | undefined;
+    const reconcile = async () => {
+      initialFetchingRef.current = true;
       try {
         const batch = await fetchLatest(target);
-        if (!batch || cancelled || activeRoomIdRef.current !== target) return;
+        if (!batch || cancelled || sessionCache !== cache || activeRoomIdRef.current !== target) return;
+        reconciled = true;
         const msgs = batch.messages;
         setLatestCursor({ roomId: target, eventId: batch.latestEventId });
         commit(msgs, batch.prevBatch, true);
@@ -384,6 +398,15 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       } catch (e) {
         if (cancelled || activeRoomIdRef.current !== target) return;
         console.error("[useMessages] initial fetch error:", e);
+        // A local-only preview has no server cursor. Recover on the next
+        // successful sync without polling or replacing a jump into history.
+        if (cancelRetry) return;
+        cancelRetry = cache.onNextSync(() => {
+          if (cancelled || sessionCache !== cache || activeRoomIdRef.current !== target ||
+              !isAtLatestRef.current || loadingLockRef.current || latestPageRequestedAt.current ||
+              messagesRef.current.some(message => message.eventId.startsWith("local:"))) return;
+          void reconcile();
+        });
       } finally {
         if (!cancelled && activeRoomIdRef.current === target) {
           initialFetchingRef.current = false;
@@ -391,10 +414,12 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
           setInitialLoading(false);
         }
       }
-    })();
+    };
+    void reconcile();
 
     return () => {
       cancelled = true;
+      cancelRetry?.();
       initialFetchingRef.current = false;
     };
   }, [roomId, cache, commit, fetchLatest]);
@@ -835,6 +860,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
     loadingOlder,
     initialLoading: initialLoading || latestCursor.roomId !== roomId,
     initialFetchFinished: initialFetchFinishedFor === roomId,
+    hasConfirmedTimeline: latestPageRequestedAt.current > 0 && latestCursor.roomId === roomId,
     pendingRecentCount,
     showJumpToRecent,
     jumpToRecent,

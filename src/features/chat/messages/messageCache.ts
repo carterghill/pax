@@ -158,6 +158,8 @@ class RoomReactions extends RoomRelations<Reaction> {
 const MAX_ROOMS = 10;
 const MAX_SUMMARIES = 512;
 const REUSE_TAIL_MS = 15_000;
+const SYNC_FRESH_MS = 45_000;
+const MAX_CONFIRMED_AGE_MS = 120_000;
 
 interface TailRequest {
   requestedAt: number;
@@ -188,6 +190,35 @@ export class MessageCache {
   private snapshots = new Map<string, RoomSnapshot>();
   private pendingPages = new Map<string, Map<string, Promise<MessageBatch>>>();
   private tails = new Map<string, TailRequest>();
+  private lastSyncAt = 0;
+  private afterSync = new Set<() => void>();
+
+  onNextSync(listener: () => void) {
+    this.afterSync.add(listener);
+    return () => { this.afterSync.delete(listener); };
+  }
+
+  synced(changedRooms: string[], now = Date.now()) {
+    for (const room of changedRooms) this.forgetPendingPages(room);
+    this.lastSyncAt = now;
+    if (this.afterSync.size) {
+      const pending = this.afterSync;
+      this.afterSync = new Set();
+      for (const listener of pending) listener();
+    }
+  }
+
+  // Never let stale local edits or reactions pollute the authoritative
+  // session indexes. Live redactions still take precedence over the preview.
+  localPreview(roomId: string, batch: MessageBatch) {
+    if (!batch.reactionEvents?.length && !batch.edits?.length && !batch.redactedEventIds?.length) {
+      return this.project(roomId, batch.messages);
+    }
+    const preview = new MessageCache();
+    const redactions = this.redacted.get(roomId);
+    if (redactions) preview.redacted.set(roomId, new Set(redactions));
+    return this.project(roomId, preview.ingest(roomId, batch).messages);
+  }
 
   // A sync arriving during a fetch invalidates its ticket too. A late
   // response may still paint the room, but cannot skip the next refresh.
@@ -201,12 +232,18 @@ export class MessageCache {
 
   recentTail(roomId: string, now = Date.now()) {
     const request = this.tails.get(roomId);
-    if (!request?.latestEventId || now < request.requestedAt ||
-        now - request.requestedAt >= REUSE_TAIL_MS || !this.snapshots.has(roomId)) return;
+    if (!request?.latestEventId || !this.snapshots.has(roomId)) return;
+    const age = now - request.requestedAt;
+    // Only a successful sync after the read can extend reuse. A gap,
+    // live change or key update removes the ticket entirely.
+    const confirmed = this.lastSyncAt > request.requestedAt &&
+      now >= this.lastSyncAt && now - this.lastSyncAt < SYNC_FRESH_MS;
+    if (age < 0 || age >= (confirmed ? MAX_CONFIRMED_AGE_MS : REUSE_TAIL_MS)) return;
     return { requestedAt: request.requestedAt, latestEventId: request.latestEventId };
   }
 
   invalidateTails() {
+    this.lastSyncAt = 0;
     this.tails.clear();
     this.pendingPages.clear();
   }

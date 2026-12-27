@@ -318,45 +318,7 @@ pub fn spawn_video_receiver(
 
                         let w = final_i420.width();
                         let h = final_i420.height();
-                        let (data_y, data_u, data_v) = final_i420.data();
-                        let (stride_y, stride_u, stride_v) = final_i420.strides();
-
-                        let cw = (w / 2) as usize;
-                        let ch = (h / 2) as usize;
-                        let y_size = (w * h) as usize;
-                        let uv_size = cw * ch;
-                        let total = 8 + y_size + uv_size * 2;
-
-                        let mut body = Vec::with_capacity(total);
-                        body.extend_from_slice(&w.to_le_bytes());
-                        body.extend_from_slice(&h.to_le_bytes());
-
-                        if stride_y == w {
-                            body.extend_from_slice(&data_y[..y_size]);
-                        } else {
-                            for row in 0..h as usize {
-                                let start = row * stride_y as usize;
-                                body.extend_from_slice(&data_y[start..start + w as usize]);
-                            }
-                        }
-
-                        if stride_u == cw as u32 {
-                            body.extend_from_slice(&data_u[..uv_size]);
-                        } else {
-                            for row in 0..ch {
-                                let start = row * stride_u as usize;
-                                body.extend_from_slice(&data_u[start..start + cw]);
-                            }
-                        }
-
-                        if stride_v == cw as u32 {
-                            body.extend_from_slice(&data_v[..uv_size]);
-                        } else {
-                            for row in 0..ch {
-                                let start = row * stride_v as usize;
-                                body.extend_from_slice(&data_v[start..start + cw]);
-                            }
-                        }
+                        let body = pack_frame(&final_i420);
 
                         let notify = {
                             let mut streams = STREAMS.lock();
@@ -387,6 +349,28 @@ pub fn spawn_video_receiver(
             });
         })
         .expect("[Pax VideoRecv] Failed to spawn thread");
+}
+
+/// The camera preview and remote video viewer consume the same packed I420 format.
+pub(crate) fn pack_frame(frame: &libwebrtc::video_frame::I420Buffer) -> Vec<u8> {
+    let (w, h) = (frame.width(), frame.height());
+    let (y, u, v) = frame.data();
+    let (sy, su, sv) = frame.strides();
+    let mut body = Vec::with_capacity(8 + (w * h * 3 / 2) as usize);
+    body.extend_from_slice(&w.to_le_bytes());
+    body.extend_from_slice(&h.to_le_bytes());
+    for (plane, stride, width, height) in [
+        (y, sy, w, h), (u, su, w / 2, h / 2), (v, sv, w / 2, h / 2),
+    ] {
+        if stride == width {
+            body.extend_from_slice(&plane[..(width * height) as usize]);
+        } else {
+            for row in plane.chunks(stride as usize).take(height as usize) {
+                body.extend_from_slice(&row[..width as usize]);
+            }
+        }
+    }
+    body
 }
 
 fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {

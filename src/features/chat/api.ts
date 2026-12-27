@@ -162,6 +162,12 @@ export function getMessages(request: GetMessagesRequest): Promise<MessageBatch> 
     () => messageBatch("get_messages", request));
 }
 
+// Local rows are chronological and provisional. Only the caller still
+// viewing this room should project them, never the next logged-in account.
+export function getLocalMessages(roomId: string) {
+  return invoke<MessageBatch | null>("get_local_messages", { roomId });
+}
+
 /** A null page requests local search because the native encryption check ruled out server search. */
 export async function searchRoomMessages(roomId: string, term: string, sender: string, nextBatch: string | null) {
   const cache = sessionCache;

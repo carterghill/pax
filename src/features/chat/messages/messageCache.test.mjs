@@ -45,6 +45,35 @@ test("late responses, incomplete history and failed decryption always require re
   }
 });
 
+test("sync confirms unchanged history but never renews a gap, stalled sync or old receipt", () => {
+  const cache = new MessageCache();
+  cache.put(roomA, snapshot(kept), cache.beginTail(roomA, 1000), "$head");
+  cache.synced([roomB], 21000);
+  assert.deepEqual(cache.recentTail(roomA, 22000), { requestedAt: 1000, latestEventId: "$head" });
+  assert.equal(cache.recentTail(roomA, 67000), undefined);
+  cache.synced([], 110000);
+  assert.equal(cache.recentTail(roomA, 121000), undefined);
+  cache.put(roomA, snapshot(kept), cache.beginTail(roomA, 130000), "$new");
+  cache.synced([roomA], 131000);
+  cache.synced([], 132000);
+  assert.equal(cache.recentTail(roomA, 133000), undefined);
+});
+
+test("offline history retries once after sync invalidation and cancels on a room switch", () => {
+  const cache = new MessageCache();
+  cache.put(roomA, snapshot(kept), cache.beginTail(roomA, 1), "$head");
+  const attempts = [];
+  const cancel = cache.onNextSync(() => attempts.push("inactive"));
+  cancel();
+  cache.onNextSync(() => {
+    assert.equal(cache.recentTail(roomA, 2), undefined);
+    attempts.push("active");
+  });
+  cache.synced([roomA], 2);
+  cache.synced([], 3);
+  assert.deepEqual(attempts, ["active"]);
+});
+
 test("history reads coalesce by session, room, cursor and limit, only while pending", async t => {
   clearMessageCache();
   const calls = [];
@@ -306,6 +335,23 @@ const history = (eventId, timestamp) => ({
   ...original, edited: true, body: eventId, formattedBody: undefined, mentionsRoom: false,
   mentionedUserIds: undefined, imageMediaRequest: undefined, imageWidth: undefined, imageHeight: undefined,
   edit: { eventId, timestamp, original },
+});
+
+test("an SDK preview obeys session redactions without installing provisional relations", () => {
+  const cache = new MessageCache();
+  cache.redact(roomA, deleted.eventId);
+  cache.redact(roomA, "$removed");
+  const before = cache.revision(roomA);
+  const preview = cache.localPreview(roomA, {
+    messages: [deleted, original], edits: [edit("$removed", 6), edit("$local", 4)],
+    reactionEvents: [reaction("$temporary", alice, { targetEventId: original.eventId })],
+  });
+  assert.equal(preview.length, 1);
+  assert.equal(preview[0].body, "$local");
+  assert.equal(preview[0].reactions[0].key, "👍");
+  assert.equal(cache.revision(roomA), before);
+  assert.equal(cache.project(roomA, [original])[0], original);
+  assert.equal(cache.get(roomA), undefined);
 });
 
 test("edits before the target use server time, then event ID, regardless of arrival order", () => {

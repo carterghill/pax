@@ -21,6 +21,7 @@ import { registerOverlay, unregisterOverlay } from "../hooks/useOverlayObstructi
 interface ScreenShareViewerProps {
   active: boolean;
   camera?: boolean;
+  localCamera?: boolean;
   avatar?: boolean;
   identity: string;
 }
@@ -210,7 +211,7 @@ function uploadAndDraw(state: GlState, buf: ArrayBuffer, width: number, height: 
 
 // ─── Component ──────────────────────────────────────────────────────────────
 
-export default function ScreenShareViewer({ active, identity, camera = false, avatar = false }: ScreenShareViewerProps) {
+export default function ScreenShareViewer({ active, identity, camera = false, localCamera = false, avatar = false }: ScreenShareViewerProps) {
   const { palette, spacing, typography } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -357,8 +358,8 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
     let rafId = 0;
     let unlisten: UnlistenFn | null = null;
     const encodedId = encodeURIComponent(identity);
-    const frameUrl = convertFileSrc("frame", "paxvideo");
-    const resizeUrl = convertFileSrc("resize", "paxvideo");
+    const frameUrl = localCamera ? "" : convertFileSrc("frame", "paxvideo");
+    const resizeUrl = localCamera ? "" : convertFileSrc("resize", "paxvideo");
 
     // Debounced resize reporting for protocol path
     const reportSize = () => {
@@ -372,9 +373,9 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
         fetch(`${resizeUrl}?id=${encodedId}&w=${w}&h=${h}`).catch(() => {});
       }
     };
-    reportSize();
+    if (!localCamera) reportSize();
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const resizeObs = containerRef.current
+    const resizeObs = !localCamera && containerRef.current
       ? new ResizeObserver(() => {
           if (resizeTimer) clearTimeout(resizeTimer);
           resizeTimer = setTimeout(reportSize, 150);
@@ -387,19 +388,23 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
       rafId = requestAnimationFrame(tick);
       if (document.hidden || fetchInFlight) return;
       // An interrupted request can leave a frame pending without a new notification.
-      if (!frameAvailable && now - lastFetch < 1000) return;
+      if (localCamera ? now - lastFetch < 1000 / 15 - 1 : !frameAvailable && now - lastFetch < 1000) return;
       frameAvailable = false;
       fetchInFlight = true;
       lastFetch = now;
 
       (async () => {
         try {
-          const after = camera ? `&after=${lastCameraFrame}` : "";
-          const resp = await fetch(`${frameUrl}?id=${encodedId}${after}`);
-          if (!mounted) { resp.body?.cancel(); return; }
-          if (resp.status === 204 || !resp.ok) { resp.body?.cancel(); return; }
-
-          const buf = await resp.arrayBuffer();
+          let buf: ArrayBuffer;
+          if (localCamera) {
+            buf = await invoke<ArrayBuffer>("local_camera_preview", { cameraId: identity });
+          } else {
+            const after = camera ? `&after=${lastCameraFrame}` : "";
+            const resp = await fetch(`${frameUrl}?id=${encodedId}${after}`);
+            if (!mounted || resp.status === 204 || !resp.ok) { resp.body?.cancel(); return; }
+            buf = await resp.arrayBuffer();
+            if (camera) lastCameraFrame = resp.headers.get("x-frame-number") ?? "0";
+          }
           if (!mounted) return;
           if (buf.byteLength < 8) return;
 
@@ -421,7 +426,6 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
           if (!glState) return;
 
           uploadAndDraw(glState, buf, width, height);
-          if (camera) lastCameraFrame = resp.headers.get("x-frame-number") ?? "0";
 
           if (loadingRef.current) {
             loadingRef.current = false;
@@ -437,7 +441,7 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
 
     rafId = requestAnimationFrame(tick);
 
-    listen<{ id: string }>("screen-share-frame-ready", (event) => {
+    if (!localCamera) listen<{ id: string }>("screen-share-frame-ready", (event) => {
       if (event.payload.id === identity) {
         frameAvailable = true;
       }
@@ -456,9 +460,9 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
       if (glStateRef.current) destroyGl(glStateRef.current);
       glStateRef.current = null;
       loadingRef.current = true;
-      fetch(`${resizeUrl}?id=${encodeURIComponent(identity)}&w=0&h=0`).catch(() => {});
+      if (!localCamera) fetch(`${resizeUrl}?id=${encodeURIComponent(identity)}&w=0&h=0`).catch(() => {});
     };
-  }, [active, identity, useNative, camera]);
+  }, [active, identity, useNative, camera, localCamera]);
 
   if (!active) return null;
 
@@ -472,13 +476,13 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: palette.bgPrimary,
+        backgroundColor: localCamera ? "transparent" : palette.bgPrimary,
         position: "relative",
         overflow: "hidden",
       }}
     >
       {/* Loading spinner */}
-      {loading && (
+      {loading && !localCamera && (
         <div
           style={{
             display: "flex",
@@ -512,7 +516,9 @@ export default function ScreenShareViewer({ active, identity, camera = false, av
       {useNative === false && (
         <canvas
           ref={canvasRef}
+          aria-label={localCamera ? "Your camera" : undefined}
           style={{
+            transform: localCamera ? "scaleX(-1)" : undefined,
             maxWidth: "100%",
             maxHeight: "100%",
             width: camera ? "100%" : undefined,

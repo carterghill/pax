@@ -225,6 +225,7 @@ export default function ChatView({
     loadingOlder,
     initialLoading,
     initialFetchFinished,
+    hasConfirmedTimeline,
     searchHistoryCursor,
     pendingRecentCount,
     showJumpToRecent,
@@ -982,7 +983,7 @@ export default function ChatView({
             isAtLatest={isAtLatest}
             latestEventId={latestEventId}
             latestPageRequestedAt={latestPageRequestedAt}
-            automaticReadBlocked={!initialFetchFinished || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread || roomThreads.resolving}
+            automaticReadBlocked={!initialFetchFinished || !hasConfirmedTimeline || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread || roomThreads.resolving}
             privateReadOnly={unavailable.privateOnly}
             acknowledgedThrough={unavailable.acknowledgedThrough}
             onLoadOlder={!inHistory && hasOlder ? loadOlder : history.loadOlder}

@@ -273,4 +273,13 @@ async fn sticker_sync_and_history_show_the_same_media_and_reply() {
         &room, vec![timeline], &avatars, &HashSet::new(),
     ).await.unwrap();
     assert_eq!(serde_json::to_value(&batch.messages).unwrap(), json!([live]));
+
+    // No /messages route is supplied. The cold-room preview must come
+    // from the SDK event cache, without claiming a live receipt or cursor.
+    let events = local_tail(&room).await.expect("synced room tail");
+    let preview = project_timeline(&room, events, &avatars, &HashSet::new(), false).await.unwrap();
+    assert!(preview.latest_event_id.is_none());
+    assert!(preview.prev_batch.is_none());
+    let sticker = preview.messages.iter().find(|m| m.event_id == "$sticker").unwrap();
+    assert_eq!(serde_json::to_value(sticker).unwrap(), live);
 }

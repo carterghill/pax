@@ -8,6 +8,37 @@ use crate::AppState;
 #[cfg(target_os = "windows")]
 mod windows_frame;
 
+#[cfg(target_os = "windows")]
+pub(crate) fn update_memory_target(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL,
+    };
+    use windows::core::Interface;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+
+    // Check the actual HWND on the UI thread. A queued hide can already
+    // have been reversed by a notification click or a tray double-click.
+    let Ok(hwnd) = window.hwnd() else { return };
+    let handle = hwnd.0 as usize;
+    let _ = window.with_webview(move |view| unsafe {
+        let hwnd = windows::Win32::Foundation::HWND(handle as _);
+        let hidden = IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool();
+        let target = if hidden { LOW } else { NORMAL };
+        // Older WebView2 runtimes may not expose this optional interface.
+        // Suspending the page would also suspend call signaling and sync listeners.
+        let Ok(core) = view.controller().CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_19>()) else {
+            return;
+        };
+        let mut current = NORMAL;
+        if core.MemoryUsageTargetLevel(&mut current).is_ok() && current != target {
+            if let Err(error) = core.SetMemoryUsageTargetLevel(target) {
+                log::debug!("WebView memory target change failed: {error}");
+            }
+        }
+    });
+}
+
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(tauri_temp) = app.path().temp_dir() {
         let _ = std::fs::create_dir_all(&tauri_temp);
@@ -45,6 +76,12 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     {
         crate::app_badge::windows::initialize(&main_window);
         windows_frame::install(&main_window);
+        let window = main_window.clone();
+        main_window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+                update_memory_target(&window);
+            }
+        });
     }
     #[cfg(desktop)]
     {

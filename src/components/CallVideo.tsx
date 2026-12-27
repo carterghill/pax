@@ -8,7 +8,7 @@ export default function CallVideo({ stream, avatar = false }: { stream: CallStre
   const preview = stream.local && stream.source === "camera" ? stream.media : null;
   useEffect(() => {
     const video = ref.current;
-    if (!video || !preview || "error" in preview) return;
+    if (!video || !preview || "error" in preview || "nativeCameraId" in preview) return;
     video.srcObject = preview;
     return () => { video.srcObject = null; };
   }, [preview]);
@@ -17,6 +17,9 @@ export default function CallVideo({ stream, avatar = false }: { stream: CallStre
     return <ScreenShareViewer key={stream.streamId} active identity={stream.streamId} camera={stream.source === "camera"} avatar={avatar} />;
   }
   if (!preview) return null;
+  if ("nativeCameraId" in preview) {
+    return <ScreenShareViewer active camera localCamera identity={preview.nativeCameraId} avatar={avatar} />;
+  }
   if ("error" in preview) {
     return <div className="call-camera-placeholder">
       <VideoOff role="img" aria-label="Your camera is unavailable" />

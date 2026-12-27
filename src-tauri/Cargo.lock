@@ -6227,6 +6227,7 @@ dependencies = [
  "webkit2gtk",
  "webpki-root-certs",
  "webrtc-sys-build",
+ "webview2-com",
  "wgpu",
  "windows 0.62.2",
  "windows-capture",

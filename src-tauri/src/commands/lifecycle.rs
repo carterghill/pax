@@ -126,7 +126,10 @@ pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "main window not found".to_string())?;
     #[cfg(desktop)]
     {
-        return win.hide().map_err(|e| e.to_string());
+        win.hide().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        crate::setup::update_memory_target(&win);
+        return Ok(());
     }
     #[cfg(not(desktop))]
     {
