@@ -12,6 +12,39 @@ const deleted = { eventId: "$gone", body: "deleted text", reactions: [] };
 const kept = { eventId: "$keep", body: "still here", reactions: [] };
 const snapshot = (...messages) => ({ messages, olderToken: "older", isAtLatest: true });
 
+test("only a clean recent tail can skip a room-switch refresh, with its original cursor and time", () => {
+  const cache = new MessageCache();
+  const start = 5000;
+  const remember = () => cache.put(roomA, snapshot(kept), cache.beginTail(roomA, start), "$head");
+  remember();
+  cache.forgetPendingPages(roomB);
+  assert.deepEqual(cache.recentTail(roomA, start + 500), { requestedAt: start, latestEventId: "$head" });
+  assert.equal(cache.get(roomA).olderToken, "older");
+  assert.equal(cache.recentTail(roomA, start + 15000), undefined);
+  assert.equal(cache.recentTail(roomA, start - 1), undefined);
+  cache.forgetPendingPages(roomA);
+  assert.equal(cache.recentTail(roomA, start), undefined);
+  assert.ok(cache.get(roomA), "dirty snapshots are still available offline");
+  remember();
+  cache.invalidateTails();
+  assert.equal(cache.recentTail(roomA, start), undefined);
+  remember();
+  cache.redact(roomA, kept.eventId);
+  assert.equal(cache.recentTail(roomA, start), undefined);
+});
+
+test("late responses, incomplete history and failed decryption always require refresh", () => {
+  const cache = new MessageCache();
+  const request = cache.beginTail(roomA, 1);
+  cache.forgetPendingPages(roomA);
+  cache.put(roomA, snapshot(kept), request, "$old");
+  assert.equal(cache.recentTail(roomA, 2), undefined);
+  for (const messages of [[], [{ ...kept, decryptionFailed: true }], [{ eventId: "local:1" }]]) {
+    cache.put(roomA, snapshot(...messages), cache.beginTail(roomA, 1), "$new");
+    assert.equal(cache.recentTail(roomA, 2), undefined);
+  }
+});
+
 test("history reads coalesce by session, room, cursor and limit, only while pending", async t => {
   clearMessageCache();
   const calls = [];
@@ -134,6 +167,25 @@ const alice = "@alice:example.org";
 const bob = "@bob:example.org";
 const reaction = (reactionEventId, sender = alice, extra = {}) => ({
   roomId: roomA, reactionEventId, targetEventId: kept.eventId, key: "👍", sender, isOwn: sender === alice, ...extra,
+});
+
+test("reaction summary eviction preserves duplicates, rollback and redactions across pages", () => {
+  const cache = new MessageCache();
+  cache.react(reaction("$one"));
+  cache.react(reaction("$two", bob));
+  const [first] = cache.project(roomA, [kept]);
+  for (let i = 0; i < 600; i++) {
+    const targetEventId = "$target" + i;
+    cache.react(reaction("$event" + i, alice, { targetEventId }));
+    cache.project(roomA, [{ eventId: targetEventId }]);
+  }
+  const [next] = cache.project(roomA, [kept]);
+  assert.notEqual(first.reactions, next.reactions);
+  assert.deepEqual(first.reactions, next.reactions);
+  cache.redact(roomA, "$one");
+  assert.deepEqual(cache.project(roomA, [first])[0].reactions[0].reactedBy, [bob]);
+  cache.redact(roomA, "$two");
+  assert.equal(cache.project(roomA, [first])[0].reactions, undefined);
 });
 
 test("live reactions count each sender once and retain the sender until their last copy is redacted", () => {

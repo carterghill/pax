@@ -15,6 +15,7 @@ type Options = {
   onMembers?: (members: RoomMember[]) => void;
   debounceMs?: number;
   maxCachedRooms?: number;
+  maxCachedMembers?: number;
 };
 type Flight = { epoch: number; revision: number; presenceRevision: number };
 type Entry = {
@@ -206,9 +207,15 @@ export class RoomMemberStore {
 
   private trimCache(): void {
     const limit = this.options.maxCachedRooms ?? 32;
+    // Include invitees in the budget. Their labels are needed for disambiguation.
+    const budget = this.options.maxCachedMembers ?? 12_000;
+    let count = 0;
+    for (const entry of this.rooms.values()) count += entry.labels.size;
     for (const [roomId, entry] of this.rooms) {
-      if (this.rooms.size <= limit) break;
-      if (!entry.listeners.size && !entry.flight) this.rooms.delete(roomId);
+      if (this.rooms.size <= limit && count <= budget) break;
+      if (entry.listeners.size || entry.flight) continue;
+      count -= entry.labels.size;
+      this.rooms.delete(roomId);
     }
     if ([...this.rooms.values()].some((entry) => entry.flight !== null)) return;
     // Only concurrent loads need a replay of updates newer than their snapshot.

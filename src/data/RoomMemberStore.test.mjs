@@ -275,6 +275,21 @@ test("cached rooms are bounded without evicting active subscriptions", async (t)
   await until(() => calls.get(roomA) === 2);
 });
 
+test("member budget counts invitees and keeps an oversized subscribed room until released", async t => {
+  const store = storeFor(t, async id => id === roomA
+    ? [member("@alice:server"), member("@invite:server", "Invite", { invited: true })]
+    : [member("@bob:server")], { maxCachedMembers: 1 });
+  const release = watch(t, store, roomA);
+  await until(() => !store.getSnapshot(roomA).loading);
+  assert.equal(store.getSnapshot(roomA).members.length, 1);
+  release();
+  assert.equal(store.getSnapshot(roomA).loading, true);
+  const off = watch(t, store, roomB);
+  await until(() => !store.getSnapshot(roomB).loading);
+  off();
+  assert.equal(store.getSnapshot(roomB).members.length, 1);
+});
+
 test("session disposal rejects late results and a development remount can refresh", async (t) => {
   const response = deferred();
   let calls = 0, primes = 0;

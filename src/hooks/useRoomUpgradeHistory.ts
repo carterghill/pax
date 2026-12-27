@@ -4,75 +4,58 @@ import type { Message } from "../types/matrix";
 import { useMessageProjection } from "./useMessages";
 import { useIgnoredUsers } from "../context/IgnoredUsersContext";
 import { projectMessages } from "../features/chat/messages/ignoredUsers";
-
-type HistoryPage = {
-  messages: Message[];
-  olderToken: string | null;
-};
+import { moveHistoryWindow, type HistoryCursor, type HistoryWindow } from "./upgradeHistoryWindow";
 
 const NO_ROOMS: string[] = [];
 const PAGE_SIZE = 40;
-const NO_PAGES: Record<string, HistoryPage> = {};
+const EMPTY: HistoryWindow = { pages: [], newer: [] };
 
 export function useRoomUpgradeHistory(
   roomId: string | null,
   predecessorIds: string[] = NO_ROOMS,
 ) {
   const { userIds: ignoredUsers, revision: ignoreListRevision } = useIgnoredUsers();
-  const [history, setHistory] = useState<{
-    roomId: string | null;
-    pages: Record<string, HistoryPage>;
-  }>({ roomId, pages: {} });
+  const chain = JSON.stringify([roomId, ...predecessorIds]);
+  const [history, setHistory] = useState({ chain, historyWindow: EMPTY });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeRequest = useRef<symbol | null>(null);
-  const activeRoom = useRef(roomId);
-  activeRoom.current = roomId;
-
-  useLayoutEffect(() => {
+  const reset = useCallback(() => {
     activeRequest.current = null;
-    setHistory({ roomId, pages: {} });
+    setHistory({ chain, historyWindow: EMPTY });
     setLoading(false);
     setError(null);
+  }, [chain]);
+
+  useLayoutEffect(() => {
+    reset();
     return () => { activeRequest.current = null; };
-  }, [roomId]);
+  }, [reset]);
 
   const project = useMessageProjection(predecessorIds);
-  const pages = history.roomId === roomId ? history.pages : NO_PAGES;
-  const pagesRef = useRef(pages);
-  pagesRef.current = pages;
-  const nextRoom = predecessorIds.find((id) => !pages[id] || pages[id].olderToken !== null);
-  const load = useCallback(async (source: string, eventId?: string, signal?: AbortSignal) => {
-    if (!roomId || (!eventId && activeRequest.current)) return;
+  const historyWindow = history.chain === chain ? history.historyWindow : EMPTY;
+  const first = historyWindow.pages[0];
+  const nextRoom = first?.olderToken ? first.source
+    : predecessorIds[first ? predecessorIds.indexOf(first.source) + 1 : 0];
+  const load = useCallback(async (cursor: HistoryCursor, direction: "older" | "newer" | "around", signal?: AbortSignal) => {
+    if (!roomId || (direction !== "around" && activeRequest.current)) return;
+    const { source, eventId, from } = cursor;
     const request = Symbol();
     activeRequest.current = request;
     setLoading(true);
     setError(null);
     try {
-      const previous = pagesRef.current[source];
-      const token = eventId ? null : previous?.olderToken ?? null;
       const result = eventId
         ? await getMessagesAroundEvent({ roomId: source, eventId })
-        : await getMessages({ roomId: source, from: token, limit: PAGE_SIZE });
-      if (activeRoom.current !== roomId || activeRequest.current !== request || signal?.aborted) return;
-      const earlier = result.messages.slice().reverse().map((message) => ({
-        ...message,
-        historyRoomId: source,
-      }));
-      const byId = new Map<string, Message>();
-      for (const message of earlier) byId.set(message.eventId, message);
-      if (!eventId) {
-        for (const message of previous?.messages ?? []) byId.set(message.eventId, message);
-      }
-      setHistory((current) => ({
-        roomId,
-        pages: {
-          ...current.pages,
-          [source]: {
-            messages: [...byId.values()],
-            olderToken: result.prevBatch === token ? null : result.prevBatch,
-          },
-        },
+        : await getMessages({ roomId: source, from, limit: PAGE_SIZE });
+      if (activeRequest.current !== request || signal?.aborted) return;
+      const page = {
+        ...cursor,
+        olderToken: result.prevBatch === from ? null : result.prevBatch,
+        messages: result.messages.slice().reverse().map(message => ({ ...message, historyRoomId: source })),
+      };
+      setHistory(current => ({
+        chain, historyWindow: moveHistoryWindow(current.chain === chain ? current.historyWindow : EMPTY, page, direction),
       }));
     } catch {
       if (activeRequest.current === request) {
@@ -84,19 +67,30 @@ export function useRoomUpgradeHistory(
         setLoading(false);
       }
     }
-  }, [roomId]);
+  }, [roomId, chain]);
 
   const loadOlder = useCallback(() => {
-    if (nextRoom) void load(nextRoom);
-  }, [load, nextRoom]);
+    if (nextRoom) void load({ source: nextRoom, from: first?.olderToken ?? null }, "older");
+  }, [load, nextRoom, first]);
+
+  const loadNewer = useCallback(() => {
+    const cursor = historyWindow.newer[historyWindow.newer.length - 1];
+    if (cursor) void load(cursor, "newer");
+  }, [load, historyWindow.newer]);
 
   const loadAround = useCallback(async (source: string, eventId: string, signal?: AbortSignal) => {
-    if (predecessorIds.includes(source)) await load(source, eventId, signal);
+    if (predecessorIds.includes(source)) await load({ source, from: null, eventId }, "around", signal);
   }, [load, predecessorIds]);
 
   const messages = useMemo(() => {
-    const earlier = predecessorIds.slice().reverse().flatMap((id) => project(pages[id]?.messages ?? [], id));
-    return projectMessages(earlier, ignoredUsers, ignoreListRevision);
-  }, [project, predecessorIds, pages, ignoredUsers, ignoreListRevision]);
-  return { messages, hasOlder: !!nextRoom, loadOlder, loadAround, loading, error };
+    const byId = new Map<string, Message>();
+    for (const page of historyWindow.pages) {
+      for (const message of project(page.messages, page.source)) byId.set(message.eventId, message);
+    }
+    return projectMessages([...byId.values()], ignoredUsers, ignoreListRevision);
+  }, [project, historyWindow.pages, ignoredUsers, ignoreListRevision]);
+  return {
+    messages, hasOlder: !!nextRoom, hasNewer: !!historyWindow.newer.length,
+    loadOlder, loadNewer, loadAround, reset, loading, error,
+  };
 }

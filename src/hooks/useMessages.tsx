@@ -57,7 +57,7 @@ function trySaveRoomMessagesCache(
     hasLoadedOlder: boolean;
   },
 ) {
-  if (!snapshot.isAtLatest || snapshot.hasLoadedOlder) return;
+  if (!snapshot.isAtLatest || snapshot.hasLoadedOlder || cache.recentTail(roomId)) return;
   const trimmed = snapshot.messages.filter((m) => !m.eventId.startsWith("local:"));
   if (trimmed.length === 0) return;
   if (projectCallHistory(trimmed).messages.length > INITIAL_LOAD_SIZE) return;
@@ -144,6 +144,14 @@ export { clearMessageCache } from "../features/chat/messages/messageCache";
 // Keep listening even when no chat is mounted.
 export function useMessageUpdates() {
   useEffect(() => {
+    const invalidations = [
+      listen<string[]>("timelines-changed", ({ payload }) => {
+        for (const room of payload) sessionCache.forgetPendingPages(room);
+      }),
+      listen("sync-ready", () => sessionCache.invalidateTails()),
+      listen("ignored-users-changed", () => sessionCache.invalidateTails()),
+      listen("encryption-keys-received", () => sessionCache.invalidateTails()),
+    ];
     const unlisten = listen<MessageRedactedPayload>("room-message-redacted", ({ payload }) => {
       sessionCache.redact(payload.roomId, payload.redactedEventId);
     });
@@ -157,6 +165,7 @@ export function useMessageUpdates() {
       sessionCache.serverNoticeTag(payload.roomId, payload.tagged);
     });
     return () => {
+      for (const listener of invalidations) void listener.then(stop => stop());
       void unlisten.then((stop) => stop());
       void unEdit.then((stop) => stop());
       void unReact.then((stop) => stop());
@@ -247,6 +256,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
   const fetchLatest = useCallback(async (target: string) => {
     const requestedAt = Date.now();
+    const request = cache.beginTail(target, requestedAt);
     const fetch: LatestTimelineFetch = { roomId: target, updates: new Map(), latestEventId: null };
     latestFetchRef.current = fetch;
     try {
@@ -278,6 +288,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         messages: trimTimelineWindow([...byId.values()].sort((a, b) => a.timestamp - b.timestamp), WINDOW_SIZE, "latest"),
         prevBatch: batch.prevBatch,
         latestEventId,
+        request,
       };
     } finally {
       if (latestFetchRef.current === fetch) latestFetchRef.current = null;
@@ -343,6 +354,15 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
 
     let cancelled = false;
     const target = roomId;
+    const recent = cache.recentTail(target);
+    if (recent) {
+      // Preserve the actual fetch time for read receipts and notification clearing.
+      latestPageRequestedAt.current = recent.requestedAt;
+      setLatestCursor({ roomId: target, eventId: recent.latestEventId });
+      setInitialFetchFinishedFor(target);
+      setInitialLoading(false);
+      return;
+    }
     initialFetchingRef.current = true;
 
     // Attachment retention has its own budget and reader leases. Room changes
@@ -359,7 +379,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
           messages: msgs,
           olderToken: batch.prevBatch,
           isAtLatest: true,
-        });
+        }, batch.request, batch.latestEventId);
         setPendingRecentCount(0);
       } catch (e) {
         if (cancelled || activeRoomIdRef.current !== target) return;
@@ -551,7 +571,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
         messages: msgs,
         olderToken: batch.prevBatch,
         isAtLatest: true,
-      });
+      }, batch.request, batch.latestEventId);
       setPendingRecentCount(0);
     } catch (e) {
       console.error("[useMessages] jumpToRecent error:", e);
@@ -655,6 +675,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
   }, [cache, roomId]);
 
   const addOptimisticMessage = useCallback((msg: Message) => {
+    if (activeRoomIdRef.current) cache.forgetPendingPages(activeRoomIdRef.current);
     setMessages((prev) => {
       let next = [...prev, msg];
       if (next.length >= 2 && next[next.length - 2].timestamp > msg.timestamp) {
@@ -669,7 +690,7 @@ export function useMessages(roomId: string | null, currentUserId: string | null 
       messagesRef.current = next;
       return next;
     });
-  }, []);
+  }, [cache]);
 
   const patchMessage = useCallback((eventId: string, patch: Partial<Message>) => {
     setMessages((prev) => {

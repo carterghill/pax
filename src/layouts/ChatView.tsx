@@ -221,24 +221,33 @@ export default function ChatView({
     loadOlder,
     loadNewer,
     hasOlder,
-    isAtLatest,
+    isAtLatest: roomAtLatest,
     loadingOlder,
     initialLoading,
     initialFetchFinished,
     searchHistoryCursor,
     pendingRecentCount,
     showJumpToRecent,
-    jumpToRecent,
+    jumpToRecent: jumpToRoomTail,
     refresh,
     removeMessageById,
     addOptimisticMessage,
     patchMessage,
     patchMessageByUploadId,
     replaceMessageEventId,
-    loadMessagesAroundEvent,
+    loadMessagesAroundEvent: loadRoomContext,
   } = useMessages(isDraft ? null : activeRoom!.id, isDraft ? null : userId);
   const history = useRoomUpgradeHistory(activeRoom?.id ?? null, activeRoom?.historyRoomIds);
-  const loadHistoryAround = history.loadAround;
+  const { loadAround: loadHistoryAround, reset: resetHistory, hasNewer: inHistory } = history;
+  const isAtLatest = roomAtLatest && !inHistory;
+  const jumpToRecent = useCallback(() => {
+    resetHistory();
+    return jumpToRoomTail();
+  }, [resetHistory, jumpToRoomTail]);
+  const loadMessagesAroundEvent = useCallback((eventId: string, signal?: AbortSignal) => {
+    resetHistory();
+    return loadRoomContext(eventId, signal);
+  }, [resetHistory, loadRoomContext]);
   const [retryingUpgrade, setRetryingUpgrade] = useState(false);
   const [upgradeResult, setUpgradeResult] = useState<{ roomId: string; message: string } | null>(null);
   const retryUpgrade = async () => {
@@ -275,8 +284,11 @@ export default function ChatView({
   const unreadThreads = useUnreadThreads(threadRoomId);
   const unreadLabel = `${unreadThreads.size} unread thread${unreadThreads.size === 1 ? "" : "s"}`;
   const timeline = useMemo(
-    () => history.messages.length ? history.messages.concat(roomThreads.visibleMessages) : roomThreads.visibleMessages,
-    [history.messages, roomThreads.visibleMessages],
+    () => {
+      if (inHistory) return history.messages;
+      return history.messages.length ? history.messages.concat(roomThreads.visibleMessages) : roomThreads.visibleMessages;
+    },
+    [inHistory, history.messages, roomThreads.visibleMessages],
   );
   const rssPanelId = useId();
   const rssButtonRef = useRef<HTMLButtonElement>(null);
@@ -440,8 +452,11 @@ export default function ChatView({
   threadSnapshotRef.current = roomThreads;
   const messagesSnapshotRef = useRef<Message[]>([]);
   messagesSnapshotRef.current = useMemo(
-    () => history.messages.length ? history.messages.concat(messages) : messages,
-    [history.messages, messages],
+    () => {
+      if (inHistory) return history.messages;
+      return history.messages.length ? history.messages.concat(messages) : messages;
+    },
+    [inHistory, history.messages, messages],
   );
   const userMenuResize = useResizeHandle({
     width: userMenuWidth,
@@ -567,7 +582,7 @@ export default function ChatView({
   const handleSelectPinnedMessage = useCallback(
     async (eventId: string) => {
       if (isDraft || !activeRoom) return;
-      const inWindow = messages.some((m) => m.eventId === eventId);
+      const inWindow = !inHistory && messages.some((m) => m.eventId === eventId);
       if (inWindow) {
         scrollToMessage(eventId);
         return;
@@ -579,7 +594,7 @@ export default function ChatView({
         });
       });
     },
-    [isDraft, activeRoom, messages, loadMessagesAroundEvent, scrollToMessage],
+    [isDraft, activeRoom, messages, inHistory, loadMessagesAroundEvent, scrollToMessage],
   );
 
   // Android / desktop notification tap: jump to the exact Matrix event when provided.
@@ -961,7 +976,7 @@ export default function ChatView({
             onOpenThread={openThread}
             loadingOlder={loadingOlder || history.loading}
             initialLoading={initialLoading}
-            hasOlder={hasOlder || history.hasOlder}
+            hasOlder={(!inHistory && hasOlder) || history.hasOlder}
             historyError={history.error}
             hasUpgradeHistory={!!activeRoom.historyRoomIds?.length}
             isAtLatest={isAtLatest}
@@ -970,10 +985,10 @@ export default function ChatView({
             automaticReadBlocked={!initialFetchFinished || unavailable.blocked || !roomVisible || !!notificationJump || !!activeThread || roomThreads.resolving}
             privateReadOnly={unavailable.privateOnly}
             acknowledgedThrough={unavailable.acknowledgedThrough}
-            onLoadOlder={hasOlder ? loadOlder : history.loadOlder}
-            onLoadNewer={loadNewer}
+            onLoadOlder={!inHistory && hasOlder ? loadOlder : history.loadOlder}
+            onLoadNewer={inHistory ? history.loadNewer : loadNewer}
             pendingRecentCount={pendingRecentCount}
-            showJumpToRecent={showJumpToRecent}
+            showJumpToRecent={inHistory || showJumpToRecent}
             onJumpToRecent={jumpToRecent}
             roomId={activeRoom.id}
             userId={userId}

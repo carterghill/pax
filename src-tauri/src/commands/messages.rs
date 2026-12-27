@@ -2333,6 +2333,9 @@ pub async fn start_sync(
         let mut sync_count: u64 = 0;
         let mut room_upgrade_attempts = super::room_upgrades::UpgradeAttempts::default();
         let mut room_upgrade_tasks = tokio::task::JoinSet::new();
+        let mut next_full_scan = Instant::now();
+        let mut pending_upgrades = HashSet::new();
+        let mut full_upgrade_scan = false;
         let mut history = futures_util::stream::empty().boxed();
 
         loop {
@@ -2393,6 +2396,14 @@ pub async fn start_sync(
                 }
             };
 
+            // Most syncs touch only a few rooms. Reconcile globally on startup,
+            // after departures, and periodically for changes outside /sync.
+            let reconcile_all = !first_sync_done || Instant::now() >= next_full_scan
+                || !response.rooms.left.is_empty();
+            if reconcile_all {
+                next_full_scan = Instant::now() + Duration::from_secs(90);
+            }
+
             // Tag changes can reorder favourites with no timeline event.
             let tags_changed = response.rooms.joined.values()
                 .flat_map(|room| &room.account_data)
@@ -2414,6 +2425,17 @@ pub async fn start_sync(
                         super::reconciler::ReconcileScope::room(child),
                     );
                 }
+            }
+
+            // A limited sync can advance the head without delivering a visible
+            // room-message (including thread-only and filtered events).
+            let changed_timelines: Vec<_> = response.rooms.joined.iter()
+                .filter(|(_, update)| update.timeline.limited || !update.timeline.events.is_empty())
+                .map(|(id, _)| id)
+                .chain(response.rooms.left.keys())
+                .collect();
+            if !changed_timelines.is_empty() {
+                let _ = app.emit("timelines-changed", changed_timelines);
             }
 
             unread_projection.invalidate(response.rooms.joined.iter()
@@ -2497,17 +2519,29 @@ pub async fn start_sync(
                 }));
             }
 
+            // An invitation can unblock a predecessor in a different room.
+            // Accumulate changes while a previous upgrade task owns the lock.
+            full_upgrade_scan |= reconcile_all || !response.rooms.invited.is_empty();
+            if !full_upgrade_scan {
+                pending_upgrades.extend(response.rooms.joined.keys().cloned());
+            }
             if let Some(Ok(attempts)) = room_upgrade_tasks.try_join_next() {
                 room_upgrade_attempts = attempts;
             }
-            if room_upgrade_tasks.is_empty() {
+            if room_upgrade_tasks.is_empty() && (full_upgrade_scan || !pending_upgrades.is_empty()) {
+                let changed = if std::mem::take(&mut full_upgrade_scan) {
+                    pending_upgrades.clear();
+                    None
+                } else {
+                    Some(std::mem::take(&mut pending_upgrades))
+                };
                 let mut attempts = std::mem::take(&mut room_upgrade_attempts);
                 let state = reconcile_state_arc.clone();
                 let client = client.clone();
                 let app = app.clone();
                 room_upgrade_tasks.spawn(async move {
                     let _guard = state.room_upgrade_operation.lock().await;
-                    if attempts.reconcile(&state.http_client, &client).await {
+                    if attempts.reconcile(&state.http_client, &client, changed).await {
                         let _ = app.emit("rooms-changed", ());
                     }
                     attempts
@@ -2535,10 +2569,16 @@ pub async fn start_sync(
                 }
             }
 
-            // Emit per-room unread diffs since last iteration.  Pure in-memory
-            // reads (RwLock) — cheap even for hundreds of rooms.  See
-            // `commands::unread` for why we poll instead of subscribing to
-            // `room_info_notable_update_receiver`.
+            // Global account changes can alter notification policy for every room.
+            let unread_rooms = if reconcile_all || !response.account_data.is_empty() {
+                None
+            } else {
+                let mut ids = read_signal_rooms.clone();
+                ids.extend(response.rooms.joined.keys().cloned());
+                ids.extend(response.notifications.keys().cloned());
+                ids.extend(pending_unavailable_reads.lock().await.keys().cloned());
+                Some(ids)
+            };
             super::unavailable_messages::reconcile_synced_reads(&pending_unavailable_reads, &client, &response).await;
             let unread_diff = super::unread::emit_unread_snapshot_if_changed(
                 &client,
@@ -2547,6 +2587,7 @@ pub async fn start_sync(
                 &unread_projection,
                 &pending_unavailable_reads,
                 &read_signal_rooms,
+                unread_rooms.as_ref(),
                 &app,
             )
             .await;

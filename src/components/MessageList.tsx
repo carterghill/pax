@@ -603,12 +603,26 @@ const MessageList = forwardRef<MessageListHandle, MessageListProps>(function Mes
     if (isAtLatestRef.current) return;
     if (timelinePaginationEdge(el) !== "newer") return;
 
+    // When returning through predecessor pages, the oldest page will
+    // leave the window. Anchor to a row on the page that stays visible.
+    if (messages[messages.length - 1]?.historyRoomId) {
+      const rows = el.querySelectorAll<HTMLElement>("[data-message-event-id]");
+      const last = rows[rows.length - 1];
+      if (last?.dataset.messageEventId) {
+        shouldAutoScrollRef.current = false;
+        setAtBottom(false);
+        anchorRef.current = {
+          id: last.dataset.messageEventId,
+          viewportTop: last.offsetTop - el.scrollTop,
+        };
+      }
+    }
     loadCooldownRef.current = true;
     setTimeout(() => {
       loadCooldownRef.current = false;
     }, COOLDOWN_MS);
     onLoadNewerRef.current();
-  }, []);
+  }, [messages]);
 
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;

@@ -19,8 +19,8 @@
 //! `RoomInfoNotableUpdate` broadcast is not used here because in matrix-sdk 0.16 the
 //! `READ_RECEIPT` reason is only flagged on the sliding-sync code path; legacy
 //! `sync_once` (which Pax uses) does not mark it, so the broadcast wouldn't fire on
-//! incoming messages.  Polling the in-memory counts each sync iteration is cheap
-//! (synchronous `RwLock` reads) and matches how Cinny/Element-web surface unread state.
+//! incoming messages. Each sync covers updated rooms and local read signals.
+//! Initial, membership-removal and periodic full passes also reconcile omissions.
 //!
 //! ### Push-rule-independent unread tracking
 //!
@@ -328,14 +328,6 @@ pub(super) async fn apply_synced_receipts(
     true
 }
 
-async fn raw_counts(raw: &RawUnreadMessageCounts) -> HashMap<OwnedRoomId, u64> {
-    raw.lock()
-        .await
-        .iter()
-        .map(|(room, messages)| (room.clone(), messages.count()))
-        .collect()
-}
-
 // ---------- Commands ----------
 
 /// Snapshot read for one room.  The frontend calls this on mount to seed its map
@@ -435,8 +427,7 @@ pub async fn get_all_unread_states(
     state: State<'_, Arc<AppState>>,
 ) -> Result<HashMap<String, RoomUnreadState>, String> {
     let client = get_client(&state).await?;
-    let raw_map = raw_counts(&state.raw_unread_messages).await;
-    let snapshots = unread_snapshots(&client, &state.unread_projection, &raw_map).await;
+    let snapshots = unread_snapshots(&client, &state.unread_projection, &state.raw_unread_messages, None).await;
     let pending = state.pending_unavailable_reads.lock().await;
     Ok(snapshots
         .into_iter()
@@ -610,7 +601,7 @@ pub async fn set_room_marked_unread(
 
 // ---------- Sync-loop hook ----------
 
-/// Walk every joined room, diff its unread state against the cache, and emit
+/// Diff selected joined rooms against the cache and emit
 /// `room-unread-changed` for each room whose values moved.  Called from the
 /// `start_sync` loop after each `sync_once` returns.
 ///
@@ -623,16 +614,14 @@ pub async fn emit_unread_snapshot_if_changed(
     unread_projection: &UnreadProjectionCache,
     pending_reads: &super::unavailable_messages::PendingUnavailableReads,
     read_signal_rooms: &HashSet<OwnedRoomId>,
+    changed_rooms: Option<&HashSet<OwnedRoomId>>,
     app: &AppHandle,
 ) -> UnreadSyncDiff {
-    // Snapshot the raw-message map first so we hold its lock briefly; the
-    // matrix-sdk room reads are synchronous below.
-    let raw_map = raw_counts(raw_unread).await;
-    let snapshots = unread_snapshots(client, unread_projection, &raw_map).await;
-
-    // Also detect rooms that have been left since last pass: emit a zero state so
-    // the UI can drop them cleanly.
-    let known_now: HashSet<OwnedRoomId> = snapshots.iter().map(|(id, _)| id.clone()).collect();
+    let snapshots = unread_snapshots(client, unread_projection, raw_unread, changed_rooms).await;
+    // Only a complete snapshot proves that an omitted room was left.
+    let known_now = changed_rooms.is_none().then(|| {
+        snapshots.iter().map(|(id, _)| id.clone()).collect::<HashSet<_>>()
+    });
 
     // A room may have been opened while the timeline projection was loading.
     // Apply the latest receipts when publishing, so a slow sync cannot undo a click.
@@ -641,18 +630,14 @@ pub async fn emit_unread_snapshot_if_changed(
 
     let mut diff = UnreadSyncDiff::default();
 
-    // Remove entries for rooms we no longer see (left, kicked, forgot).
-    let removed: Vec<OwnedRoomId> = cache
-        .keys()
-        .filter(|k| !known_now.contains(*k))
-        .cloned()
-        .collect();
-    for room_id in removed {
-        cache.remove(&room_id);
-        diff.cleared_rooms.push(room_id);
-        // No event emitted for left rooms — `rooms-changed` already fires in the
-        // sync loop and the frontend drops them from its map when they're absent
-        // from `get_rooms`.
+    if let Some(joined) = known_now {
+        cache.retain(|id, _| {
+            if joined.contains(id) {
+                return true;
+            }
+            diff.cleared_rooms.push(id.clone());
+            false
+        });
     }
 
     for (room_id, snapshot) in snapshots {
@@ -702,10 +687,24 @@ pub async fn emit_unread_snapshot_if_changed(
 async fn unread_snapshots(
     client: &Client,
     unread_projection: &UnreadProjectionCache,
-    raw_map: &HashMap<OwnedRoomId, u64>,
+    raw_unread: &RawUnreadMessageCounts,
+    changed_rooms: Option<&HashSet<OwnedRoomId>>,
 ) -> Vec<(OwnedRoomId, RoomUnreadState)> {
-    stream::iter(client.joined_rooms().into_iter().map(|room| async move {
-        let raw = raw_map.get(room.room_id()).copied().unwrap_or(0);
+    let rooms = match changed_rooms {
+        None => client.joined_rooms(),
+        Some(ids) => ids.iter()
+            .filter_map(|id| client.get_room(id))
+            .filter(|room| room.state() == matrix_sdk::RoomState::Joined)
+            .collect(),
+    };
+    let inputs: Vec<_> = {
+        let counts = raw_unread.lock().await;
+        rooms.into_iter().map(|room| {
+            let raw = counts.get(room.room_id()).map_or(0, |messages| messages.count());
+            (room, raw)
+        }).collect()
+    };
+    stream::iter(inputs.into_iter().map(|(room, raw)| async move {
         let snapshot = unread_projection.snapshot(&room, raw).await;
         (room.room_id().to_owned(), snapshot)
     }))
@@ -758,6 +757,13 @@ mod tests {
             .entry(id.to_owned())
             .or_default()
             .record_message();
+        let projection = UnreadProjectionCache::default();
+        let mut changed = HashSet::from([room_id!("!other:example.org").to_owned()]);
+        assert!(unread_snapshots(&sdk, &projection, &raw, Some(&changed)).await.is_empty());
+        changed.insert(id.to_owned());
+        let selected = unread_snapshots(&sdk, &projection, &raw, Some(&changed)).await;
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected, unread_snapshots(&sdk, &projection, &raw, None).await);
         let root = EventId::parse("$article").unwrap();
         apply_room_read_receipt(
             &room,

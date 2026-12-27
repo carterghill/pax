@@ -20,16 +20,25 @@ export function useRoomThreads(
   const [loaded, setLoaded] = useState<{ key: string; messages: Map<string, Message | null> } | null>(null);
   const extraMessages = loaded?.key === key ? loaded.messages : empty;
 
-  const missing = useMemo(() => {
-    if (!key) return [];
+  const needed = useMemo(() => {
     const byId = new Set(messages.map((message) => message.eventId));
     const missingIds = new Set<string>();
     for (const message of messages) {
       const id = message.threadRootId ?? (provider ? message.replyTo?.eventId : undefined);
-      if (id && !byId.has(id) && !extraMessages.has(id)) missingIds.add(id);
+      if (id && !byId.has(id)) missingIds.add(id);
     }
-    return [...missingIds].slice(0, 4);
-  }, [extraMessages, key, messages, provider]);
+    return missingIds;
+  }, [messages, provider]);
+  // Drop roots (including negative lookups) when the last referencing reply
+  // leaves the timeline. An open drawer retains its own root.
+  useEffect(() => {
+    setLoaded(previous => {
+      if (!previous || previous.key !== key) return null;
+      if ([...previous.messages.keys()].every(id => needed.has(id))) return previous;
+      return { key, messages: new Map([...previous.messages].filter(([id]) => needed.has(id))) };
+    });
+  }, [key, needed]);
+  const missing = key ? [...needed].filter(id => !extraMessages.has(id)).slice(0, 4) : [];
 
   // Replies and their roots can end up in separate timeline pages.
   const lookup = JSON.stringify(missing);

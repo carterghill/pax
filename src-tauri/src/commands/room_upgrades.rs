@@ -293,7 +293,12 @@ pub(super) async fn follow_room_upgrades(
 pub(super) struct UpgradeAttempts(HashMap<OwnedRoomId, (Instant, bool)>);
 
 impl UpgradeAttempts {
-    pub(super) async fn reconcile(&mut self, http: &reqwest::Client, client: &Client) -> bool {
+    pub(super) async fn reconcile(
+        &mut self,
+        http: &reqwest::Client,
+        client: &Client,
+        changed: Option<HashSet<OwnedRoomId>>,
+    ) -> bool {
         let Some(access_token) = client.access_token() else {
             return false;
         };
@@ -312,7 +317,17 @@ impl UpgradeAttempts {
                 .get_room(id)
                 .is_none_or(|room| room.state() == RoomState::Invited)
         };
-        let rooms = client.joined_rooms().into_iter().filter(|room| {
+        let joined = match changed {
+            None => client.joined_rooms(),
+            Some(mut ids) => {
+                // Retry a pending upgrade even if only other rooms changed.
+                ids.extend(self.0.iter().filter(|(_, (last, _))| now.duration_since(*last) >= RETRY_INTERVAL)
+                    .map(|(id, _)| id.clone()));
+                ids.into_iter().filter_map(|id| client.get_room(&id))
+                    .filter(|room| room.state() == RoomState::Joined).collect()
+            }
+        };
+        let rooms = joined.into_iter().filter(|room| {
             !room.is_space()
                 && (room
                     .successor_room()
@@ -344,6 +359,7 @@ impl UpgradeAttempts {
             })
             .collect();
         let mut changed = false;
+        self.0.retain(|_, (last, _)| now.duration_since(*last) < RETRY_INTERVAL);
         // Process serially. Joining one link can satisfy several candidates.
         for room in candidates {
             changed |= follow_room_upgrades(http, &ac, room, false).await.1;
