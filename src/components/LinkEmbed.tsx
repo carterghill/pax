@@ -5,7 +5,7 @@ import ExternalPreviewImage from "./ExternalPreviewImage";
 import { useTheme } from "../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../context/MediaPreviewContext";
 import type { EmbedInfo, IframeEmbed } from "../utils/urlEmbed";
-import { useNearViewport, usePreviewImage } from "../features/chat/messages/externalPreview";
+import { usePreviewBudget, usePreviewImage } from "../features/chat/messages/externalPreview";
 import { getYouTubeDetails, type YouTubeDetails } from "../features/chat/messages/rssPreview";
 
 /* ------------------------------------------------------------------ */
@@ -157,7 +157,7 @@ export function YouTubePlayer({ embed, href, title, poster }: {
   const button = useRef<HTMLButtonElement>(null);
   const [playing, setPlaying] = useState(false);
   const [details, setDetails] = useState<YouTubeDetails | null>(null);
-  const nearby = useNearViewport(button, !playing);
+  const { active: nearby, measure } = usePreviewBudget(button, "poster", !playing);
   const primary = usePreviewImage(nearby ? poster || embed.thumbnail : null, "poster");
   const tryFallback = primary === null && poster && poster !== embed.thumbnail;
   const fallback = usePreviewImage(tryFallback ? embed.thumbnail : null, "poster");
@@ -187,7 +187,7 @@ export function YouTubePlayer({ embed, href, title, poster }: {
         cursor: "pointer", background: "#111", border: 0, padding: 0, outlineOffset: -3, font: "inherit",
       }}
     >
-      {image && <img src={image} alt="" decoding="async" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />}
+      {image && <img src={image} onLoad={measure} alt="" decoding="async" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />}
       {details && (
         <span style={{
           position: "absolute", inset: "0 0 auto", padding: "12px 14px 32px", textAlign: "left",

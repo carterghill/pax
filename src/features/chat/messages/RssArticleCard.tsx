@@ -6,7 +6,7 @@ import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
 import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
-import { useNearViewport, usePreviewImage } from "./externalPreview";
+import { useNearViewport, usePreviewBudget, usePreviewImage } from "./externalPreview";
 
 export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -36,7 +36,6 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null, even
   // Keep the displayed article while that lookup's preview is loading.
   return {
     rowRef,
-    nearby,
     preview: result && result.articleUrl === articleUrl ? result.preview : cached,
     reveal: itemKey && !allowed ? () => setOverride(roomId, itemKey, true) : undefined,
     hide: itemKey && allowed ? () => setOverride(roomId, itemKey, false) : undefined,
@@ -85,7 +84,6 @@ const thumbnailHeight = 80;
 export const RssArticleCard = memo(function RssArticleCard({
   candidate,
   preview: article,
-  nearby,
   onReveal,
   onHide,
   sender,
@@ -93,7 +91,6 @@ export const RssArticleCard = memo(function RssArticleCard({
 }: {
   candidate: RssArticleCandidate;
   preview: RssArticlePreview | null;
-  nearby: boolean;
   onReveal?: () => void;
   onHide?: () => void;
   sender: string;
@@ -108,14 +105,18 @@ export const RssArticleCard = memo(function RssArticleCard({
   const via = article?.via || candidate.via;
   const preferAnnouncement = candidate.via && !article?.via;
   const site = youtube ? "YouTube" : (!preferAnnouncement && article?.siteName) || candidate.siteName || candidate.hostname;
-  const images = nearby && !onReveal ? article : null;
+  const badgeRef = useRef<HTMLSpanElement>(null);
+  const thumbnailRef = useRef<HTMLDivElement>(null);
+  const badge = usePreviewBudget(badgeRef, "icon", !onReveal && !!(article?.authorImage || article?.siteImage));
+  const thumbnail = usePreviewBudget(thumbnailRef, "article", !onReveal && !youtube && !!article?.image);
+  const badgeSources = badge.active ? article : null;
   const usableImage = (src?: string | null) => src && !brokenImages.has(src) ? src : undefined;
-  const author = usePreviewImage(images?.authorImage, "icon");
+  const author = usePreviewImage(badgeSources?.authorImage, "icon");
   const authorImage = usableImage(author);
-  const trySite = (!images?.authorImage || (author !== undefined && !authorImage)) && (!via || article?.siteName === site);
-  const siteImage = usePreviewImage(trySite ? images?.siteImage : null, "icon");
+  const trySite = (!badgeSources?.authorImage || (author !== undefined && !authorImage)) && (!via || article?.siteName === site);
+  const siteImage = usePreviewImage(trySite ? badgeSources?.siteImage : null, "icon");
   const badgeImage = authorImage ?? usableImage(siteImage);
-  const articleImage = usableImage(usePreviewImage(!youtube ? images?.image : null, "article"));
+  const articleImage = usableImage(usePreviewImage(thumbnail.active ? article?.image : null, "article"));
   const hideBrokenImage = (event: SyntheticEvent<HTMLImageElement>) => {
     const src = event.currentTarget.getAttribute("src");
     if (!src) return;
@@ -160,6 +161,7 @@ export const RssArticleCard = memo(function RssArticleCard({
         }}
       >
         <span
+          ref={badgeRef}
           aria-hidden
           style={{
             display: "grid",
@@ -175,6 +177,7 @@ export const RssArticleCard = memo(function RssArticleCard({
           {badgeImage ? (
             <img
               src={badgeImage}
+              onLoad={badge.measure}
               onError={hideBrokenImage}
               alt=""
               width={28}
@@ -273,6 +276,7 @@ export const RssArticleCard = memo(function RssArticleCard({
             )}
           </div>
           {!onReveal && <div
+            ref={thumbnailRef}
             aria-hidden
             style={{
               position: "relative",
@@ -286,6 +290,7 @@ export const RssArticleCard = memo(function RssArticleCard({
             {articleImage && (
               <img
                 src={articleImage}
+                onLoad={thumbnail.measure}
                 onError={hideBrokenImage}
                 alt=""
                 style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}

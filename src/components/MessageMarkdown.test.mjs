@@ -407,7 +407,7 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
     function Article() {
       actions = useRssArticlePreview(candidate, messageId);
       return h(RssArticleCard, {
-        candidate, preview: actions.preview, nearby: actions.nearby, onReveal: actions.reveal, onHide: actions.hide,
+        candidate, preview: actions.preview, onReveal: actions.reveal, onHide: actions.hide,
         sender: "Feed", postedAt: "Yesterday",
       });
     }
@@ -466,7 +466,6 @@ test("YouTube RSS cards show video details and wait for play before embedding", 
         title: "Full video title - YouTube", description: "Episode highlights", authors: ["Channel"],
         image: "https://example.org/poster.jpg",
       },
-      nearby: true,
       onReveal: hidden ? () => {} : undefined,
       onHide: hidden ? undefined : () => {},
       sender: "Feed", postedAt: "Today",

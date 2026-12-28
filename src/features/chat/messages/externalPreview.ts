@@ -1,11 +1,14 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, type RefObject } from "react";
+import { decodedBytes } from "./imageBudget.ts";
+import { useImageBudget } from "./useImageBudget.ts";
 import { AttachmentLease } from "../../../data/AttachmentLease.ts";
 
 // Allow some headroom for cropping. Rust enforces the per-kind upper bounds.
 const previewSizes = { icon: 64, article: 192, cover: 384, poster: 640, link: 640, direct: 1280 };
 type PreviewKind = keyof typeof previewSizes;
 
+// Metadata has no decoded pixels and remains independent of image eviction.
 export function useNearViewport(ref: RefObject<Element | null>, enabled = true) {
   const [nearby, setNearby] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
@@ -20,11 +23,20 @@ export function useNearViewport(ref: RefObject<Element | null>, enabled = true) 
   return enabled && nearby;
 }
 
+function previewPixels(kind: PreviewKind) {
+  const width = kind === "direct" ? Math.max(previewSizes.direct, globalThis.innerWidth || 0) : previewSizes[kind];
+  return 64 * Math.ceil(width * Math.max(1, globalThis.window?.devicePixelRatio || 1) / 64);
+}
+
+export function usePreviewBudget(ref: RefObject<Element | null>, kind: PreviewKind, enabled = true, visibleOnly = false) {
+  const edge = previewPixels(kind);
+  return useImageBudget(ref, decodedBytes(edge), { enabled, visibleOnly });
+}
+
 // Rust coalesces matching downloads and pins one file for all its consumers.
 // Never cache a local URL beyond the lifetime of its lease.
 export function subscribePreviewImage(url: string, kind: PreviewKind, publish: (src: string | null) => void) {
-  const cssPixels = kind === "direct" ? Math.max(previewSizes.direct, window.innerWidth) : previewSizes[kind];
-  const pixels = 64 * Math.ceil(cssPixels * Math.max(1, window.devicePixelRatio || 1) / 64);
+  const pixels = previewPixels(kind);
   const lease = new AttachmentLease(crypto.randomUUID(), null, {
     acquire: (_, leaseId) => invoke<string>("get_external_preview_image", { url, kind, pixels, leaseId }),
     release: (leaseId) => invoke("release_matrix_media", { leaseId }),

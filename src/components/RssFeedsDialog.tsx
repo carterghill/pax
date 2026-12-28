@@ -11,7 +11,7 @@ import {
   type RoomFeedSubscriptions,
   type SubscriptionChange,
 } from "../features/rss/api";
-import { useNearViewport, usePreviewImage } from "../features/chat/messages/externalPreview";
+import { usePreviewBudget, usePreviewImage } from "../features/chat/messages/externalPreview";
 import Dialog from "./Dialog";
 import "./RssFeedsDialog.css";
 
@@ -41,7 +41,7 @@ function displayHost(value: string) {
 
 function FeedArtwork({ imageUrl, iconUrl }: Pick<FeedSearchResult, "imageUrl" | "iconUrl">) {
   const ref = useRef<HTMLDivElement>(null);
-  const nearby = useNearViewport(ref);
+  const { active: nearby, measure } = usePreviewBudget(ref, "cover");
   const [broken, setBroken] = useState(() => new Set<string>());
   const cover = usePreviewImage(nearby ? imageUrl : null, "cover");
   const tryIcon = !imageUrl || cover === null || (!!cover && broken.has(cover));
@@ -51,7 +51,7 @@ function FeedArtwork({ imageUrl, iconUrl }: Pick<FeedSearchResult, "imageUrl" | 
   return (
     <div aria-hidden="true" className="rss-feeds-artwork" ref={ref}>
       {artwork && !broken.has(artwork) ? (
-        <img alt="" src={artwork} className={tryIcon ? "rss-feeds-artwork-icon" : undefined}
+        <img alt="" src={artwork} onLoad={measure} className={tryIcon ? "rss-feeds-artwork-icon" : undefined}
           onError={() => setBroken((previous) => new Set(previous).add(artwork))} />
       ) : <ImageIcon size={24} />}
     </div>

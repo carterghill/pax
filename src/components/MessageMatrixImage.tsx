@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { decode } from "blurhash";
+import { decodedBytes } from "../features/chat/messages/imageBudget";
+import { useImageBudget } from "../features/chat/messages/useImageBudget";
 import { acquireMatrixMedia } from "../features/chat/media";
 import { useTheme } from "../theme/ThemeContext";
 import { inlineMediaAspectBoxStyle, matrixPreviewEdge } from "../utils/inlineMediaLayout";
@@ -85,22 +87,21 @@ export default function MessageMatrixImage({
   const width = metaWidth ?? measured?.width;
   const height = metaHeight ?? measured?.height;
   const frame = matrixImageBox(width, height, sticker);
-  const defer = !isInline && typeof IntersectionObserver !== "undefined";
-  const [nearby, setNearby] = useState(false);
-  const active = !defer || nearby;
-
   const requestKey = JSON.stringify(request);
-
-  useEffect(() => {
-    const node = wrapperRef.current;
-    if (!defer || !node) return;
-    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), {
-      root: node.closest("[data-timeline-scroll]"),
-      rootMargin: "1000px 0px",
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [defer, !!onExpand]);
+  const original = !sticker && !isInline && (request as { format?: unknown } | null)?.format === "File";
+  const scale = globalThis.devicePixelRatio || 1;
+  // Original GIFs share the viewer lease. Inline stickers and emoji use
+  // the existing animation-safe resizer instead of decoding huge stills.
+  const edge = original ? undefined
+    : inline?.emoticon ? matrixPreviewEdge(64, 64, true, scale)
+    : inline?.fitTile ? matrixPreviewEdge(160, 160, true, scale)
+    : isInline && !frame ? undefined
+    : matrixPreviewEdge(width ?? 0, height ?? 0, sticker, scale);
+  const estimate = width && height ? decodedBytes(width, height, edge) : decodedBytes(edge ?? 1024);
+  // The sticker picker already unmounts tiles outside its own viewport.
+  const budget = useImageBudget(wrapperRef, estimate, { enabled: !inline?.fitTile, visibleOnly: original });
+  const active = inline?.fitTile || budget.active;
+  const [inlineSize, setInlineSize] = useState<{ width: number; height: number }>();
 
   const blurhashDataUrl = useMemo(
     () => (active && !loaded && blurhash ? decodeBlurhashToDataUrl(blurhash, BLURHASH_W, BLURHASH_H) : null),
@@ -128,12 +129,6 @@ export default function MessageMatrixImage({
       };
     }
 
-    // Matrix GIF messages already use the original file. Reuse that lease
-    // identity in the viewer rather than downloading the animation twice.
-    const original = !sticker && (parsed as { format?: unknown } | null)?.format === "File";
-    const edge = isInline || original
-      ? undefined
-      : matrixPreviewEdge(width ?? 0, height ?? 0, sticker, window.devicePixelRatio);
     const media = acquireMatrixMedia(parsed, edge);
     media.path
       .then((path) => {
@@ -151,7 +146,7 @@ export default function MessageMatrixImage({
       cancelled = true;
       media.dispose();
     };
-  }, [requestKey, active, width, height, sticker, isInline]);
+  }, [requestKey, active, edge]);
 
   useEffect(() => {
     const img = imgRef.current;
@@ -161,13 +156,8 @@ export default function MessageMatrixImage({
   }, [src]);
 
   if (inline) {
-    if (failed || !src) {
-      if (inline.fitTile) return failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />;
-      return <span title={inline.title} style={frame ? { ...frame, display: "inline-block", verticalAlign: "middle" } : undefined}>
-        {inline.alt || (failed ? "Image unavailable" : null)}
-      </span>;
-    }
-    return (
+    const box = frame ?? matrixImageBox(inlineSize?.width, inlineSize?.height);
+    const image = active && src && !failed ? (
       <img
         ref={imgRef}
         src={src}
@@ -178,12 +168,35 @@ export default function MessageMatrixImage({
         decoding="async"
         draggable={false}
         onError={() => setFailed(true)}
-        style={inline.emoticon
-          ? { height: "1.35em", maxWidth: "3em", width: "auto", objectFit: "contain", verticalAlign: "-0.28em" }
-          : inline.fitTile
+        onLoad={(event) => {
+          budget.measure(event);
+          if (!box && !inline.fitTile) {
+            const { naturalWidth, naturalHeight } = event.currentTarget;
+            setInlineSize({ width: naturalWidth, height: naturalHeight });
+          }
+        }}
+        style={inline.fitTile
           ? { position: "absolute", inset: "5%", width: "90%", height: "90%", objectFit: "contain" }
-          : { maxWidth: "100%", maxHeight: INLINE_IMAGE_MAX_HEIGHT, ...frame, height: "auto", objectFit: "contain", verticalAlign: "middle" }}
+          : box
+          ? { display: "block", width: "100%", height: "100%", objectFit: "contain" }
+          : inline.emoticon
+          ? { display: "block", height: "1.35em", maxWidth: "3em", width: "auto", objectFit: "contain" }
+          : { display: "block", maxWidth: "100%", maxHeight: INLINE_IMAGE_MAX_HEIGHT, height: "auto" }}
       />
+    ) : null;
+    if (inline.fitTile) {
+      return image ?? (failed ? <span>{inline.alt}</span> : <Loader2 size={16} aria-label="Loading sticker" />);
+    }
+    return (
+      <span
+        ref={(node) => { wrapperRef.current = node; }}
+        title={inline.title}
+        style={inline.emoticon && box
+          ? { display: "inline-block", height: "1.35em", maxWidth: "3em", aspectRatio: box.aspectRatio, verticalAlign: "-0.28em" }
+          : { display: "inline-block", maxWidth: "100%", ...box, verticalAlign: "middle" }}
+      >
+        {image ?? (failed ? inline.alt || "Image unavailable" : !box ? inline.alt : null)}
+      </span>
     );
   }
 
@@ -232,6 +245,7 @@ export default function MessageMatrixImage({
     draggable: false,
     onLoad: (event: React.SyntheticEvent<HTMLImageElement>) => {
       const { naturalWidth, naturalHeight } = event.currentTarget;
+      budget.measure(event);
       if (!frame && request && typeof request === "object" && naturalWidth && naturalHeight) {
         measuredSizes.set(request, { width: naturalWidth, height: naturalHeight });
       }
@@ -324,7 +338,7 @@ export default function MessageMatrixImage({
           />
         </div>
       )}
-      {src && (
+      {active && src && (
         <img
           {...imgProps}
           style={{
