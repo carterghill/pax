@@ -12,6 +12,116 @@ const UPLOAD: &str = "/_matrix/media/v3/upload";
 const URI: &str = "mxc://example.org/attachment";
 const ENCRYPTION: &str = "/_matrix/client/v3/rooms/!test:example.org/state/m.room.encryption/";
 
+fn response(chunks: Vec<std::io::Result<Bytes>>) -> reqwest::Response {
+    let stream = futures_util::stream::iter(chunks);
+    tauri::http::Response::new(reqwest::Body::wrap_stream(stream)).into()
+}
+
+#[tokio::test]
+async fn streamed_encrypted_download_publishes_only_after_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = crate::file_cache::FileCache::new();
+    cache.init_temporary_dir(dir.path().into()).await.unwrap();
+    let mut plain = vec![42; DOWNLOAD_CHUNK * 4 + 13];
+    plain[..4].copy_from_slice(b"%PDF");
+    let mut input = plain.as_slice();
+    let mut encryptor = AttachmentEncryptor::new(&mut input);
+    let mut encrypted = Vec::new();
+    encryptor.read_to_end(&mut encrypted).unwrap();
+    let info = encryptor.finish();
+    let source = MediaSource::Encrypted(Box::new(EncryptedFile::new(
+        URI.into(),
+        info.encryption_info,
+        info.hashes,
+    )));
+    let download = |body: reqwest::Response| {
+        let source = &source;
+        move |file| async move {
+            let (_, ext) = stream_original(body, source, file).await?;
+            Ok(ext)
+        }
+    };
+    let mut corrupt = encrypted.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    for body in [
+        response(vec![Ok(corrupt.into())]),
+        response(vec![
+            Ok(Bytes::from_static(b"some bytes")),
+            Err(std::io::Error::other("offline")),
+        ]),
+    ] {
+        assert!(cache.get_or_stage("media", download(body)).await.is_err());
+        assert!(cache.get_file("media").await.is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    let bytes = Bytes::from(encrypted);
+    let body = response(vec![Ok(bytes.slice(..1)), Ok(bytes.slice(1..))]);
+    let path = cache.get_or_stage("media", download(body)).await.unwrap();
+    assert!(path.ends_with(".pdf"));
+    assert!(std::fs::read(path).unwrap() == plain);
+}
+
+#[tokio::test]
+async fn plain_download_writes_in_bounded_chunks_and_sniffs_split_headers() {
+    #[derive(Default)]
+    struct Sink(usize);
+    impl Write for Sink {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            assert!(data.len() <= DOWNLOAD_CHUNK);
+            self.0 += data.len();
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let chunk = Bytes::from(vec![0; DOWNLOAD_CHUNK * 2]);
+    let mut chunks = vec![
+        Ok(Bytes::from_static(b"RI")),
+        Ok(Bytes::from_static(b"FF1234WAVE")),
+    ];
+    chunks.extend((0..512).map(|_| Ok(chunk.clone())));
+    let source = MediaSource::Plain(URI.into());
+    let (sink, ext) = stream_original(response(chunks), &source, Sink::default())
+        .await
+        .unwrap();
+    assert_eq!(ext, "wav");
+    assert_eq!(sink.0, 12 + DOWNLOAD_CHUNK * 1024);
+}
+
+#[tokio::test]
+async fn cancelled_download_drops_a_stalled_response_and_its_writer() {
+    let (sent, started) = tokio::sync::oneshot::channel();
+    let stream = futures_util::stream::once(async move {
+        sent.send(()).unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Err::<Bytes, _>(std::io::Error::other("stalled"))
+    });
+    let body = tauri::http::Response::new(reqwest::Body::wrap_stream(stream));
+    struct Writer {
+        _hold: tokio::sync::oneshot::Sender<()>,
+    }
+    impl Write for Writer {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            unreachable!()
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (hold, dropped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let source = MediaSource::Plain(URI.into());
+        stream_original(body.into(), &source, Writer { _hold: hold }).await
+    });
+    started.await.unwrap();
+    task.abort();
+    assert!(tokio::time::timeout(Duration::from_secs(2), dropped)
+        .await
+        .unwrap()
+        .is_err());
+}
+
 #[test]
 fn chat_previews_and_originals_have_distinct_cache_entries() {
     for media in [

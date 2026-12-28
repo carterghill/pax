@@ -22,10 +22,8 @@ use matrix_sdk::Client;
 
 use crate::AppState;
 
-use super::media_protocol::{
-    get_matrix_media_bytes_with_timeout, get_plain_matrix_file_bytes_direct,
-    media_protocol_response, parse_media_byte_range, MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
-};
+use super::media_files::download_original;
+use super::media_protocol::{media_protocol_response, parse_media_byte_range};
 
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -96,29 +94,16 @@ async fn ensure_compat_file(
     std::fs::create_dir_all(&dir).map_err(|e| format!("temp dir create failed: {e}"))?;
 
     let started = Instant::now();
-    let bytes = match get_plain_matrix_file_bytes_direct(
-        state,
-        client,
-        params,
-        MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
-    )
-    .await
-    {
-        Ok(b) => b,
-        Err(e) => {
-            log::info!("[media compat] {key}: direct fetch unavailable ({e}); using matrix-sdk");
-            get_matrix_media_bytes_with_timeout(client, params, false, MATRIX_IMAGE_FULL_FETCH_TIMEOUT)
-                .await?
-        }
-    };
+    let (file, input) = tempfile::Builder::new()
+        .prefix("pax_video_compat_")
+        .suffix(".src")
+        .tempfile_in(&dir)
+        .map_err(|e| e.to_string())?
+        .into_parts();
+    download_original(state, client, params, file).await?;
     let downloaded_ms = started.elapsed().as_millis();
 
-    let input = dir.join(format!("pax_video_compat_{key}.src"));
-    std::fs::write(&input, &bytes).map_err(|e| format!("input temp write failed: {e}"))?;
-    drop(bytes);
-
     let result = tokio::task::spawn_blocking({
-        let input = input.clone();
         let dir = dir.clone();
         let key = key.to_string();
         move || convert_to_playable(&input, &dir, &key)
@@ -127,7 +112,6 @@ async fn ensure_compat_file(
     .map_err(|e| format!("conversion task panicked: {e}"))
     .and_then(|r| r);
 
-    let _ = std::fs::remove_file(&input);
     let output = result?;
     log::info!(
         "[media compat] {key}: ready at {} (download={}ms total={}ms)",
@@ -396,9 +380,11 @@ fn serve_file_range(path: &Path, range_header: Option<&str>) -> tauri::http::Res
         Err(e) => return media_protocol_response(500, format!("compat file stat failed: {e}")),
     };
 
-    let range = range_header.and_then(parse_media_byte_range);
+    let range = range_header
+        .and_then(parse_media_byte_range)
+        .map(|r| r.bounds(len));
     let (status, start, end) = match range {
-        Some(r) if r.start >= len => {
+        Some((start, _)) if start >= len => {
             return tauri::http::Response::builder()
                 .status(416)
                 .header("access-control-allow-origin", "*")
@@ -406,7 +392,7 @@ fn serve_file_range(path: &Path, range_header: Option<&str>) -> tauri::http::Res
                 .body(Vec::new())
                 .unwrap_or_else(|_| media_protocol_response(500, Vec::new()));
         }
-        Some(r) => (206, r.start, r.end.min(len.saturating_sub(1))),
+        Some((start, end)) => (206, start, end),
         None => (200, 0, len.saturating_sub(1)),
     };
 

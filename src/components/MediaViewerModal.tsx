@@ -16,7 +16,7 @@ import { inferMediaViewerKind, type MediaViewerKind } from "../utils/mediaViewer
 import {
   bufferLooksBinary,
   inferPrismLanguage,
-  TEXT_PREVIEW_MAX_BYTES,
+  readTextPreview,
 } from "../utils/textPreview";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -165,7 +165,7 @@ export default function MediaViewerModal({
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setTextLoading(true);
     setTextError(null);
     setTextContent(null);
@@ -173,14 +173,8 @@ export default function MediaViewerModal({
 
     (async () => {
       try {
-        const res = await fetch(fileUrl);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buf = await res.arrayBuffer();
-        if (cancelled) return;
-
-        const truncated = buf.byteLength > TEXT_PREVIEW_MAX_BYTES;
-        const slice = truncated ? buf.slice(0, TEXT_PREVIEW_MAX_BYTES) : buf;
-        const u8 = new Uint8Array(slice);
+        const { bytes: u8, truncated } = await readTextPreview(fileUrl, !!sourceDiskPath, controller.signal);
+        if (controller.signal.aborted) return;
         if (bufferLooksBinary(u8)) {
           setTextError("This file looks binary. Use download to open it with another app.");
           return;
@@ -189,16 +183,16 @@ export default function MediaViewerModal({
         setTextContent(text);
         setTextTruncated(truncated);
       } catch (e) {
-        if (!cancelled) setTextError(formatInvokeError(e));
+        if (!controller.signal.aborted) setTextError(formatInvokeError(e));
       } finally {
-        if (!cancelled) setTextLoading(false);
+        if (!controller.signal.aborted) setTextLoading(false);
       }
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [open, fileUrl, effectiveKind]);
+  }, [open, fileUrl, sourceDiskPath, effectiveKind]);
 
   // PDF: load document
   useEffect(() => {

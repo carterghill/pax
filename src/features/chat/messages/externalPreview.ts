@@ -40,6 +40,7 @@ export function subscribePreviewImage(url: string, kind: PreviewKind, publish: (
   const lease = new AttachmentLease(crypto.randomUUID(), null, {
     acquire: (_, leaseId) => invoke<string>("get_external_preview_image", { url, kind, pixels, leaseId }),
     release: (leaseId) => invoke("release_matrix_media", { leaseId }),
+    cancelPending: true,
   });
   let active = true;
   void lease.path.then((path) => {

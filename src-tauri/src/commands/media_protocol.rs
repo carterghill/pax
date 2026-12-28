@@ -23,15 +23,26 @@ pub(super) const MATRIX_IMAGE_THUMB_FETCH_TIMEOUT: Duration = Duration::from_sec
 pub(super) const MATRIX_IMAGE_FULL_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 const MATRIX_MEDIA_RANGE_WINDOW: u64 = 2 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-pub(super) struct MediaByteRange {
-    pub(super) start: u64,
-    pub(super) end: u64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MediaByteRange {
+    Window { start: u64, end: u64 },
+    Suffix(u64),
 }
 
 impl MediaByteRange {
-    fn len(self) -> u64 {
-        self.end.saturating_sub(self.start).saturating_add(1)
+    pub(super) fn bounds(self, len: u64) -> (u64, u64) {
+        let last = len.saturating_sub(1);
+        match self {
+            Self::Window { start, end } => (start, end.min(last)),
+            Self::Suffix(count) => (len.saturating_sub(count), last),
+        }
+    }
+
+    fn header(self) -> String {
+        match self {
+            Self::Window { start, end } => format!("bytes={start}-{end}"),
+            Self::Suffix(count) => format!("bytes=-{count}"),
+        }
     }
 }
 
@@ -51,7 +62,7 @@ pub(super) async fn get_matrix_media_bytes_with_timeout(
     }
 }
 
-fn matrix_plain_file_download_urls(
+fn matrix_file_download_urls(
     client: &Client,
     params: &MediaRequestParameters,
 ) -> Result<[String; 2], String> {
@@ -59,8 +70,9 @@ fn matrix_plain_file_download_urls(
         return Err("direct media fetch only supports full files".to_string());
     }
 
-    let MediaSource::Plain(mxc) = &params.source else {
-        return Err("direct media fetch only supports unencrypted MXC media".to_string());
+    let mxc = match &params.source {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
     };
 
     let server_name = mxc
@@ -82,14 +94,14 @@ fn matrix_plain_file_download_urls(
     ])
 }
 
-pub(super) async fn get_plain_matrix_file_bytes_direct(
+pub(super) async fn matrix_file_response(
     state: &AppState,
     client: &Client,
     params: &MediaRequestParameters,
     timeout: Duration,
-) -> Result<Vec<u8>, String> {
+) -> Result<reqwest::Response, String> {
     let access_token = client.access_token().ok_or("No access token")?;
-    let urls = matrix_plain_file_download_urls(client, params)?;
+    let urls = matrix_file_download_urls(client, params)?;
 
     let mut last_err = String::new();
     for url in urls {
@@ -103,15 +115,10 @@ pub(super) async fn get_plain_matrix_file_bytes_direct(
             .await
             .map_err(|e| format!("direct media download failed: {}", fmt_error_chain(&e)))?;
 
-        if resp.status().is_success() {
-            return resp.bytes().await.map(|b| b.to_vec()).map_err(|e| {
-                format!("direct media download body failed: {}", fmt_error_chain(&e))
-            });
+        if resp.status() == reqwest::StatusCode::OK {
+            return Ok(resp);
         }
-
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        last_err = format!("direct media download failed ({status}): {body}");
+        last_err = format!("direct media download failed ({})", resp.status());
     }
 
     Err(last_err)
@@ -177,25 +184,17 @@ pub(super) fn parse_media_byte_range(range_header: &str) -> Option<MediaByteRang
     let first_range = range.split(',').next()?.trim();
     let (start, end) = first_range.split_once('-')?;
     if start.is_empty() {
-        return None;
+        let count = end.parse::<u64>().ok()?.min(MATRIX_MEDIA_RANGE_WINDOW);
+        return (count > 0).then_some(MediaByteRange::Suffix(count));
     }
-
     let start = start.parse::<u64>().ok()?;
+    let max_end = start.saturating_add(MATRIX_MEDIA_RANGE_WINDOW - 1);
     let end = if end.is_empty() {
-        start.saturating_add(MATRIX_MEDIA_RANGE_WINDOW - 1)
+        max_end
     } else {
-        end.parse::<u64>().ok()?
+        end.parse::<u64>().ok()?.min(max_end)
     };
-
-    if end < start {
-        return None;
-    }
-
-    Some(MediaByteRange { start, end })
-}
-
-fn media_range_header(range: MediaByteRange) -> String {
-    format!("bytes={}-{}", range.start, range.end)
+    (start <= end).then_some(MediaByteRange::Window { start, end })
 }
 
 fn sniff_iso_bmff_brand(bytes: &[u8]) -> Option<String> {
@@ -253,42 +252,73 @@ fn normalize_stream_content_type(content_type: &str, body: &[u8]) -> String {
     }
 }
 
+// A homeserver can ignore Range and return the entire movie. Discard bytes
+// before a seek and stop reading immediately after the requested window.
 async fn collect_upstream_range(
     resp: reqwest::Response,
     range: MediaByteRange,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, u64, Option<u64>), String> {
+    let mut total = resp.content_length();
     let mut stream = resp.bytes_stream();
-    let mut skipped = 0u64;
-    let mut collected = Vec::with_capacity(range.len().min(usize::MAX as u64) as usize);
-
+    let mut offset = 0u64;
+    if let (MediaByteRange::Suffix(count), None) = (range, total) {
+        // Chunked body with no length: keep just the rolling tail.
+        let count = count as usize;
+        let mut tail = std::collections::VecDeque::with_capacity(count);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            offset += chunk.len() as u64;
+            let data = &chunk[chunk.len().saturating_sub(count)..];
+            tail.drain(..(tail.len() + data.len()).saturating_sub(count));
+            tail.extend(data);
+        }
+        return Ok((
+            tail.into(),
+            offset.saturating_sub(count as u64),
+            Some(offset),
+        ));
+    }
+    let (start, end) = range.bounds(total.unwrap_or(u64::MAX));
+    if end < start {
+        return Ok((Vec::new(), start, total));
+    }
+    let mut body = Vec::with_capacity((end - start + 1) as usize);
     while let Some(chunk) = stream.next().await {
         let chunk =
             chunk.map_err(|e| format!("media proxy body failed: {}", fmt_error_chain(&e)))?;
-        let chunk_start = skipped;
-        let chunk_end = skipped.saturating_add(chunk.len() as u64).saturating_sub(1);
-        skipped = skipped.saturating_add(chunk.len() as u64);
-
-        if chunk_end < range.start {
+        let before = offset;
+        offset = offset.saturating_add(chunk.len() as u64);
+        if offset <= start {
             continue;
         }
-        if chunk_start > range.end {
-            break;
-        }
-
-        let copy_start = range.start.saturating_sub(chunk_start) as usize;
-        let copy_end = if range.end < chunk_end {
-            (range.end - chunk_start + 1) as usize
-        } else {
-            chunk.len()
-        };
-        collected.extend_from_slice(&chunk[copy_start..copy_end]);
-
-        if skipped > range.end {
+        let left = start.saturating_sub(before) as usize;
+        let right = (end.saturating_add(1).min(offset) - before) as usize;
+        body.extend_from_slice(&chunk[left..right]);
+        if offset > end {
             break;
         }
     }
+    if offset <= end {
+        total = Some(offset);
+    }
+    Ok((body, start, total))
+}
 
-    Ok(collected)
+// Tauri requires a single Vec for each protocol response. Grow it directly
+// from chunks rather than coalescing the entire body and copying it again.
+async fn collect_body(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    let initial = resp
+        .content_length()
+        .unwrap_or(0)
+        .min(MATRIX_MEDIA_RANGE_WINDOW) as usize;
+    let mut body = Vec::with_capacity(initial.min(limit));
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > limit - body.len() {
+            return Err("Media response exceeds requested window".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 pub async fn handle_matrix_media_protocol_request(
@@ -302,6 +332,9 @@ pub async fn handle_matrix_media_protocol_request(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let parsed_range = inbound_range.as_deref().and_then(parse_media_byte_range);
+    if request.headers().contains_key(RANGE) && parsed_range.is_none() {
+        return media_protocol_response(416, "invalid range");
+    }
     log::info!(
         "[matrix media stream] inbound {}",
         request_diagnostics(&request)
@@ -348,7 +381,7 @@ pub async fn handle_matrix_media_protocol_request(
             return media_protocol_response(401, "No access token");
         }
     };
-    let urls = match matrix_plain_file_download_urls(&client, &params) {
+    let urls = match matrix_file_download_urls(&client, &params) {
         Ok(urls) => urls,
         Err(e) => {
             log::warn!("[matrix media stream] reject: {e}");
@@ -370,8 +403,8 @@ pub async fn handle_matrix_media_protocol_request(
             .version(Version::HTTP_11)
             .timeout(MATRIX_IMAGE_FULL_FETCH_TIMEOUT)
             .bearer_auth(&access_token);
-        let normalized_range = parsed_range.map(media_range_header);
-        if let Some(range) = normalized_range.as_deref().or(inbound_range.as_deref()) {
+        let normalized_range = parsed_range.map(MediaByteRange::header);
+        if let Some(range) = normalized_range.as_deref() {
             outbound = outbound.header(RANGE, range);
         }
         log::info!(
@@ -423,39 +456,31 @@ pub async fn handle_matrix_media_protocol_request(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("<none>")
             .to_string();
-        let emulated_range = parsed_range.filter(|_| status == reqwest::StatusCode::OK);
-        let body = if let Some(range) = emulated_range {
+        if !status.is_success() {
+            last_status = status.as_u16();
+            last_body = collect_body(resp, 16 * 1024).await.unwrap_or_default();
+            continue;
+        }
+        let mut emulated_range = None;
+        let body = if let Some(range) = parsed_range.filter(|_| status == reqwest::StatusCode::OK) {
             match collect_upstream_range(resp, range).await {
-                Ok(body) => body,
-                Err(e) => {
-                    log::warn!(
-                        "[matrix media stream] range body failed endpoint={} status={} range={}-{} elapsed_ms={}: {}",
-                        endpoint,
-                        status,
-                        range.start,
-                        range.end,
-                        started_at.elapsed().as_millis(),
-                        e
-                    );
-                    return media_protocol_response(502, e);
+                Ok((body, start, total)) => {
+                    emulated_range = Some((start, total));
+                    body
                 }
+                Err(e) => return media_protocol_response(502, e),
             }
         } else {
-            match resp.bytes().await {
-                Ok(body) => body.to_vec(),
-                Err(e) => {
-                    log::warn!(
-                        "[matrix media stream] body failed endpoint={} status={} elapsed_ms={}: {}",
-                        endpoint,
-                        status,
-                        started_at.elapsed().as_millis(),
-                        fmt_error_chain(&e)
-                    );
-                    return media_protocol_response(
-                        502,
-                        format!("media proxy body failed: {}", fmt_error_chain(&e)),
-                    );
-                }
+            // A regular GET without a Range header must remain a complete
+            // response. A 206 must never overrun the negotiated window.
+            let limit = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                MATRIX_MEDIA_RANGE_WINDOW as usize
+            } else {
+                usize::MAX
+            };
+            match collect_body(resp, limit).await {
+                Ok(body) => body,
+                Err(e) => return media_protocol_response(502, e),
             }
         };
 
@@ -471,82 +496,63 @@ pub async fn handle_matrix_media_protocol_request(
             content_range,
             accept_ranges,
             content_disposition,
-            emulated_range
-                .map(|r| format!("{}-{}", r.start, r.end))
-                .unwrap_or_else(|| "<none>".to_string()),
+            emulated_range.is_some(),
             sniff_iso_bmff_brand(&body).unwrap_or_else(|| "<none>".to_string()),
             sniff_mp4_sample_codecs(&body).unwrap_or_else(|| "<none>".to_string()),
             body.len(),
             started_at.elapsed().as_millis(),
         );
 
-        if status.is_success() {
-            let response_status = if emulated_range.is_some() {
-                reqwest::StatusCode::PARTIAL_CONTENT
-            } else {
-                status
-            };
-            let mut builder = tauri::http::Response::builder()
-                .status(response_status.as_u16())
-                .header("access-control-allow-origin", "*")
-                .header("cache-control", "private, max-age=3600");
+        let response_status = if emulated_range.is_some() {
+            reqwest::StatusCode::PARTIAL_CONTENT
+        } else {
+            status
+        };
+        let mut builder = tauri::http::Response::builder()
+            .status(response_status.as_u16())
+            .header("access-control-allow-origin", "*")
+            .header("cache-control", "private, max-age=3600");
 
-            for header in [CONTENT_TYPE, CONTENT_LENGTH, CONTENT_RANGE, ACCEPT_RANGES] {
-                if emulated_range.is_some()
-                    && (header == CONTENT_LENGTH
-                        || header == CONTENT_RANGE
-                        || header == ACCEPT_RANGES)
-                {
-                    continue;
-                }
-                if let Some(value) = headers.get(&header).and_then(|v| v.to_str().ok()) {
-                    let value = if header == CONTENT_TYPE {
-                        normalized_content_type.clone()
-                    } else {
-                        value.to_string()
-                    };
-                    builder = builder.header(header.as_str(), value);
-                }
+        for header in [CONTENT_TYPE, CONTENT_LENGTH, CONTENT_RANGE, ACCEPT_RANGES] {
+            if emulated_range.is_some()
+                && (header == CONTENT_LENGTH || header == CONTENT_RANGE || header == ACCEPT_RANGES)
+            {
+                continue;
             }
-            builder = builder.header(CONTENT_DISPOSITION.as_str(), "inline");
-
-            if let Some(range) = emulated_range {
-                if body.is_empty() {
-                    log::warn!(
-                        "[matrix media stream] emulated range returned no bytes range={}-{} elapsed_ms={}",
-                        range.start,
-                        range.end,
-                        started_at.elapsed().as_millis(),
-                    );
-                    return media_protocol_response(416, "range not satisfiable");
-                }
-                let total_len = content_length.parse::<u64>().ok();
-                let actual_end = range
-                    .start
-                    .saturating_add(body.len() as u64)
-                    .saturating_sub(1);
-                let content_range_value = total_len
-                    .map(|total| format!("bytes {}-{}/{}", range.start, actual_end, total))
-                    .unwrap_or_else(|| format!("bytes {}-{}/*", range.start, actual_end));
-                builder = builder
-                    .header(CONTENT_RANGE.as_str(), content_range_value)
-                    .header(CONTENT_LENGTH.as_str(), body.len().to_string())
-                    .header(ACCEPT_RANGES.as_str(), "bytes");
+            if let Some(value) = headers.get(&header).and_then(|v| v.to_str().ok()) {
+                let value = if header == CONTENT_TYPE {
+                    normalized_content_type.clone()
+                } else {
+                    value.to_string()
+                };
+                builder = builder.header(header.as_str(), value);
             }
+        }
+        builder = builder.header(CONTENT_DISPOSITION.as_str(), "inline");
 
-            log::info!(
-                "[matrix media stream] return status={} body_bytes={} elapsed_ms={}",
-                response_status,
-                body.len(),
-                started_at.elapsed().as_millis(),
-            );
-            return builder
-                .body(body)
-                .unwrap_or_else(|_| media_protocol_response(500, Vec::new()));
+        if let Some((start, total_len)) = emulated_range {
+            if body.is_empty() {
+                return media_protocol_response(416, "range not satisfiable");
+            }
+            let actual_end = start + (body.len() as u64 - 1);
+            let content_range_value = total_len
+                .map(|total| format!("bytes {start}-{actual_end}/{total}"))
+                .unwrap_or_else(|| format!("bytes {start}-{actual_end}/*"));
+            builder = builder
+                .header(CONTENT_RANGE.as_str(), content_range_value)
+                .header(CONTENT_LENGTH.as_str(), body.len().to_string())
+                .header(ACCEPT_RANGES.as_str(), "bytes");
         }
 
-        last_status = status.as_u16();
-        last_body = body;
+        log::info!(
+            "[matrix media stream] return status={} body_bytes={} elapsed_ms={}",
+            response_status,
+            body.len(),
+            started_at.elapsed().as_millis(),
+        );
+        return builder
+            .body(body)
+            .unwrap_or_else(|_| media_protocol_response(500, Vec::new()));
     }
 
     log::warn!(
@@ -561,6 +567,63 @@ pub async fn handle_matrix_media_protocol_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_open_and_suffix_ranges_fit_one_window() {
+        let window = MATRIX_MEDIA_RANGE_WINDOW;
+        for header in [
+            "bytes=42-",
+            "bytes=42-18446744073709551615",
+            "bytes=42-9999999",
+        ] {
+            let range = parse_media_byte_range(header).unwrap();
+            assert_eq!(range.bounds(u64::MAX), (42, 41 + window));
+            assert_eq!(range.header(), format!("bytes=42-{}", 41 + window));
+            assert_eq!(range.bounds(100), (42, 99));
+        }
+        assert_eq!(
+            parse_media_byte_range("bytes=-9999999")
+                .unwrap()
+                .bounds(2 * window),
+            (window, 2 * window - 1)
+        );
+        assert_eq!(
+            parse_media_byte_range("bytes=0-0").unwrap().bounds(5),
+            (0, 0)
+        );
+        for bad in ["bytes=3-1", "bytes=-0", "bytes=x-", "bytes=-", "items=1-10"] {
+            assert!(parse_media_byte_range(bad).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn ignored_ranges_skip_to_the_requested_bytes_and_stop_reading() {
+        let chunks = futures_util::stream::iter([
+            Ok(bytes::Bytes::from_static(b"0123")),
+            Ok(bytes::Bytes::from_static(b"456789")),
+            Err(std::io::Error::other("should not read more")),
+        ]);
+        let body = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let range = parse_media_byte_range("bytes=3-7").unwrap();
+        let (data, start, _) = collect_upstream_range(body.into(), range).await.unwrap();
+        assert_eq!(data, b"34567");
+        assert_eq!(start, 3);
+        let chunks = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"high")),
+            Ok(bytes::Bytes::from_static(b"way")),
+        ]);
+        let body = tauri::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        let range = parse_media_byte_range("bytes=-4").unwrap();
+        let (data, start, size) = collect_upstream_range(body.into(), range).await.unwrap();
+        assert_eq!(data, b"hway");
+        assert_eq!((start, size), (3, Some(7)));
+    }
+
+    #[tokio::test]
+    async fn oversized_partial_responses_are_rejected() {
+        let body = tauri::http::Response::new(reqwest::Body::from(vec![0; 1025]));
+        assert!(collect_body(body.into(), 1024).await.is_err());
+    }
 
     #[test]
     fn encrypted_descriptor_is_absent_from_request_diagnostics_and_rejection() {

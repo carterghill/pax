@@ -11,8 +11,9 @@ use std::{
     },
 };
 use tokio::sync::{watch, Mutex, Semaphore};
+use tokio_util::sync::CancellationToken;
 
-use crate::file_cache::FileCache;
+use crate::file_cache::{write_bytes, FileCache};
 
 pub(crate) const RETAINED_BYTES: u64 = 256 * 1024 * 1024;
 const RETAINED_FILES: usize = 1024;
@@ -34,6 +35,7 @@ struct Entry {
     bytes: u64,
     last_used: u64,
     pins: usize,
+    readers: CancellationToken,
     retain: bool,
 }
 
@@ -140,20 +142,32 @@ impl AttachmentCache {
         self.trim(&mut state).await;
     }
 
-    async fn pin(self: &Arc<Self>, key: &str, id: &str) -> Result<AttachmentPin, String> {
+    async fn pin(
+        self: &Arc<Self>,
+        key: &str,
+        id: &str,
+    ) -> Result<(AttachmentPin, CancellationToken), String> {
         let mut state = self.state.lock().await;
         if state.leases.contains_key(id) {
             return Err("Duplicate attachment lease".into());
         }
         state.clock += 1;
         let clock = state.clock;
-        let entry = state.entries.entry(key.to_owned()).or_insert(Entry {
-            path: None,
-            bytes: 0,
-            last_used: clock,
-            pins: 0,
-            retain: true,
-        });
+        let entry = state
+            .entries
+            .entry(key.to_owned())
+            .or_insert_with(|| Entry {
+                path: None,
+                bytes: 0,
+                last_used: clock,
+                pins: 0,
+                readers: CancellationToken::new(),
+                retain: true,
+            });
+        if entry.readers.is_cancelled() {
+            entry.readers = CancellationToken::new();
+        }
+        let readers = entry.readers.clone();
         entry.pins += 1;
         entry.last_used = clock;
         state.leases.insert(
@@ -163,10 +177,13 @@ impl AttachmentCache {
                 frontend: true,
             },
         );
-        Ok(AttachmentPin {
-            cache: self.clone(),
-            id: Some(id.to_owned()),
-        })
+        Ok((
+            AttachmentPin {
+                cache: self.clone(),
+                id: Some(id.to_owned()),
+            },
+            readers,
+        ))
     }
 
     pub(crate) async fn acquire(
@@ -175,7 +192,22 @@ impl AttachmentCache {
         lease_id: &str,
         fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
     ) -> Result<String, String> {
-        self.acquire_with(&self.downloads, identity, lease_id, fetch)
+        self.acquire_file(identity, lease_id, |file| async move {
+            write_bytes(file, fetch.await?).await
+        })
+        .await
+    }
+
+    pub(crate) async fn acquire_file<F>(
+        self: &Arc<Self>,
+        identity: &str,
+        lease_id: &str,
+        fill: impl FnOnce(std::fs::File) -> F,
+    ) -> Result<String, String>
+    where
+        F: Future<Output = Result<&'static str, String>>,
+    {
+        self.acquire_with(&self.downloads, identity, lease_id, fill)
             .await
     }
 
@@ -187,17 +219,25 @@ impl AttachmentCache {
         lease_id: &str,
         fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
     ) -> Result<String, String> {
-        self.acquire_with(&self.preview_downloads, identity, lease_id, fetch)
-            .await
+        self.acquire_with(
+            &self.preview_downloads,
+            identity,
+            lease_id,
+            |file| async move { write_bytes(file, fetch.await?).await },
+        )
+        .await
     }
 
-    async fn acquire_with(
+    async fn acquire_with<F>(
         self: &Arc<Self>,
         slots: &Semaphore,
         identity: &str,
         lease_id: &str,
-        fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
-    ) -> Result<String, String> {
+        fill: impl FnOnce(std::fs::File) -> F,
+    ) -> Result<String, String>
+    where
+        F: Future<Output = Result<&'static str, String>>,
+    {
         uuid::Uuid::parse_str(lease_id).map_err(|_| "Invalid attachment lease".to_string())?;
         let mut session = self.session.subscribe();
         if !self.active.load(Ordering::Acquire) {
@@ -210,14 +250,22 @@ impl AttachmentCache {
             _ = session.changed() => Err("Attachment session ended".into()),
             result = async {
                 if !self.initialized.load(Ordering::Acquire) { self.init(crate::file_cache::temp_dir().join("pax_attachments")).await?; }
-                let mut pin = self.pin(&key, lease_id).await?;
+                let (mut pin, readers) = self.pin(&key, lease_id).await?;
                 // Keep the permit through publication, bounding both requests
                 // and completed byte buffers waiting for disk. Cache hits and
                 // callers sharing another fill need no download permit.
                 let mut download_permit = None;
-                let path = self.files.get_or_load(&key, async {
-                    download_permit = Some(slots.acquire().await.map_err(|e| e.to_string())?);
-                    fetch.await
+                let path = self.files.get_or_stage(&key, |file| async {
+                    // A row may disappear while another viewer still needs
+                    // its download. Only the final reader cancels the fill.
+                    tokio::select! {
+                        biased;
+                        _ = readers.cancelled() => Err("Attachment lease ended".into()),
+                        result = async {
+                            download_permit = Some(slots.acquire().await.map_err(|e| e.to_string())?);
+                            fill(file).await
+                        } => result,
+                    }
                 }).await?;
                 drop(download_permit);
                 let bytes = tokio::fs::metadata(&path).await.map_err(|e| e.to_string())?.len();
@@ -241,21 +289,28 @@ impl AttachmentCache {
         }
     }
 
-    fn unpin(state: &mut Retention, id: &str) {
+    fn unpin(state: &mut Retention, id: &str) -> bool {
         let Some(lease) = state.leases.remove(id) else {
-            return;
+            return false;
         };
         state.clock += 1;
         if let Some(entry) = state.entries.get_mut(&lease.key) {
             entry.pins = entry.pins.saturating_sub(1);
+            if entry.pins == 0 {
+                entry.readers.cancel();
+            }
             entry.last_used = state.clock;
         }
+        true
     }
 
-    pub(crate) async fn release(&self, lease_id: &str) {
+    pub(crate) async fn release(&self, lease_id: &str) -> bool {
         let mut state = self.state.lock().await;
-        Self::unpin(&mut state, lease_id);
+        if !Self::unpin(&mut state, lease_id) {
+            return false;
+        }
         self.trim(&mut state).await;
+        true
     }
 
     /// Reserve the source before a background copy is launched. The viewer can
@@ -739,26 +794,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_explicit_release_during_a_fill_does_not_leave_an_unaccounted_file() {
+    async fn last_reader_cancels_a_stalled_fill_and_discards_partial_data() {
         let (dir, cache) = cache(8).await;
         let id = lease();
         let worker_id = id.clone();
         let (started, ready) = oneshot::channel();
-        let (finish, done) = oneshot::channel();
         let worker = cache.clone();
         let pending = tokio::spawn(async move {
             worker
-                .acquire("released", &worker_id, async {
+                .acquire_file("released", &worker_id, |mut file| async move {
+                    std::io::Write::write_all(&mut file, b"partial").unwrap();
                     started.send(()).unwrap();
-                    done.await.unwrap();
-                    Ok((vec![1; 4], "bin"))
+                    std::future::pending().await
                 })
                 .await
         });
         ready.await.unwrap();
-        cache.release(&id).await;
-        finish.send(()).unwrap();
-        assert!(pending.await.unwrap().is_err());
+        assert!(cache.release(&id).await);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), pending).await;
+        assert!(result.unwrap().unwrap().is_err());
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+        assert_eq!(cache.downloads.available_permits(), 4);
+    }
+
+    #[tokio::test]
+    async fn leaving_one_row_keeps_a_shared_download_running() {
+        let (_dir, cache) = cache(8).await;
+        let row = lease();
+        let viewer = lease();
+        let (started, ready) = oneshot::channel();
+        let (finish, done) = oneshot::channel();
+        let first = cache.acquire("shared", &row, async {
+            started.send(()).unwrap();
+            done.await.unwrap();
+            Ok((vec![2; 4], "bin"))
+        });
+        let second = async {
+            ready.await.unwrap();
+            cache
+                .acquire("shared", &viewer, async { panic!("duplicate download") })
+                .await
+        };
+        let leave = async {
+            while !cache.state.lock().await.leases.contains_key(&viewer) {
+                tokio::task::yield_now().await;
+            }
+            assert!(cache.release(&row).await);
+            finish.send(()).unwrap();
+        };
+        let (a, b, ()) = tokio::join!(first, second, leave);
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert!(cache.release(&viewer).await);
     }
 }

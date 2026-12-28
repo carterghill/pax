@@ -294,7 +294,7 @@ export function getMatrixImagePath(request: unknown, leaseId: string, previewEdg
   return invoke<string>("get_matrix_image_path", { request, leaseId, previewEdge });
 }
 
-export function releaseMatrixMedia(leaseId: string): Promise<void> {
+export function releaseMatrixMedia(leaseId: string): Promise<boolean> {
   return invoke("release_matrix_media", { leaseId });
 }
 

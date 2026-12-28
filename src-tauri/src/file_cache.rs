@@ -5,18 +5,30 @@
 //! to callers. Files created here are published atomically.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, Notify};
 
 pub static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn temp_dir() -> PathBuf {
     TEMP_DIR.get().cloned().unwrap_or_else(std::env::temp_dir)
+}
+
+pub(crate) async fn write_bytes(
+    file: std::fs::File,
+    (bytes, ext): (Vec<u8>, &'static str),
+) -> Result<&'static str, String> {
+    let mut file = tokio::fs::File::from_std(file);
+    file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+    file.flush().await.map_err(|e| e.to_string())?;
+    Ok(ext)
 }
 
 /// Filename that holds the MXC → relative-filename mapping, inside the
@@ -182,8 +194,25 @@ impl FileCache {
     pub async fn get_or_load(
         &self,
         key: &str,
-        fetch: impl std::future::Future<Output = Result<(Vec<u8>, &'static str), String>>,
+        fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
     ) -> Result<String, String> {
+        self.get_or_stage(
+            key,
+            |file| async move { write_bytes(file, fetch.await?).await },
+        )
+        .await
+    }
+
+    /// Only the winning loader gets a file. Stage on the same volume, outside
+    /// the publication lock. Dropping the future also removes partial files.
+    pub(crate) async fn get_or_stage<F>(
+        &self,
+        key: &str,
+        fill: impl FnOnce(std::fs::File) -> F,
+    ) -> Result<String, String>
+    where
+        F: Future<Output = Result<&'static str, String>>,
+    {
         let generation = self.generation.load(Ordering::Acquire);
         let key_lock = {
             let mut loads = self.loads.lock().unwrap();
@@ -204,28 +233,20 @@ impl FileCache {
         if let Some(path) = self.get_file(key).await {
             return Ok(path);
         }
-        let (bytes, ext) = fetch.await?;
-        let _io = self.io.lock().await;
-        if generation != self.generation.load(Ordering::Acquire) {
-            return Err("Cache cleared during load".into());
-        }
         let dir = self.dir().unwrap_or_else(temp_dir);
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| e.to_string())?;
+        let (file, staging) = tempfile::NamedTempFile::new_in(&dir)
+            .map_err(|e| e.to_string())?
+            .into_parts();
+        let ext = fill(file).await?;
         let path = dir.join(Self::filename_for_key(key, ext));
-        let staging = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-        tokio::fs::write(&staging, bytes)
-            .await
-            .map_err(|e| e.to_string())?;
+        let _io = self.io.lock().await;
         if generation != self.generation.load(Ordering::Acquire) {
-            let _ = tokio::fs::remove_file(staging).await;
             return Err("Cache cleared during load".into());
         }
-        if let Err(e) = tokio::fs::rename(&staging, &path).await {
-            let _ = tokio::fs::remove_file(staging).await;
-            return Err(e.to_string());
-        }
+        staging.persist(&path).map_err(|e| e.to_string())?;
         let path = path.to_string_lossy().into_owned();
         self.insert(key.to_owned(), path.clone()).await;
         Ok(path)

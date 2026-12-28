@@ -1,14 +1,15 @@
+use std::io::{BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::time::MissedTickBehavior;
-use tokio_util::io::{ReaderStream, SyncIoBridge};
+use tokio_util::io::{ReaderStream, StreamReader, SyncIoBridge};
 
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, RoomMessageEventContent};
@@ -23,8 +24,8 @@ use tauri::{AppHandle, Emitter, State};
 use crate::AppState;
 
 use super::media_protocol::{
-    get_matrix_media_bytes_with_timeout, get_plain_matrix_file_bytes_direct,
-    MATRIX_IMAGE_FULL_FETCH_TIMEOUT, MATRIX_IMAGE_THUMB_FETCH_TIMEOUT,
+    get_matrix_media_bytes_with_timeout, matrix_file_response, MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
+    MATRIX_IMAGE_THUMB_FETCH_TIMEOUT,
 };
 use super::message_display::{mime_to_file_ext, MessageThreadTarget};
 use super::messages::ComposerMentions;
@@ -43,22 +44,29 @@ pub async fn get_matrix_image_path(
         serde_json::from_value(request).map_err(|e| format!("Invalid media request: {e}"))?;
     let edge = preview_edge.map(|size| size.clamp(64, 4096));
     let identity = media_identity(&mut params, edge)?;
+    if let Some(edge) = edge {
+        return state
+            .attachments
+            .acquire(&identity, &lease_id, async {
+                use super::image_preview::{prepare, Target};
+                let (bytes, ext) = fetch_preview(&state, &params).await?;
+                prepare(bytes, ext, Target::LongestEdge(edge)).await
+            })
+            .await;
+    }
     state
         .attachments
-        .acquire(&identity, &lease_id, async {
-            let (bytes, ext) = fetch_matrix_media(&state, &params).await?;
-            match edge {
-                Some(edge) => {
-                    use super::image_preview::{prepare, Target};
-                    prepare(bytes, ext, Target::LongestEdge(edge)).await
-                }
-                None => Ok((bytes, ext)),
-            }
+        .acquire_file(&identity, &lease_id, |file| async {
+            let client = get_client(&state).await?;
+            download_original(&state, &client, &params, file).await
         })
         .await
 }
 
-fn media_identity(params: &mut MediaRequestParameters, edge: Option<u32>) -> Result<String, String> {
+fn media_identity(
+    params: &mut MediaRequestParameters,
+    edge: Option<u32>,
+) -> Result<String, String> {
     // The viewer (and its Save action) receives the same event as the row.
     // Only the row opts into a preview. Always fetch originals for the viewer.
     let Some(edge) = edge else {
@@ -66,8 +74,7 @@ fn media_identity(params: &mut MediaRequestParameters, edge: Option<u32>) -> Res
         return crate::attachments::request_key(params);
     };
     if matches!(params.source, MediaSource::Encrypted(_)) {
-        // The SDK decrypts the original even for thumbnail requests. Use the
-        // full timeout and avoid retrying the same file as a fallback.
+        // Encrypted media must be decrypted locally before resizing.
         params.format = MediaFormat::File;
     } else if let MediaFormat::Thumbnail(settings) = &mut params.format {
         // Keep the existing server size as a floor. Some servers choose the
@@ -86,72 +93,145 @@ fn media_identity(params: &mut MediaRequestParameters, edge: Option<u32>) -> Res
 pub async fn release_matrix_media(
     state: State<'_, Arc<AppState>>,
     lease_id: String,
-) -> Result<(), String> {
-    state.attachments.release(&lease_id).await;
-    Ok(())
+) -> Result<bool, String> {
+    Ok(state.attachments.release(&lease_id).await)
 }
 
-async fn fetch_matrix_media(
+async fn fetch_preview(
     state: &AppState,
     params: &MediaRequestParameters,
 ) -> Result<(Vec<u8>, &'static str), String> {
     let client = get_client(state).await?;
-
-    let first_timeout = match &params.format {
-        MediaFormat::Thumbnail(_) => MATRIX_IMAGE_THUMB_FETCH_TIMEOUT,
-        MediaFormat::File => MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
-    };
-
-    let direct_plain_file = matches!(params.format, MediaFormat::File)
-        && matches!(&params.source, MediaSource::Plain(_));
-
-    let primary_fetch = if direct_plain_file {
-        match get_plain_matrix_file_bytes_direct(state, &client, params, first_timeout).await {
-            Ok(b) => Ok(b),
-            Err(e) => {
-                log::warn!("Direct Matrix media fetch failed; falling back to matrix-sdk: {e}");
-                get_matrix_media_bytes_with_timeout(&client, params, false, first_timeout).await
+    if matches!(params.format, MediaFormat::Thumbnail(_)) {
+        match get_matrix_media_bytes_with_timeout(
+            &client,
+            params,
+            false,
+            MATRIX_IMAGE_THUMB_FETCH_TIMEOUT,
+        )
+        .await
+        {
+            Ok(bytes) => {
+                let ext = mime_to_file_ext(sniff_media_mime(&bytes));
+                return Ok((bytes, ext));
             }
+            Err(e) => log::warn!("Matrix thumbnail unavailable, trying original: {e}"),
         }
-    } else {
-        get_matrix_media_bytes_with_timeout(&client, params, false, first_timeout).await
+    }
+    let original = MediaRequestParameters {
+        source: params.source.clone(),
+        format: MediaFormat::File,
     };
+    // Resizing still needs the compressed image. Reuse an SDK fallback
+    // buffer directly, or stream only the plaintext into a new one.
+    match fetch_original(state, &client, &original).await? {
+        Original::Stream(response) => stream_original(response, &original.source, Vec::new()).await,
+        Original::Buffered(bytes, ext) => Ok((bytes, ext)),
+    }
+}
 
-    let bytes = match primary_fetch {
-        Ok(b) => b,
+const DOWNLOAD_CHUNK: usize = 64 * 1024;
+
+enum Original {
+    Stream(reqwest::Response),
+    Buffered(Vec<u8>, &'static str),
+}
+
+pub(super) async fn download_original(
+    state: &AppState,
+    client: &Client,
+    params: &MediaRequestParameters,
+    file: std::fs::File,
+) -> Result<&'static str, String> {
+    match fetch_original(state, client, params).await? {
+        Original::Stream(response) => {
+            let writer = BufWriter::with_capacity(DOWNLOAD_CHUNK, file);
+            let (_, ext) = stream_original(response, &params.source, writer).await?;
+            Ok(ext)
+        }
+        Original::Buffered(bytes, ext) => crate::file_cache::write_bytes(file, (bytes, ext)).await,
+    }
+}
+
+async fn fetch_original(
+    state: &AppState,
+    client: &Client,
+    params: &MediaRequestParameters,
+) -> Result<Original, String> {
+    let response =
+        matrix_file_response(state, client, params, MATRIX_IMAGE_FULL_FETCH_TIMEOUT).await;
+    match response {
+        Ok(response) => Ok(Original::Stream(response)),
         Err(e) => {
-            if matches!(&params.format, MediaFormat::Thumbnail(_)) {
-                let fallback = MediaRequestParameters {
-                    source: params.source.clone(),
-                    format: MediaFormat::File,
-                };
-                match get_matrix_media_bytes_with_timeout(
-                    &client,
-                    &fallback,
-                    false,
-                    MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
-                )
-                .await
-                {
-                    Ok(b) => b,
-                    Err(e2) => {
-                        let msg = format!("Thumbnail failed: {} | Full image failed: {}", e, e2);
-                        log::warn!("Matrix image: {msg}");
-                        return Err(msg);
-                    }
-                }
-            } else {
-                let msg = format!("Failed to load attachment: {e}");
-                log::warn!("Matrix media: {msg}");
-                return Err(msg);
-            }
+            // Keep the SDK's endpoint negotiation and auth refresh for servers
+            // the direct client cannot reach. Never retry a failed integrity check.
+            log::warn!("Direct Matrix download unavailable, trying SDK: {e}");
+            let bytes = get_matrix_media_bytes_with_timeout(
+                client,
+                params,
+                false,
+                MATRIX_IMAGE_FULL_FETCH_TIMEOUT,
+            )
+            .await?;
+            let ext = mime_to_file_ext(sniff_media_mime(&bytes));
+            Ok(Original::Buffered(bytes, ext))
         }
+    }
+}
+
+async fn stream_original<W: Write + Send + 'static>(
+    response: reqwest::Response,
+    source: &MediaSource,
+    output: W,
+) -> Result<(W, &'static str), String> {
+    let encryption = match source {
+        MediaSource::Plain(_) => None,
+        MediaSource::Encrypted(file) => Some(file.as_ref().clone().into()),
     };
+    // Dropping the acquisition (including at sign-out) must wake a worker
+    // waiting on a stalled network read. A detached result cannot be published.
+    let (_cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let chunks = response
+        .bytes_stream()
+        .map_err(std::io::Error::other)
+        .take_until(cancelled);
+    let mut input = SyncIoBridge::new(StreamReader::new(Box::pin(chunks)));
+    tokio::task::spawn_blocking(move || {
+        if let Some(info) = encryption {
+            let reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut input, info)
+                .map_err(|e| e.to_string())?;
+            copy_media(reader, output)
+        } else {
+            copy_media(input, output)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    let mime = sniff_media_mime(&bytes);
-    let ext = mime_to_file_ext(mime);
-
-    Ok((bytes, ext))
+fn copy_media<W: Write>(mut reader: impl Read, mut output: W) -> Result<(W, &'static str), String> {
+    let mut buffer = vec![0; DOWNLOAD_CHUNK];
+    let mut prefix = [0; 12];
+    let mut filled = 0;
+    // Read through EOF even when Content-Length is known. The Matrix SDK
+    // verifies the encrypted attachment hash on that final read.
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|e| format!("Attachment read failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let take = n.min(prefix.len() - filled);
+        prefix[filled..filled + take].copy_from_slice(&buffer[..take]);
+        filled += take;
+        output.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+    }
+    output.flush().map_err(|e| e.to_string())?;
+    Ok((
+        output,
+        mime_to_file_ext(sniff_media_mime(&prefix[..filled])),
+    ))
 }
 
 /// Explicit cache clearing retires active files and removes unused ones.

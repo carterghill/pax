@@ -45,6 +45,35 @@ test("StrictMode cleanup before acquisition starts avoids unnecessary requests",
   assert.equal(requests, 0); assert.equal(releases, 0);
 });
 
+test("pending downloads cancel immediately and retry only if release overtook acquisition", async () => {
+  for (const scenario of ["cancelled", "early", "late"]) {
+    const pending = deferred();
+    const ack = deferred();
+    let attempts = 0;
+    const lease = new AttachmentLease("job", {}, {
+      acquire: () => pending.promise,
+      cancelPending: true,
+      release: async () => ++attempts === 1 ? ack.promise : true,
+    });
+    await tick();
+    lease.dispose();
+    await tick();
+    assert.equal(attempts, 1);
+    if (scenario !== "late") ack.resolve(scenario === "cancelled");
+    await tick();
+    if (scenario === "cancelled") {
+      pending.reject(new Error("cancelled"));
+      await assert.rejects(lease.path, /cancelled/);
+    } else {
+      pending.resolve("/cache/file");
+      await lease.path;
+    }
+    if (scenario === "late") ack.resolve(false);
+    await tick();
+    assert.equal(attempts, scenario === "cancelled" ? 1 : 2);
+  }
+});
+
 test("a failed acquisition releases its backend reservation even if the view stays mounted", async () => {
   let releases = 0;
   const lease = new AttachmentLease("failed", {}, {

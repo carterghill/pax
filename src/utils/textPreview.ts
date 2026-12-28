@@ -1,6 +1,44 @@
 /** Max raw bytes loaded into the viewer (UTF-8 decoded after). */
 export const TEXT_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 
+// The asset protocol builds its entire response in Rust. Request small ranges
+// and read one extra byte to distinguish an exact fit from a truncated preview.
+export async function readTextPreview(url: string, local: boolean, signal: AbortSignal) {
+  const limit = TEXT_PREVIEW_MAX_BYTES + 1;
+  const step = 512 * 1024;
+  let bytes = new Uint8Array(0);
+  let size = 0;
+  while (size < limit) {
+    const start = size;
+    const end = Math.min(start + step, limit) - 1;
+    const headers = local ? { Range: `bytes=${start}-${end}` } : undefined;
+    const res = await fetch(url, { signal, headers });
+    if (local && res.status === 416) break; // Empty file or exactly at EOF.
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.body) break;
+    const reader = res.body.getReader();
+    try {
+      while (size < limit) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const part = value.subarray(0, TEXT_PREVIEW_MAX_BYTES - size);
+        if (bytes.length < size + part.length) {
+          const grown = new Uint8Array(size === 0 ? part.length : TEXT_PREVIEW_MAX_BYTES);
+          grown.set(bytes);
+          bytes = grown;
+        }
+        bytes.set(part, size);
+        if (value.length > part.length) return { bytes, truncated: true };
+        size += part.length;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    if (!local || res.status !== 206 || size <= end) break;
+  }
+  return { bytes: bytes.subarray(0, size), truncated: false };
+}
+
 export function bufferLooksBinary(buf: Uint8Array, scanLen = 65536): boolean {
   const n = Math.min(buf.length, scanLen);
   for (let i = 0; i < n; i++) {
