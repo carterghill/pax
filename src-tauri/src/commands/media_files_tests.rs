@@ -12,6 +12,54 @@ const UPLOAD: &str = "/_matrix/media/v3/upload";
 const URI: &str = "mxc://example.org/attachment";
 const ENCRYPTION: &str = "/_matrix/client/v3/rooms/!test:example.org/state/m.room.encryption/";
 
+#[tokio::test]
+async fn viewer_previews_are_separate_from_the_pinned_original() {
+    use avatar_image::{DynamicImage, GenericImageView, ImageFormat};
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Arc::new(crate::attachments::AttachmentCache::new(16 * 1024 * 1024));
+    cache.init(dir.path().join("attachments")).await.unwrap();
+    cache.start_session();
+    let lease = || uuid::Uuid::new_v4().to_string();
+    let mut output = std::io::Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(1600, 1200)
+        .write_to(&mut output, ImageFormat::Jpeg)
+        .unwrap();
+    let bytes = output.into_inner();
+    let other = dir.path().join("other.jpg");
+    std::fs::write(&other, &bytes).unwrap();
+    assert!(acquire_viewer_preview(&cache, other, 640, &lease())
+        .await
+        .is_err());
+
+    let original_id = lease();
+    let path = cache
+        .acquire("original", &original_id, async {
+            Ok((bytes.clone(), "jpg"))
+        })
+        .await
+        .unwrap();
+    let preview_id = lease();
+    let preview = acquire_viewer_preview(&cache, path.clone().into(), 640, &preview_id)
+        .await
+        .unwrap();
+    assert_ne!(preview, path);
+    assert_eq!(
+        avatar_image::open(&preview).unwrap().dimensions(),
+        (640, 480)
+    );
+    assert!(
+        acquire_viewer_preview(&cache, path.clone().into(), 2048, &lease())
+            .await
+            .is_err()
+    );
+    cache.release(&preview_id).await;
+    cache.clear_unused().await;
+    assert!(!std::path::Path::new(&preview).exists());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    cache.release(&original_id).await;
+    assert!(!std::path::Path::new(&path).exists());
+}
+
 fn response(chunks: Vec<std::io::Result<Bytes>>) -> reqwest::Response {
     let stream = futures_util::stream::iter(chunks);
     tauri::http::Response::new(reqwest::Body::wrap_stream(stream)).into()

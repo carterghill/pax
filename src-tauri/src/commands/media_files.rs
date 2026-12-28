@@ -63,6 +63,42 @@ pub async fn get_matrix_image_path(
         .await
 }
 
+/// The viewer already owns an original for zoom and saving. Derive a
+/// display copy from that exact attachment without fetching the MXC again.
+#[tauri::command]
+pub async fn get_viewer_image_preview(
+    state: State<'_, Arc<AppState>>,
+    source_path: PathBuf,
+    pixels: u32,
+    lease_id: String,
+) -> Result<String, String> {
+    acquire_viewer_preview(&state.attachments, source_path, pixels, &lease_id).await
+}
+
+async fn acquire_viewer_preview(
+    cache: &Arc<crate::attachments::AttachmentCache>,
+    source: PathBuf,
+    pixels: u32,
+    lease: &str,
+) -> Result<String, String> {
+    let _pin = cache
+        .pin_path(&source)
+        .await?
+        .ok_or("Unknown viewer attachment")?;
+    let edge = pixels.clamp(64, 4096);
+    let id = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        source.as_os_str().as_encoded_bytes(),
+    );
+    cache
+        .acquire(
+            &format!("viewer:{edge}:{id}"),
+            lease,
+            super::image_preview::viewer_preview(source, edge),
+        )
+        .await
+}
+
 fn media_identity(
     params: &mut MediaRequestParameters,
     edge: Option<u32>,

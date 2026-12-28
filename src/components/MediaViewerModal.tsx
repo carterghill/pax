@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { acquireMatrixMedia } from "../features/chat/media";
+import { acquireViewerImage, viewerPixels } from "../features/chat/messages/viewerImage";
 import { useRoomDownloads } from "../context/RoomDownloadsContext";
 import { inferMediaViewerKind, type MediaViewerKind } from "../utils/mediaViewer";
 import {
@@ -477,19 +478,11 @@ export default function MediaViewerModal({
               transition: "transform 0.08s ease-out",
             }}
           >
-            <img
-              src={fileUrl}
-              alt=""
-              style={{
-                maxWidth: "min(100%, 92vw)",
-                maxHeight: "85vh",
-                width: "auto",
-                height: "auto",
-                objectFit: "contain",
-                borderRadius: spacing.unit,
-                boxShadow: "0 8px 40px rgba(0,0,0,0.35)",
-                display: "block",
-              }}
+            <ViewerImage
+              key={fileUrl}
+              original={fileUrl}
+              sourcePath={sourceDiskPath}
+              zoom={zoom}
             />
           </div>
         </div>
@@ -598,6 +591,78 @@ export default function MediaViewerModal({
       {toolbar}
       <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>{body}</div>
     </Dialog>
+  );
+}
+
+function currentViewerPixels() {
+  return viewerPixels(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+}
+
+// Keep the original URL and download lease in the parent. Only the displayed
+// image changes, so zoom, scroll position and the save target survive the swap.
+function ViewerImage({ original, sourcePath, zoom }: {
+  original: string;
+  sourcePath: string | null;
+  zoom: number;
+}) {
+  const { spacing, palette } = useTheme();
+  const [pixels] = useState(currentViewerPixels);
+  const [preview, setPreview] = useState<string>();
+  const [fullSize, setFullSize] = useState(false);
+
+  // Once upgraded, keep the original until the viewer closes. Going back
+  // through 100% should never decode another copy.
+  useEffect(() => {
+    if (zoom > 1) setFullSize(true);
+  }, [zoom]);
+
+  useEffect(() => {
+    if (fullSize) return;
+    const lease = acquireViewerImage(original, sourcePath, pixels);
+    if (!lease) {
+      setFullSize(true);
+      return;
+    }
+    let active = true;
+    void lease.path.then((path) => {
+      if (active) setPreview(convertFileSrc(path));
+    }).catch(() => {
+      if (active) setFullSize(true);
+    });
+    // Moving the window between monitors can change density without
+    // changing the viewport's CSS dimensions.
+    const density = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const checkSize = () => {
+      if (currentViewerPixels() > pixels) setFullSize(true);
+    };
+    window.addEventListener("resize", checkSize);
+    density.addEventListener("change", checkSize);
+    return () => {
+      active = false;
+      window.removeEventListener("resize", checkSize);
+      density.removeEventListener("change", checkSize);
+      lease.dispose();
+    };
+  }, [fullSize, original, sourcePath, pixels]);
+
+  const src = fullSize ? original : preview;
+  if (!src) return <div style={{ padding: spacing.unit * 6, color: palette.textSecondary }}>Loading…</div>;
+  return (
+    <img
+      src={src}
+      alt=""
+      onError={() => setFullSize(true)}
+      style={{
+        maxWidth: "min(100%, 92vw)",
+        maxHeight: "85vh",
+        width: "auto",
+        height: "auto",
+        objectFit: "contain",
+        borderRadius: spacing.unit,
+        boxShadow: "0 8px 40px rgba(0,0,0,0.35)",
+        display: "block",
+      }}
+    />
   );
 }
 

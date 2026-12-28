@@ -608,6 +608,7 @@ pub fn run() {
             commands::ignored_users::get_ignored_users,
             commands::ignored_users::set_user_ignored,
             commands::media_files::get_matrix_image_path,
+            commands::media_files::get_viewer_image_preview,
             #[cfg(target_os = "linux")]
             commands::media_compat::get_compatible_video_path,
             commands::media_files::release_matrix_media,

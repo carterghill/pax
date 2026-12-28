@@ -1,6 +1,7 @@
-//! Only chat previews pass through this module. Inspect the bytes after
+//! Chat and viewer previews share a decode budget. Inspect the bytes after
 //! decryption or thumbnail fallback, since either can return the original.
-use std::io::Cursor;
+use std::io::{BufRead, BufReader, Cursor, Read, Seek};
+use std::path::PathBuf;
 
 use avatar_image::{
     codecs::{
@@ -72,14 +73,36 @@ pub(super) async fn prepare(
     .map_err(|e| format!("Image preview worker failed: {e}"))
 }
 
+/// Read the verified, leased original directly from disk. A small image,
+/// animation or unsupported format should use that same file in the viewer.
+pub(super) async fn viewer_preview(
+    path: PathBuf,
+    edge: u32,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let slot = RESIZE
+        .acquire()
+        .await
+        .expect("preview semaphore stays open");
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let input = BufReader::new(std::fs::File::open(&path).map_err(|e| e.to_string())?);
+        thumbnail_from(input, ext, edge)
+            .map(|png| (png, "png"))
+            .ok_or_else(|| "Use original image".to_string())
+    })
+    .await
+    .map_err(|e| format!("Viewer preview worker failed: {e}"))?
+}
+
 struct Decoded {
     image: DynamicImage,
     orientation: Orientation,
     profile: Option<Vec<u8>>,
 }
 
-fn photo(bytes: &[u8], edge: u32) -> Option<Decoded> {
-    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+fn photo(input: impl Read, edge: u32) -> Option<Decoded> {
+    let mut decoder = jpeg_decoder::Decoder::new(input);
     decoder.set_max_decoding_buffer_size(MAX_DECODE as usize);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
@@ -104,8 +127,7 @@ fn photo(bytes: &[u8], edge: u32) -> Option<Decoded> {
     })
 }
 
-fn still(bytes: &[u8], ext: &str, edge: u32) -> Option<Decoded> {
-    let input = Cursor::new(bytes);
+fn still(input: impl BufRead + Seek, ext: &str, edge: u32) -> Option<Decoded> {
     let mut decoder: Box<dyn ImageDecoder + '_> = match ext {
         "png" => {
             let png = PngDecoder::new(input).ok()?;
@@ -157,13 +179,17 @@ fn adjust_alpha(image: &mut DynamicImage, premultiply: bool) {
 }
 
 fn thumbnail(bytes: &[u8], ext: &str, edge: u32) -> Option<Vec<u8>> {
+    thumbnail_from(Cursor::new(bytes), ext, edge)
+}
+
+fn thumbnail_from(input: impl BufRead + Seek, ext: &str, edge: u32) -> Option<Vec<u8>> {
     let Decoded {
         mut image,
         orientation,
         profile,
     } = match ext {
-        "jpg" => photo(bytes, edge)?,
-        _ => still(bytes, ext, edge)?,
+        "jpg" => photo(input, edge)?,
+        _ => still(input, ext, edge)?,
     };
     let mut preview = if image.width().max(image.height()) <= edge {
         image
@@ -225,7 +251,7 @@ mod tests {
             ])
             .unwrap();
         encoder.encode_image(&RgbImage::new(1024, 768)).unwrap();
-        let scaled = photo(&bytes, 192).unwrap();
+        let scaled = photo(bytes.as_slice(), 192).unwrap();
         assert_eq!(scaled.image.dimensions(), (256, 192));
         let preview = thumbnail(&bytes, "jpg", 192).unwrap();
         assert_eq!(

@@ -299,6 +299,7 @@ pub enum PreviewKind {
     Poster,
     Link,
     Direct,
+    Viewer,
 }
 
 impl PreviewKind {
@@ -308,7 +309,7 @@ impl PreviewKind {
             Self::Article => (IMAGE_LIMIT, 512),
             Self::Cover | Self::Poster => (IMAGE_LIMIT, 2048),
             Self::Link => (LINK_IMAGE_LIMIT, 1536),
-            Self::Direct => (LINK_IMAGE_LIMIT, 4096),
+            Self::Direct | Self::Viewer => (LINK_IMAGE_LIMIT, 4096),
         };
         (limit, pixels.clamp(64, max_edge))
     }
@@ -395,6 +396,7 @@ mod tests {
         assert_eq!(PreviewKind::Icon.bounds(u32::MAX), (IMAGE_LIMIT, 192));
         assert_eq!(PreviewKind::Article.bounds(0), (IMAGE_LIMIT, 64));
         assert_eq!(PreviewKind::Direct.bounds(8192), (LINK_IMAGE_LIMIT, 4096));
+        assert_eq!(PreviewKind::Viewer.bounds(8192), (LINK_IMAGE_LIMIT, 4096));
 
         let mut png = std::io::Cursor::new(Vec::new());
         avatar_image::DynamicImage::new_rgba8(1024, 512)
