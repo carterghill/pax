@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Loader2 } from "lucide-react";
 import { formatInvokeErr } from "../features/chat/formatInvokeErr";
 import { acquireMatrixMedia } from "../features/chat/media";
+import { useMediaLifecycle } from "../features/chat/messages/useMediaLifecycle";
 import { plainVideoStreamUrl } from "../features/chat/videoStreamUrl";
 import { useTheme } from "../theme/ThemeContext";
 import { inlineMediaAspectBoxStyle } from "../utils/inlineMediaLayout";
@@ -17,6 +18,7 @@ const MATRIX_MEDIA_URL_PREFIX = navigator.userAgent.includes("Windows")
 
 interface MessageMatrixVideoProps {
   request: unknown;
+  thumbnailRequest?: unknown;
   metaWidth?: number;
   metaHeight?: number;
   mimeType?: string | null;
@@ -28,42 +30,61 @@ export default function MessageMatrixVideo({ request, ...props }: MessageMatrixV
   return <MatrixVideoPlayer key={requestKey} requestKey={requestKey} streamUrl={streamUrl} {...props} />;
 }
 
+// A native poster doesn't emit an error event on the video. Check the
+// image separately so a missing or invalid still falls back to the first frame.
+function useVideoPoster(request: unknown, active: boolean) {
+  const key = request ? JSON.stringify(request) : "";
+  const [poster, setPoster] = useState<string | null>();
+  useEffect(() => {
+    setPoster(undefined);
+    if (!active || !key) return;
+    // A 16:9 player capped at 480px tall fits in 896px, rounded to 64px.
+    const edge = Math.min(2048, Math.ceil(896 * (window.devicePixelRatio || 1)));
+    const lease = acquireMatrixMedia(JSON.parse(key), edge);
+    const image = new Image();
+    let cancelled = false;
+    image.onload = () => setPoster(image.src);
+    image.onerror = () => {
+      lease.dispose();
+      setPoster(null);
+    };
+    void lease.path.then((path) => {
+      if (!cancelled) image.src = convertFileSrc(path);
+    }).catch(() => {
+      if (!cancelled) setPoster(null);
+    });
+    return () => {
+      cancelled = true;
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+      lease.dispose();
+    };
+  }, [active, key]);
+  return key ? poster : null;
+}
+
 function MatrixVideoPlayer({
   requestKey,
   streamUrl,
+  thumbnailRequest,
   metaWidth,
   metaHeight,
 }: Omit<MessageMatrixVideoProps, "request"> & { requestKey: string; streamUrl: string | null }) {
   const { palette, typography, spacing } = useTheme();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const [visible, setVisible] = useState(streamUrl !== null);
+  const { container, active, attach } = useMediaLifecycle();
   const [localSrc, setLocalSrc] = useState<string | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const poster = useVideoPoster(thumbnailRequest, active && !errorDetail);
+  const playRequested = useRef(false);
   const [useCompat, setUseCompat] = useState(false);
   const [ready, setReady] = useState(false);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
 
-  // Start full-file downloads when their timeline rows come into view.
   useEffect(() => {
-    if (visible) return;
-    const container = containerRef.current;
-    if (!container || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        observer.disconnect();
-        setVisible(true);
-      }
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [visible]);
-
-  useEffect(() => {
-    if (streamUrl || !visible || errorDetail) return;
+    setLocalSrc(null);
+    setReady(false);
+    if (!active) playRequested.current = false;
+    if (streamUrl || !active || errorDetail) return;
 
     let request: unknown;
     try {
@@ -89,20 +110,18 @@ function MatrixVideoPlayer({
       cancelled = true;
       media?.dispose();
     };
-  }, [requestKey, streamUrl, visible, errorDetail]);
+  }, [requestKey, streamUrl, active, errorDetail]);
 
   const src = streamUrl ? (useCompat ? `${streamUrl}&compat=1` : streamUrl) : localSrc;
 
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !src || errorDetail) return;
-    video.src = src;
-    return () => {
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-    };
-  }, [src, errorDetail]);
+  const bind = useCallback((video: HTMLVideoElement | null) => {
+    if (!video || !src) return;
+    const detach = attach(video, src);
+    // With a poster, WebKitGTK may only discover an unsupported codec
+    // on the first Play. Carry that request over to the converted stream.
+    if (useCompat && playRequested.current) void video.play().catch(() => {});
+    return detach;
+  }, [attach, src, useCompat]);
 
   if (errorDetail || !requestKey) {
     return (
@@ -128,11 +147,11 @@ function MatrixVideoPlayer({
     dimensions?.height ?? metaHeight ?? 0,
     INLINE_VIDEO_MAX_HEIGHT,
   ) ?? inlineMediaAspectBoxStyle(640, 360, INLINE_VIDEO_MAX_HEIGHT);
-  const loading = !src || ((IS_MACOS || useCompat) && !ready);
+  const loading = active && (!src || ((IS_MACOS || useCompat) && !ready && poster === null));
 
   return (
     <div
-      ref={containerRef}
+      ref={container}
       style={{
         ...frameStyle,
         position: "relative",
@@ -141,12 +160,13 @@ function MatrixVideoPlayer({
         backgroundColor: palette.bgTertiary,
       }}
     >
-      {src && (
+      {active && src && (
         <video
-          ref={videoRef}
+          ref={bind}
           controls={!loading}
           playsInline
-          preload={IS_MACOS ? "auto" : "metadata"}
+          poster={poster ?? undefined}
+          preload={poster !== null ? "none" : IS_MACOS ? "auto" : "metadata"}
           style={{
             position: "absolute",
             inset: 0,
@@ -164,6 +184,10 @@ function MatrixVideoPlayer({
           }}
           onLoadedData={() => setReady(true)}
           onCanPlay={() => setReady(true)}
+          onPlay={() => { playRequested.current = true; }}
+          onPause={({ currentTarget }) => {
+            if (!currentTarget.error) playRequested.current = false;
+          }}
           onError={({ currentTarget: video }) => {
             console.warn("[matrix video] playback failed", video.error?.code);
             if (streamUrl && HAS_COMPAT_ROUTE && !useCompat) {
@@ -177,7 +201,7 @@ function MatrixVideoPlayer({
       )}
       {loading && (
         <div
-          aria-busy={visible}
+          aria-busy
           aria-label={useCompat ? "Preparing video" : "Loading video"}
           style={{
             position: "absolute",
@@ -191,14 +215,12 @@ function MatrixVideoPlayer({
             color: palette.textSecondary,
           }}
         >
-          {visible && (
-            <Loader2
-              size={22}
-              strokeWidth={2}
-              style={{ animation: "spin 0.9s linear infinite" }}
-              aria-hidden
-            />
-          )}
+          <Loader2
+            size={22}
+            strokeWidth={2}
+            style={{ animation: "spin 0.9s linear infinite" }}
+            aria-hidden
+          />
           {useCompat && <span style={{ fontSize: typography.fontSizeSmall }}>Preparing video…</span>}
         </div>
       )}

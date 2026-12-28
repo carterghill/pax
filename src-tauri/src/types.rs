@@ -214,6 +214,8 @@ pub struct MessageInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_media_request: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_thumbnail_request: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub video_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_height: Option<u32>,
@@ -385,6 +387,7 @@ pub struct MessageDisplayExtract {
     pub mentions_room: bool,
     pub image_media_request: Option<serde_json::Value>,
     pub video_media_request: Option<serde_json::Value>,
+    pub video_thumbnail_request: Option<serde_json::Value>,
     pub file_media_request: Option<serde_json::Value>,
     pub file_mime: Option<String>,
     pub file_display_name: Option<String>,

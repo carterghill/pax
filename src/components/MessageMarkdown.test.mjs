@@ -385,7 +385,7 @@ test("choices survive a full or cleared webview store and rapid toggles", async 
 test("reopened audio, video and sticker previews respect both saved choices", (t) => {
   installStorage(t);
   for (const [fields, hidden] of [
-    [{ videoMediaRequest: attachment }, /Show video preview/],
+    [{ videoMediaRequest: attachment, videoThumbnailRequest: { source: { url: "mxc://test/still" } } }, /Show video preview/],
     [{ fileMediaRequest: attachment, fileMime: "audio/ogg" }, /Show audio preview/],
     [{ imageMediaRequest: attachment, sticker: true }, /Show sticker/],
   ]) {
@@ -393,7 +393,9 @@ test("reopened audio, video and sticker previews respect both saved choices", (t
     const message = { eventId, body: "", imageMediaRequest: undefined, ...fields };
     const item = attachmentPreviewItem(eventId, attachment);
     renderMessage({ message }).choices.setOverride(oldId, item, false);
-    assert.match(renderMessage({ message }).html, hidden);
+    const hiddenHtml = renderMessage({ message }).html;
+    assert.match(hiddenHtml, hidden);
+    assert.doesNotMatch(hiddenHtml, /<video|<audio|mxc:\/\/test\/still/);
     renderMessage({ message }).choices.setOverride(oldId, item, true);
     assert.match(renderMessage({ message, global: "off" }).html, /Hide preview/);
   }

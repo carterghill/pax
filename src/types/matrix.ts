@@ -164,6 +164,7 @@ export interface Message {
   imageBlurhash?: string;
   /** Matrix `m.video` payload: serialized `MediaRequestParameters` for authenticated download. */
   videoMediaRequest?: unknown;
+  videoThumbnailRequest?: unknown;
   videoWidth?: number;
   videoHeight?: number;
   /** Matrix `m.file`: serialized `MediaRequestParameters` for authenticated download. */
@@ -200,6 +201,7 @@ export interface MessageDisplay {
   imageHeight?: number | null;
   imageBlurhash?: string | null;
   videoMediaRequest?: unknown;
+  videoThumbnailRequest?: unknown;
   videoWidth?: number | null;
   videoHeight?: number | null;
   fileMediaRequest?: unknown;

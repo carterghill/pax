@@ -15,6 +15,7 @@ function display(source: MessageDisplay) {
     imageHeight: source.imageHeight ?? undefined,
     imageBlurhash: source.imageBlurhash ?? undefined,
     videoMediaRequest: source.videoMediaRequest ?? undefined,
+    videoThumbnailRequest: source.videoThumbnailRequest ?? undefined,
     videoWidth: source.videoWidth ?? undefined,
     videoHeight: source.videoHeight ?? undefined,
     fileMediaRequest: source.fileMediaRequest ?? undefined,

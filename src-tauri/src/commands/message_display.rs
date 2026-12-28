@@ -4,6 +4,7 @@ use matrix_sdk::ruma::events::room::member::{MembershipChange, OriginalSyncRoomM
 use matrix_sdk::ruma::events::room::message::{MessageFormat, Relation};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::{OwnedEventId, UInt};
 
 pub(super) use crate::types::MessageDisplayExtract;
@@ -207,6 +208,13 @@ fn body_for_unhandled_room_message(
     )
 }
 
+fn media_uri(source: &MediaSource) -> &str {
+    match source {
+        MediaSource::Plain(uri) => uri.as_str(),
+        MediaSource::Encrypted(file) => file.url.as_str(),
+    }
+}
+
 pub(super) fn extract_message_display(
     content: &matrix_sdk::ruma::events::room::message::RoomMessageEventContent,
 ) -> MessageDisplayExtract {
@@ -260,16 +268,30 @@ pub(super) fn extract_message_display(
                 format: MediaFormat::File,
             };
             let json = serde_json::to_value(&req).ok();
-            let (video_width, video_height) = vid
-                .info
-                .as_deref()
+            let info = vid.info.as_deref();
+            // The thumbnail is a separate attachment with its own optional
+            // encryption descriptor. Never use the movie itself as a poster.
+            let video_thumbnail_request = info
+                .and_then(|info| info.thumbnail_source.as_ref())
+                .filter(|source| media_uri(source) != media_uri(&vid.source))
+                .and_then(|source| {
+                    serde_json::to_value(MediaRequestParameters {
+                        source: source.clone(),
+                        format: MediaFormat::File,
+                    })
+                    .ok()
+                });
+            let (video_width, video_height) = info
                 .map(|info| matrix_media_width_height(info.width, info.height))
                 .unwrap_or((None, None));
             MessageDisplayExtract {
                 body,
                 video_media_request: json,
+                video_thumbnail_request,
                 video_width,
                 video_height,
+                file_mime: info.and_then(|info| info.mimetype.clone()),
+                file_display_name: Some(vid.filename().to_owned()),
                 ..Default::default()
             }
         }
@@ -400,6 +422,40 @@ pub(super) fn mime_to_file_ext(mime: &str) -> &'static str {
         "application/pdf" => "pdf",
         _ => "bin",
     }
+}
+
+#[cfg(test)]
+#[test]
+fn video_posters_preserve_their_own_media_source_and_never_alias_the_movie() {
+    let mut event = serde_json::json!({
+        "msgtype": "m.video", "body": "clip.webm", "url": "mxc://example.org/movie",
+        "info": {"w": 1280, "h": 720, "mimetype": "video/webm"}
+    });
+    let display = |value: &serde_json::Value| {
+        extract_message_display(&serde_json::from_value(value.clone()).unwrap())
+    };
+    assert!(display(&event).video_thumbnail_request.is_none());
+    event["info"]["thumbnail_url"] = event["url"].clone();
+    assert!(display(&event).video_thumbnail_request.is_none());
+    event["info"]["thumbnail_url"] = serde_json::json!("mxc://example.org/still");
+    let video = display(&event);
+    assert_eq!(video.video_width, Some(1280));
+    assert_eq!(video.video_height, Some(720));
+    assert_eq!(video.file_mime.as_deref(), Some("video/webm"));
+    assert_eq!(video.video_media_request.unwrap()["source"]["url"], event["url"]);
+    let poster = video.video_thumbnail_request.unwrap();
+    assert_eq!(poster["source"]["url"], "mxc://example.org/still");
+    assert_eq!(poster["format"], "File");
+
+    event["info"].as_object_mut().unwrap().remove("thumbnail_url");
+    event["info"]["thumbnail_file"] = serde_json::json!({
+        "url":"mxc://example.org/private", "v":"v2", "iv":"AAAAAAAAAAAAAAAAAAAAAA",
+        "key":{"kty":"oct", "alg":"A256CTR", "key_ops":["decrypt", "encrypt"], "ext":true, "k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+        "hashes":{"sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+    });
+    let private = display(&event).video_thumbnail_request.unwrap();
+    assert_eq!(private["source"]["file"], event["info"]["thumbnail_file"]);
+    assert!(private["source"].get("url").is_none());
 }
 
 #[cfg(test)]

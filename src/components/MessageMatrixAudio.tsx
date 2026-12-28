@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { acquireMatrixMedia } from "../features/chat/media";
+import { useMediaLifecycle } from "../features/chat/messages/useMediaLifecycle";
 import { useTheme } from "../theme/ThemeContext";
 
 const IS_LINUX_DESKTOP =
   navigator.userAgent.includes("Linux") && !navigator.userAgent.includes("Android");
+// Reserve WebView2's native audio control height before the file arrives.
+const MIN_HEIGHT = navigator.userAgent.includes("Windows") ? 54 : 40;
 
 export default function MessageMatrixAudio({ request, fileName }: { request: unknown; fileName: string }) {
   const requestKey = JSON.stringify(request);
@@ -13,28 +16,20 @@ export default function MessageMatrixAudio({ request, fileName }: { request: unk
 
 function AudioPlayer({ requestKey, fileName }: { requestKey: string; fileName: string }) {
   const { palette, typography } = useTheme();
-  const container = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
+  const { container, active, attach } = useMediaLifecycle();
   const [src, setSrc] = useState<string>();
   const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
-    const node = container.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      setVisible(true);
-      observer.disconnect();
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+  const bind = useCallback((audio: HTMLAudioElement | null) => {
+    if (!audio || !src) return;
+    // Keep the platform control height after releasing the player.
+    if (container.current) container.current.style.minHeight = Math.max(MIN_HEIGHT, audio.offsetHeight) + "px";
+    return attach(audio, src);
+  }, [attach, container, src]);
 
   useEffect(() => {
-    if (!visible) return;
+    setSrc(undefined);
+    if (!active || failed) return;
     const media = acquireMatrixMedia(JSON.parse(requestKey));
     const controller = new AbortController();
     let objectUrl: string | undefined;
@@ -62,13 +57,13 @@ function AudioPlayer({ requestKey, fileName }: { requestKey: string; fileName: s
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       media.dispose();
     };
-  }, [requestKey, visible]);
+  }, [requestKey, active, failed]);
 
   return (
-    <div ref={container} style={{ minHeight: 40, display: "flex", alignItems: "center" }}>
-      {src && !failed ? (
+    <div ref={container} style={{ minHeight: MIN_HEIGHT, display: "flex", alignItems: "center" }}>
+      {active && src && !failed ? (
         <audio
-          src={src}
+          ref={bind}
           controls
           preload="metadata"
           aria-label={`Play ${fileName}`}
@@ -77,7 +72,7 @@ function AudioPlayer({ requestKey, fileName }: { requestKey: string; fileName: s
         />
       ) : (
         <span style={{ color: palette.textSecondary, fontSize: typography.fontSizeSmall }}>
-          {failed ? "Could not play audio" : "Loading audio…"}
+          {failed ? "Could not play audio" : active ? "Loading audio…" : null}
         </span>
       )}
     </div>

@@ -299,6 +299,7 @@ function MessageBody({
       <div>
         <MessageMatrixVideo
           request={msg.videoMediaRequest}
+          thumbnailRequest={msg.videoThumbnailRequest}
           metaWidth={msg.videoWidth}
           metaHeight={msg.videoHeight}
           mimeType={msg.fileMime}

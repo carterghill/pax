@@ -388,16 +388,20 @@ test("edits before the target use server time, then event ID, regardless of arri
 test("history, search and cached copies roll back together, including after delayed refreshes", () => {
   const cache = new MessageCache();
   const stale = history("$middle", 4);
-  cache.edit(edit("$latest", 5, { videoMediaRequest: { source: "video" }, videoWidth: 200 }));
+  cache.edit(edit("$latest", 5, {
+    videoMediaRequest: { source: "video" }, videoThumbnailRequest: { source: "still" }, videoWidth: 200,
+  }));
   const batch = cache.ingest(roomA, {
     messages: [stale], prevBatch: "older",
     edits: [edit("$first", 3, { fileMediaRequest: { source: "file" }, fileDisplayName: "report" })],
   });
   assert.equal(batch.messages[0].body, "$latest");
+  assert.deepEqual(batch.messages[0].videoThumbnailRequest, { source: "still" });
   cache.put(roomA, snapshot(...batch.messages));
   cache.redact(roomA, "$latest");
   assert.equal(cache.get(roomA).messages[0].body, "$middle");
   assert.equal(cache.get(roomA).messages[0].videoMediaRequest, undefined);
+  assert.equal(cache.get(roomA).messages[0].videoThumbnailRequest, undefined);
   cache.ingest(roomA, { messages: [], redactedEventIds: ["$middle"], prevBatch: null });
   cache.edit(edit("$middle", 4));
   cache.put(roomA, snapshot(stale));
