@@ -18,10 +18,38 @@ use tokio::sync::Semaphore;
 static RESIZE: Semaphore = Semaphore::const_new(1);
 const MAX_DECODE: u64 = 64 * 1024 * 1024;
 
+pub(super) enum Target {
+    LongestEdge(u32),
+    // A direct link has no height restriction. Shrinking a tall photo by its
+    // long side would also shrink the width of its message in the timeline.
+    DisplayWidth(u32),
+}
+
+impl Target {
+    fn edge(self, bytes: &[u8]) -> Option<u32> {
+        match self {
+            Self::LongestEdge(edge) => Some(edge),
+            Self::DisplayWidth(width) => {
+                let (w, h) = avatar_image::ImageReader::new(Cursor::new(bytes))
+                    .with_guessed_format()
+                    .ok()?
+                    .into_dimensions()
+                    .ok()?;
+                // Account for EXIF rotation without decoding the image twice.
+                if w.min(h) <= width {
+                    return None;
+                }
+                let edge = (u64::from(width) * u64::from(w.max(h))).div_ceil(u64::from(w.min(h)));
+                (edge <= 4096).then_some(edge as u32)
+            }
+        }
+    }
+}
+
 pub(super) async fn prepare(
     bytes: Vec<u8>,
     ext: &'static str,
-    edge: u32,
+    target: Target,
 ) -> Result<(Vec<u8>, &'static str), String> {
     if !matches!(ext, "jpg" | "png" | "webp") {
         return Ok((bytes, ext));
@@ -32,7 +60,10 @@ pub(super) async fn prepare(
         .expect("preview semaphore stays open");
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        match thumbnail(&bytes, ext, edge) {
+        match target
+            .edge(&bytes)
+            .and_then(|edge| thumbnail(&bytes, ext, edge))
+        {
             Some(png) => (png, "png"),
             None => (bytes, ext),
         }
@@ -166,6 +197,23 @@ mod tests {
     use super::*;
     use avatar_image::{codecs::jpeg::JpegEncoder, GenericImageView, ImageFormat, Rgba, RgbaImage};
 
+    #[tokio::test]
+    async fn portrait_links_keep_their_display_width() {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(512, 1024)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let (output, _) = prepare(bytes.into_inner(), "png", Target::DisplayWidth(192))
+            .await
+            .unwrap();
+        assert_eq!(
+            avatar_image::load_from_memory(&output)
+                .unwrap()
+                .dimensions(),
+            (192, 384)
+        );
+    }
+
     #[test]
     fn large_photo_is_decoded_small_and_exif_is_applied_once() {
         let mut bytes = Vec::new();
@@ -206,7 +254,12 @@ mod tests {
     #[tokio::test]
     async fn untouched_files_keep_their_bytes_and_type() {
         for (ext, bytes) in [("gif", b"GIF89a".to_vec()), ("jpg", vec![0xff, 0xd8, 0xff])] {
-            assert_eq!(prepare(bytes.clone(), ext, 64).await.unwrap(), (bytes, ext));
+            assert_eq!(
+                prepare(bytes.clone(), ext, Target::LongestEdge(64))
+                    .await
+                    .unwrap(),
+                (bytes, ext)
+            );
         }
     }
 

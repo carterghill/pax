@@ -57,6 +57,7 @@ pub struct AttachmentCache {
     session: watch::Sender<u64>,
     active: AtomicBool,
     downloads: Semaphore,
+    preview_downloads: Semaphore,
     budget: u64,
     max_files: usize,
 }
@@ -91,6 +92,7 @@ impl AttachmentCache {
             session: watch::channel(0).0,
             active: AtomicBool::new(false),
             downloads: Semaphore::new(4),
+            preview_downloads: Semaphore::new(3),
             budget,
             max_files: RETAINED_FILES,
         }
@@ -173,6 +175,29 @@ impl AttachmentCache {
         lease_id: &str,
         fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
     ) -> Result<String, String> {
+        self.acquire_with(&self.downloads, identity, lease_id, fetch)
+            .await
+    }
+
+    // A slow feed should never occupy all Matrix download slots. The same
+    // disk budget, leases, clearing and session cancellation apply to both.
+    pub(crate) async fn acquire_preview(
+        self: &Arc<Self>,
+        identity: &str,
+        lease_id: &str,
+        fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
+    ) -> Result<String, String> {
+        self.acquire_with(&self.preview_downloads, identity, lease_id, fetch)
+            .await
+    }
+
+    async fn acquire_with(
+        self: &Arc<Self>,
+        slots: &Semaphore,
+        identity: &str,
+        lease_id: &str,
+        fetch: impl Future<Output = Result<(Vec<u8>, &'static str), String>>,
+    ) -> Result<String, String> {
         uuid::Uuid::parse_str(lease_id).map_err(|_| "Invalid attachment lease".to_string())?;
         let mut session = self.session.subscribe();
         if !self.active.load(Ordering::Acquire) {
@@ -191,7 +216,7 @@ impl AttachmentCache {
                 // callers sharing another fill need no download permit.
                 let mut download_permit = None;
                 let path = self.files.get_or_load(&key, async {
-                    download_permit = Some(self.downloads.acquire().await.map_err(|e| e.to_string())?);
+                    download_permit = Some(slots.acquire().await.map_err(|e| e.to_string())?);
                     fetch.await
                 }).await?;
                 drop(download_permit);
@@ -570,6 +595,28 @@ mod tests {
         cache.release(&id).await; // Stale cleanup cannot release the new file.
         assert_eq!(tokio::fs::read(&new).await.unwrap().len(), 3);
         cache.release(&new_id).await;
+    }
+
+    #[tokio::test]
+    async fn preview_rows_share_a_file_until_the_last_release() {
+        let (_dir, cache) = cache(8).await;
+        let a = lease();
+        let b = lease();
+        let path = cache
+            .acquire_preview("web:one", &a, async { Ok((vec![1; 4], "png")) })
+            .await
+            .unwrap();
+        let second = cache
+            .acquire_preview("web:one", &b, async { panic!("duplicate download") })
+            .await
+            .unwrap();
+        assert_eq!(path, second);
+        cache.release(&a).await;
+        cache.clear_unused().await;
+        assert!(Path::new(&path).is_file());
+        cache.release(&b).await;
+        cache.clear_unused().await;
+        assert!(!Path::new(&path).exists());
     }
 
     #[tokio::test]

@@ -70,6 +70,22 @@ for (const body of [url, `[photo](${url})`, `![photo](${url})`]) {
   });
 }
 
+test("the desktop renderer waits for local previews and still gates private images", async (t) => {
+  globalThis.isTauri = true;
+  t.after(() => { delete globalThis.isTauri; });
+  const allowed = render(url, { isEncrypted: false });
+  assert.match(allowed, /data-pax-open-image-viewer/);
+  assert.doesNotMatch(allowed, /<img\b|rel="preload"/);
+  assert.doesNotMatch(render(url, { isEncrypted: true }), /<img\b|data-pax-open-image-viewer/);
+
+  const { default: ExternalPreviewImage } = await vite.ssrLoadModule("/src/components/ExternalPreviewImage.tsx");
+  const frame = renderToStaticMarkup(h(ExternalPreviewImage, {
+    src: url, kind: "link", width: 1200, height: 630, style: { display: "block", width: "100%", maxHeight: 250 },
+  }));
+  assert.match(frame, /aspect-ratio:1200 \/ 630/);
+  assert.doesNotMatch(frame, /<img\b|picture\.png/);
+});
+
 test("revealing one image leaves other images in the message hidden", () => {
   const other = "https://example.org/other.jpg";
   const html = render(`${url} ${other}`, { isEncrypted: true, revealed: true });
@@ -357,7 +373,9 @@ test("choices survive a full or cleared webview store and rapid toggles", async 
   assert.doesNotMatch(pending, /<img\b|rel="preload"|Hide preview/);
   const reopened = renderMessage({ saved }).html;
   assert.match(reopened, /Show image preview/);
-  assert.ok(renderMessage({ saved, global: "off" }).html.includes(`src="${url}"`));
+  const revealed = renderMessage({ saved, global: "off" }).html;
+  assert.match(revealed, /data-pax-open-image-viewer/);
+  assert.doesNotMatch(revealed, /src="https?:|rel="preload"/);
   assert.match(renderMessage({ saved, message: { body: link } }).html, /Show link preview/);
   for (const metadata of [[], [{ ...old, isEncrypted: true }]]) {
     assert.doesNotMatch(renderMessage({ saved, metadata }).html, /<img\b|rel="preload"/);
@@ -389,7 +407,7 @@ test("a hidden feed preview stays hidden when the subscription resolves after re
     function Article() {
       actions = useRssArticlePreview(candidate, messageId);
       return h(RssArticleCard, {
-        candidate, preview: actions.preview, onReveal: actions.reveal, onHide: actions.hide,
+        candidate, preview: actions.preview, nearby: actions.nearby, onReveal: actions.reveal, onHide: actions.hide,
         sender: "Feed", postedAt: "Yesterday",
       });
     }
@@ -445,9 +463,10 @@ test("YouTube RSS cards show video details and wait for play before embedding", 
     return renderToStaticMarkup(h(ThemeProvider, null, h(RssArticleCard, {
       candidate: { url, hostname: "youtube.com", headline: "Short...", siteName: "Channel" },
       preview: hidden ? null : {
-        article: { title: "Full video title - YouTube", description: "Episode highlights", authors: ["Channel"] },
-        images: { image: "data:image/jpeg;base64,AAAA" },
+        title: "Full video title - YouTube", description: "Episode highlights", authors: ["Channel"],
+        image: "https://example.org/poster.jpg",
       },
+      nearby: true,
       onReveal: hidden ? () => {} : undefined,
       onHide: hidden ? undefined : () => {},
       sender: "Feed", postedAt: "Today",
@@ -458,7 +477,7 @@ test("YouTube RSS cards show video details and wait for play before embedding", 
     assert.match(html, /aria-label="Play Full video title"/);
     assert.match(html, />Channel<\/strong>/);
     assert.match(html, /Episode highlights/);
-    assert.match(html, /src="data:image\/jpeg/);
+    assert.doesNotMatch(html, /src="(?:data:|https:)/);
     assert.doesNotMatch(html, /<iframe|Short\.\.\./);
     assert.doesNotMatch(card(url, true), /<iframe|<img|aria-label="Play /);
   }

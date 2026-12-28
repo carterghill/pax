@@ -735,7 +735,7 @@ pub fn run() {
             commands::embed::fetch_url_metadata,
             commands::rss_search::search_rss_feeds,
             commands::rss_preview::get_rss_article_preview,
-            commands::rss_preview::get_rss_preview_image,
+            commands::rss_preview::get_external_preview_image,
             commands::rss_preview::get_youtube_preview,
             commands::embed::proxy_media,
             commands::embed::cleanup_proxy_media,

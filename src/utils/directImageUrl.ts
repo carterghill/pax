@@ -23,8 +23,7 @@ export function measuredImageDimensions(src: string) {
   return measuredImages.get(src);
 }
 
-export function rememberImageDimensions(image: HTMLImageElement) {
-  const src = image.getAttribute("src");
+export function rememberImageDimensions(image: HTMLImageElement, src = image.getAttribute("src")) {
   const size = imageDimensions(image.naturalWidth, image.naturalHeight);
   if (!src || !size) return;
   measuredImages.delete(src);

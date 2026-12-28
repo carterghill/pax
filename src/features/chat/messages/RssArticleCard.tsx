@@ -6,6 +6,7 @@ import { useTheme } from "../../../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../../../context/MediaPreviewContext";
 import { formatRssPublication, type RssArticleCandidate } from "./rssArticle";
 import { cachedRssArticlePreview, loadRssArticlePreview, type RssArticlePreview } from "./rssPreview";
+import { useNearViewport, usePreviewImage } from "./externalPreview";
 
 export function useRssArticlePreview(candidate: RssArticleCandidate | null, eventId: string) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -23,44 +24,19 @@ export function useRssArticlePreview(candidate: RssArticleCandidate | null, even
   const cached = useMemo(() => key ? cachedRssArticlePreview(key) : null, [key]);
   const [result, setResult] = useState<{ articleUrl: string; preview: RssArticlePreview } | null>(null);
 
+  const nearby = useNearViewport(rowRef, !!key);
   useEffect(() => {
-    if (!key || !articleUrl || !rowRef.current) return;
-
-    const load = () =>
-      loadRssArticlePreview(key, feedUrl, articleUrl, (preview) => {
-        setResult((previous) => {
-          if (previous?.articleUrl !== articleUrl) return { articleUrl, preview };
-          const images = { ...preview.images };
-          for (const field of ["authorImage", "siteImage", "image"] as const) {
-            if (preview.article[field] === previous.preview.article[field]) {
-              images[field] ??= previous.preview.images[field];
-            }
-          }
-          return { articleUrl, preview: { ...preview, images } };
-        });
-      });
-
-    if (typeof IntersectionObserver === "undefined") return load();
-
-    let disposed = false;
-    let cancelLoad: (() => void) | undefined;
-    const observer = new IntersectionObserver((entries) => {
-      if (disposed || cancelLoad || !entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      cancelLoad = load();
-    }, { rootMargin: "200px" });
-    observer.observe(rowRef.current);
-    return () => {
-      disposed = true;
-      observer.disconnect();
-      cancelLoad?.();
-    };
-  }, [articleUrl, feedUrl, key]);
+    if (!key || !articleUrl || !nearby) return;
+    return loadRssArticlePreview(key, feedUrl, articleUrl, (preview) => {
+      setResult({ articleUrl, preview });
+    });
+  }, [articleUrl, feedUrl, key, nearby]);
 
   // A subscription lookup may refine the feed URL for the same article.
   // Keep the displayed article while that lookup's preview is loading.
   return {
     rowRef,
+    nearby,
     preview: result && result.articleUrl === articleUrl ? result.preview : cached,
     reveal: itemKey && !allowed ? () => setOverride(roomId, itemKey, true) : undefined,
     hide: itemKey && allowed ? () => setOverride(roomId, itemKey, false) : undefined,
@@ -108,7 +84,8 @@ const thumbnailHeight = 80;
 
 export const RssArticleCard = memo(function RssArticleCard({
   candidate,
-  preview,
+  preview: article,
+  nearby,
   onReveal,
   onHide,
   sender,
@@ -116,6 +93,7 @@ export const RssArticleCard = memo(function RssArticleCard({
 }: {
   candidate: RssArticleCandidate;
   preview: RssArticlePreview | null;
+  nearby: boolean;
   onReveal?: () => void;
   onHide?: () => void;
   sender: string;
@@ -127,15 +105,17 @@ export const RssArticleCard = memo(function RssArticleCard({
   const PreviewIcon = onReveal ? Eye : EyeOff;
   const embed = useMemo(() => resolveEmbed(candidate.url), [candidate.url]);
   const youtube = embed?.kind === "iframe" && embed.provider === "YouTube" ? embed : null;
-  const article = preview?.article;
   const via = article?.via || candidate.via;
   const preferAnnouncement = candidate.via && !article?.via;
   const site = youtube ? "YouTube" : (!preferAnnouncement && article?.siteName) || candidate.siteName || candidate.hostname;
-  const usableImage = (src?: string) => src && !brokenImages.has(src) ? src : undefined;
-  const authorImage = usableImage(preview?.images.authorImage);
-  const siteImage = !via || article?.siteName === site ? usableImage(preview?.images.siteImage) : undefined;
-  const badgeImage = authorImage ?? siteImage;
-  const articleImage = usableImage(preview?.images.image);
+  const images = nearby && !onReveal ? article : null;
+  const usableImage = (src?: string | null) => src && !brokenImages.has(src) ? src : undefined;
+  const author = usePreviewImage(images?.authorImage, "icon");
+  const authorImage = usableImage(author);
+  const trySite = (!images?.authorImage || (author !== undefined && !authorImage)) && (!via || article?.siteName === site);
+  const siteImage = usePreviewImage(trySite ? images?.siteImage : null, "icon");
+  const badgeImage = authorImage ?? usableImage(siteImage);
+  const articleImage = usableImage(usePreviewImage(!youtube ? images?.image : null, "article"));
   const hideBrokenImage = (event: SyntheticEvent<HTMLImageElement>) => {
     const src = event.currentTarget.getAttribute("src");
     if (!src) return;
@@ -249,7 +229,7 @@ export const RssArticleCard = memo(function RssArticleCard({
             {title} <ExternalLink size={12} aria-hidden />
           </a>
         ) : (
-          <YouTubePreview key={candidate.url} embed={youtube} href={candidate.url} title={title} poster={articleImage} description={description} />
+          <YouTubePreview key={candidate.url} embed={youtube} href={candidate.url} title={title} poster={article?.image ?? undefined} description={description} />
         )
       ) : (
         /* Keep article height independent of when metadata and images arrive. */

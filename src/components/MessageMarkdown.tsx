@@ -34,11 +34,10 @@ import {
   fileNameFromImageUrl,
   hrefLooksLikeDirectImageUrl,
   imageDimensions,
-  measuredImageDimensions,
   normalizeImageSrcHref,
-  rememberImageDimensions,
 } from "../utils/directImageUrl";
 import { MATRIX_BODY_MXID_RE_GLOBAL, mentionDisplayName, mentionPillLabel } from "../utils/matrixBodyMxid";
+import ExternalPreviewImage from "./ExternalPreviewImage";
 import MemberName from "./MemberName";
 import { appendRoomLinkPreviews, roomLinkTarget } from "../utils/roomLinks";
 import {
@@ -80,21 +79,6 @@ type MarkdownRenderOptions = Pick<MessageMarkdownProps, "messageId" | "edited" |
 
 const MarkdownOptions = createContext<MarkdownRenderOptions | null>(null);
 const InCodeBlock = createContext(false);
-
-function DirectImagePreview({ src, width, height, ...props }: React.ComponentProps<"img"> & { src: string }) {
-  const size = imageDimensions(width, height) ?? measuredImageDimensions(src);
-  return (
-    <img
-      {...props}
-      src={src}
-      width={size?.width}
-      height={size?.height}
-      loading="lazy"
-      decoding="async"
-      onLoad={(event) => rememberImageDimensions(event.currentTarget)}
-    />
-  );
-}
 
 // Direct links and Markdown images must both pass the preview check
 // before mounting an image or its clickable viewer.
@@ -197,7 +181,7 @@ function MessageImage({
           ...(onOpenDirectImage ? { cursor: "pointer" } : {}),
         }}
       >
-        <DirectImagePreview src={source} alt={alt} width={width} height={height} draggable={false} style={imgStyle} />
+        <ExternalPreviewImage src={source} alt={alt} width={width} height={height} draggable={false} style={imgStyle} />
       </a>
     );
   }
@@ -229,7 +213,7 @@ function MessageImage({
           outline: "none",
         }}
       >
-        <DirectImagePreview
+        <ExternalPreviewImage
           src={source}
           width={width}
           height={height}
@@ -241,7 +225,7 @@ function MessageImage({
     );
   }
   return withPreview(
-    <DirectImagePreview src={source} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
+    <ExternalPreviewImage src={source} width={width} height={height} alt={alt ?? ""} style={imgStyle} />
   );
 }
 

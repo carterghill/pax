@@ -7,6 +7,8 @@ pub struct UrlMetadata {
     pub title: Option<String>,
     pub description: Option<String>,
     pub image: Option<String>,
+    pub image_width: Option<u32>,
+    pub image_height: Option<u32>,
     pub site_name: Option<String>,
     pub video_url: Option<String>,
 }
@@ -130,6 +132,8 @@ async fn fetch_twitter_metadata(
         title,
         description,
         image,
+        image_width: None,
+        image_height: None,
         site_name: Some("Twitter".to_string()),
         video_url,
     })
@@ -153,6 +157,7 @@ async fn fetch_og_metadata(client: &reqwest::Client, url: &str) -> Result<UrlMet
         return Err(format!("HTTP {}", resp.status()));
     }
 
+    let base = resp.url().clone();
     let body = resp
         .text()
         .await
@@ -163,20 +168,31 @@ async fn fetch_og_metadata(client: &reqwest::Client, url: &str) -> Result<UrlMet
         &body[..body.len().min(256 * 1024)]
     };
 
+    let mut metadata = parse_og_metadata(head);
+    metadata.image = metadata.image.and_then(|src| {
+        base.join(&src)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.to_string())
+    });
+    Ok(metadata)
+}
+
+fn parse_og_metadata(head: &str) -> UrlMetadata {
     let mut title: Option<String> = None;
     let mut description: Option<String> = None;
     let mut image: Option<String> = None;
+    let mut image_width = None;
+    let mut image_height = None;
+    let mut selected_image = false;
     let mut site_name: Option<String> = None;
     let mut video_url: Option<String> = None;
 
-    let meta_re = regex::Regex::new(
+    let meta_re = regex::Regex::new(concat!(
         r#"(?i)<meta\s+(?:[^>]*?\s)?(?:property|name)\s*=\s*["']([^"']+)["'][^>]*?\s?content\s*=\s*["']([^"']*)["']"#,
-    )
-    .unwrap();
-
-    let meta_re_rev = regex::Regex::new(
+        "|",
         r#"(?i)<meta\s+(?:[^>]*?\s)?content\s*=\s*["']([^"']*)["'][^>]*?\s?(?:property|name)\s*=\s*["']([^"']+)["']"#,
-    )
+    ))
     .unwrap();
 
     let mut apply = |prop: &str, content: &str| {
@@ -195,9 +211,17 @@ async fn fetch_og_metadata(client: &reqwest::Client, url: &str) -> Result<UrlMet
                 }
             }
             "og:image" | "twitter:image" | "twitter:image:src" => {
+                let url = html_decode(content);
                 if image.is_none() {
-                    image = Some(content.to_string());
+                    image = Some(url.clone());
                 }
+                selected_image = image.as_ref() == Some(&url);
+            }
+            "og:image:width" if selected_image => {
+                image_width = content.trim().parse().ok();
+            }
+            "og:image:height" if selected_image => {
+                image_height = content.trim().parse().ok();
             }
             "og:site_name" => {
                 if site_name.is_none() {
@@ -213,14 +237,11 @@ async fn fetch_og_metadata(client: &reqwest::Client, url: &str) -> Result<UrlMet
         }
     };
 
+    // Dimensions follow their image in document order, even when attribute
+    // order differs between the image URL and its width or height.
     for cap in meta_re.captures_iter(head) {
-        let prop = cap[1].to_lowercase();
-        apply(&prop, &cap[2]);
-    }
-
-    for cap in meta_re_rev.captures_iter(head) {
-        let prop = cap[2].to_lowercase();
-        apply(&prop, &cap[1]);
+        let (prop, content) = if cap.get(1).is_some() { (1, 2) } else { (4, 3) };
+        apply(&cap[prop].to_lowercase(), &cap[content]);
     }
 
     if title.is_none() {
@@ -233,13 +254,37 @@ async fn fetch_og_metadata(client: &reqwest::Client, url: &str) -> Result<UrlMet
         }
     }
 
-    Ok(UrlMetadata {
+    UrlMetadata {
         title,
         description,
         image,
+        image_width,
+        image_height,
         site_name,
         video_url,
-    })
+    }
+}
+
+#[test]
+fn preview_dimensions_belong_to_the_selected_image() {
+    let meta = parse_og_metadata(
+        r#"
+        <meta property="og:image" content="https://example.org/photo?a=1&amp;b=2">
+        <meta content="1200" property="og:image:width">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image" content="https://example.org/icon">
+        <meta property="og:image:width" content="96">
+        <meta property="og:image:height" content="96">
+    "#,
+    );
+    assert_eq!(
+        meta.image.as_deref(),
+        Some("https://example.org/photo?a=1&b=2")
+    );
+    assert_eq!(
+        (meta.image_width, meta.image_height),
+        (Some(1200), Some(630))
+    );
 }
 
 /* ------------------------------------------------------------------ */

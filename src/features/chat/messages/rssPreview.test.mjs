@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { cachedRssArticlePreview, loadRssArticlePreview } from "./rssPreview.ts";
+import { subscribePreviewImage } from "./externalPreview.ts";
 
 const feedUrl = "https://example.org/feed";
 const article = {
@@ -21,6 +22,10 @@ function mockPreviews(t, requests = new Map()) {
   globalThis.window = {
     __TAURI_INTERNALS__: {
       invoke: (command, args) => new Promise((resolve) => {
+        if (command === "release_matrix_media") {
+          requests.set(command, args.leaseId);
+          return resolve();
+        }
         const url = command === "get_rss_article_preview" ? args.articleUrl : args.url;
         requests.set(url, resolve);
       }),
@@ -34,23 +39,17 @@ function mockPreviews(t, requests = new Map()) {
   };
 }
 
-test("article details publish immediately and images fill in as they arrive", async (t) => {
-  const respond = mockPreviews(t);
+test("article details publish without prefetching or retaining image data", async (t) => {
+  const requests = new Map();
+  const respond = mockPreviews(t, requests);
   const url = "https://example.org/first";
   const previews = [];
   loadRssArticlePreview(url, feedUrl, url, (value) => previews.push(value));
 
   const illustrated = { ...article, image: thumbnail, authorImage: bylinePhoto };
   await respond(url, illustrated);
-  assert.deepEqual(previews, [{ article: illustrated, images: {} }]);
-
-  await respond(thumbnail, "thumbnail data");
-  await respond(bylinePhoto, "author data");
-  assert.deepEqual(previews, [
-    { article: illustrated, images: {} },
-    { article: illustrated, images: { image: "thumbnail data" } },
-    { article: illustrated, images: { image: "thumbnail data", authorImage: "author data" } },
-  ]);
+  assert.deepEqual(previews, [illustrated]);
+  assert.deepEqual([...requests.keys()], [url]);
 });
 
 test("hiding a pending preview prevents all follow-up image requests", async (t) => {
@@ -65,34 +64,58 @@ test("hiding a pending preview prevents all follow-up image requests", async (t)
   assert.equal(publish.mock.callCount(), 0);
 });
 
-test("leaving a row drops late image results", async (t) => {
-  const respond = mockPreviews(t);
-  const url = "https://example.org/third";
-  const image = "https://example.org/third.png";
-  const publish = t.mock.fn();
-  const cancel = loadRssArticlePreview(url, null, url, publish);
-
-  await respond(url, { ...article, image });
-  cancel();
-  await respond(image, "late thumbnail data");
-
-  assert.equal(publish.mock.callCount(), 1);
-});
-
-test("a returning article row has its cached metadata and images on the first render", async (t) => {
+test("a returning article row immediately reuses its metadata and original URLs", async (t) => {
   const respond = mockPreviews(t);
   const url = "https://example.org/returning";
   const image = "https://example.org/returning.png";
   const illustrated = { ...article, image };
   const cancel = loadRssArticlePreview(url, feedUrl, url, () => {});
   await respond(url, illustrated);
-  await respond(image, "cached thumbnail");
   cancel();
 
-  const expected = { article: illustrated, images: { image: "cached thumbnail" } };
-  assert.deepEqual(cachedRssArticlePreview(url), expected);
+  assert.deepEqual(cachedRssArticlePreview(url), illustrated);
   const updates = [];
   loadRssArticlePreview(url, feedUrl, url, (value) => updates.push(value));
   await new Promise(setImmediate);
-  assert.deepEqual(updates, [expected]);
+  assert.deepEqual(updates, [illustrated]);
+});
+
+test("an offscreen row releases a late file without publishing it", async (t) => {
+  const requests = new Map();
+  const respond = mockPreviews(t, requests);
+  const publish = t.mock.fn();
+  const cancel = subscribePreviewImage(thumbnail, "article", publish);
+  await new Promise(setImmediate);
+  cancel();
+  await respond(thumbnail, "/local/row.png");
+  assert.equal(publish.mock.callCount(), 0);
+  assert.ok(requests.get("release_matrix_media"));
+});
+
+test("previews send display pixels, publish local URLs and release once per row", async (t) => {
+  const calls = [];
+  globalThis.window = {
+    devicePixelRatio: 2,
+    __TAURI_INTERNALS__: {
+      invoke: async (command, args) => {
+        calls.push({ command, args });
+        if (command === "get_external_preview_image") return "/local/file.png";
+      },
+      convertFileSrc: (path) => "asset:" + path,
+    },
+  };
+  t.after(() => { delete globalThis.window; });
+  const publish = t.mock.fn();
+  const cancel = subscribePreviewImage(bylinePhoto, "icon", publish);
+  await new Promise(setImmediate);
+  assert.deepEqual(publish.mock.calls[0].arguments, ["asset:/local/file.png"]);
+  const leaseId = calls[0].args.leaseId;
+  assert.ok(leaseId);
+  cancel();
+  cancel();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [
+    { command: "get_external_preview_image", args: { url: bylinePhoto, kind: "icon", pixels: 128, leaseId } },
+    { command: "release_matrix_media", args: { leaseId } },
+  ]);
 });

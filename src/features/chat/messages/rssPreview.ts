@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-interface ArticleMetadata {
+export interface RssArticlePreview {
   title: string | null;
   description: string | null;
   siteName: string | null;
@@ -10,13 +10,6 @@ interface ArticleMetadata {
   siteImage: string | null;
   publishedAt: string | null;
   authors: string[];
-}
-
-const imageFields = ["image", "authorImage", "siteImage"] as const;
-
-export interface RssArticlePreview {
-  article: ArticleMetadata;
-  images: Partial<Record<(typeof imageFields)[number], string>>;
 }
 
 function previewCache<T>(limit: number) {
@@ -48,8 +41,7 @@ function previewCache<T>(limit: number) {
   return { load, peek };
 }
 
-const cacheArticle = previewCache<ArticleMetadata>(160);
-const cacheImage = previewCache<string>(32);
+const cacheArticle = previewCache<RssArticlePreview>(160);
 export type YouTubeDetails = { title: string; channel: string };
 const youtubeDetails = previewCache<YouTubeDetails>(128);
 
@@ -57,23 +49,8 @@ export function getYouTubeDetails(videoId: string) {
   return youtubeDetails.load(videoId, () => invoke<YouTubeDetails | null>("get_youtube_preview", { videoId }));
 }
 
-export function getRssPreviewImage(url: string) {
-  return cacheImage.load(url, () => invoke<string | null>("get_rss_preview_image", { url }));
-}
-
-function cachedImages(article: ArticleMetadata) {
-  const images: RssArticlePreview["images"] = {};
-  for (const field of imageFields) {
-    const url = article[field];
-    const image = url && cacheImage.peek(url);
-    if (image) images[field] = image;
-  }
-  return images;
-}
-
 export function cachedRssArticlePreview(key: string): RssArticlePreview | null {
-  const article = cacheArticle.peek(key);
-  return article ? { article, images: cachedImages(article) } : null;
+  return cacheArticle.peek(key) ?? null;
 }
 
 export function loadRssArticlePreview(
@@ -84,23 +61,11 @@ export function loadRssArticlePreview(
 ): () => void {
   let disposed = false;
 
-  void cacheArticle.load(key, () => invoke<ArticleMetadata | null>("get_rss_article_preview", {
+  void cacheArticle.load(key, () => invoke<RssArticlePreview | null>("get_rss_article_preview", {
     feedUrl,
     articleUrl,
   })).then((article) => {
-    if (disposed || !article) return;
-    let images = cachedImages(article);
-    onPreview({ article, images });
-
-    for (const field of imageFields) {
-      const url = article[field];
-      if (!url || images[field]) continue;
-      void getRssPreviewImage(url).then((image) => {
-        if (disposed || !image) return;
-        images = { ...images, [field]: image };
-        onPreview({ article, images });
-      });
-    }
+    if (!disposed && article) onPreview(article);
   });
 
   return () => {

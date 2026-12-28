@@ -1,10 +1,12 @@
 import { useState, useEffect, useId, useRef, type CSSProperties } from "react";
 import { invoke, convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { Play, ExternalLink, AlertCircle, Eye, EyeOff } from "lucide-react";
+import ExternalPreviewImage from "./ExternalPreviewImage";
 import { useTheme } from "../theme/ThemeContext";
 import { useMediaPreviewConfig, useRoomMediaScope } from "../context/MediaPreviewContext";
 import type { EmbedInfo, IframeEmbed } from "../utils/urlEmbed";
-import { getRssPreviewImage, getYouTubeDetails, type YouTubeDetails } from "../features/chat/messages/rssPreview";
+import { useNearViewport, usePreviewImage } from "../features/chat/messages/externalPreview";
+import { getYouTubeDetails, type YouTubeDetails } from "../features/chat/messages/rssPreview";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -14,6 +16,8 @@ interface UrlMetadata {
   title: string | null;
   description: string | null;
   image: string | null;
+  image_width: number | null;
+  image_height: number | null;
   site_name: string | null;
   video_url: string | null;
 }
@@ -152,30 +156,11 @@ export function YouTubePlayer({ embed, href, title, poster }: {
   const { typography } = useTheme();
   const button = useRef<HTMLButtonElement>(null);
   const [playing, setPlaying] = useState(false);
-  const [nearby, setNearby] = useState(typeof IntersectionObserver === "undefined");
-  const [fallback, setFallback] = useState<string>();
   const [details, setDetails] = useState<YouTubeDetails | null>(null);
-
-  useEffect(() => {
-    if (playing || !button.current || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), {
-      rootMargin: "300px 0px",
-    });
-    observer.observe(button.current);
-    return () => observer.disconnect();
-  }, [playing]);
-
-  useEffect(() => {
-    if (playing || !nearby || poster || !embed.thumbnail) {
-      setFallback(undefined);
-      return;
-    }
-    let active = true;
-    void getRssPreviewImage(embed.thumbnail).then((image) => {
-      if (active && image) setFallback(image);
-    });
-    return () => { active = false; };
-  }, [nearby, playing, poster, embed.thumbnail]);
+  const nearby = useNearViewport(button, !playing);
+  const primary = usePreviewImage(nearby ? poster || embed.thumbnail : null, "poster");
+  const tryFallback = primary === null && poster && poster !== embed.thumbnail;
+  const fallback = usePreviewImage(tryFallback ? embed.thumbnail : null, "poster");
 
   useEffect(() => {
     if (playing || !nearby || title || details || !embed.youtubeId) return;
@@ -190,7 +175,7 @@ export function YouTubePlayer({ embed, href, title, poster }: {
   // The click mounts the player immediately, even if neither request finished.
   // Scrolling affects only the poster and can never unload a playing video.
   if (playing) return <IframePlayer embed={{ ...embed, title: label }} href={href} />;
-  const image = poster || fallback;
+  const image = primary || fallback;
   return (
     <button
       ref={button}
@@ -563,11 +548,13 @@ function MetadataEmbedView({
               : undefined
           }
         >
-          <img
+          <ExternalPreviewImage
+            key={meta.image}
+            kind="link"
             src={meta.image!}
+            width={meta.image_width ?? undefined}
+            height={meta.image_height ?? undefined}
             alt=""
-            loading="lazy"
-            decoding="async"
             style={{
               display: "block",
               width: "100%",

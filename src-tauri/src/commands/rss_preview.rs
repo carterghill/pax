@@ -8,15 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{dns, header, redirect, Client, Url};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 use self::metadata::{ArticlePreview, FeedDocument};
+use super::image_preview::{prepare, Target};
 
 const FEED_LIMIT: usize = 4 * 1024 * 1024;
 const PAGE_LIMIT: usize = 768 * 1024;
 const IMAGE_LIMIT: usize = 1024 * 1024;
+// Direct photos and link cards used to load in the browser without a limit.
+const LINK_IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 const FEED_TTL: Duration = Duration::from_secs(300);
 const FEED_CACHE_SIZE: usize = 24;
 
@@ -118,7 +120,7 @@ static REQUEST_SLOTS: Semaphore = Semaphore::const_new(6);
 enum Resource {
     Feed,
     Page,
-    Image,
+    Image(usize),
     YouTubeMetadata,
 }
 
@@ -128,7 +130,7 @@ impl Resource {
             Self::Feed => "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, application/json, */*;q=0.1",
             Self::Page => "text/html, application/xhtml+xml",
             Self::YouTubeMetadata => "application/json",
-            Self::Image => "image/png, image/jpeg, image/webp, image/avif, image/gif, image/x-icon, image/vnd.microsoft.icon",
+            Self::Image(_) => "image/png, image/jpeg, image/webp, image/avif, image/gif, image/x-icon, image/vnd.microsoft.icon",
         }
     }
 
@@ -136,7 +138,7 @@ impl Resource {
         match self {
             Self::Feed => FEED_LIMIT,
             Self::Page => PAGE_LIMIT,
-            Self::Image => IMAGE_LIMIT,
+            Self::Image(limit) => *limit,
             Self::YouTubeMetadata => 16 * 1024,
         }
     }
@@ -146,7 +148,7 @@ impl Resource {
             Self::Feed => !content_type.starts_with("image/"),
             Self::Page => matches!(content_type, "text/html" | "application/xhtml+xml" | ""),
             Self::YouTubeMetadata => content_type == "application/json",
-            Self::Image => matches!(
+            Self::Image(_) => matches!(
                 content_type,
                 "image/png"
                     | "image/jpeg"
@@ -275,10 +277,75 @@ pub async fn get_rss_article_preview(
     preview.map(ArticlePreview::with_publisher_icon)
 }
 
+// Never trust a remote filename or publish an HTML response as a local asset.
+fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    match super::sniff_image_mime(bytes) {
+        "image/jpeg" => Some("jpg"),
+        "image/png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("png"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ if bytes.starts_with(b"\0\0\x01\0") => Some("ico"),
+        _ if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) => Some("avif"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewKind {
+    Icon,
+    Article,
+    Cover,
+    Poster,
+    Link,
+    Direct,
+}
+
+impl PreviewKind {
+    fn bounds(self, pixels: u32) -> (usize, u32) {
+        let (limit, max_edge) = match self {
+            Self::Icon => (IMAGE_LIMIT, 192),
+            Self::Article => (IMAGE_LIMIT, 512),
+            Self::Cover | Self::Poster => (IMAGE_LIMIT, 2048),
+            Self::Link => (LINK_IMAGE_LIMIT, 1536),
+            Self::Direct => (LINK_IMAGE_LIMIT, 4096),
+        };
+        (limit, pixels.clamp(64, max_edge))
+    }
+}
+
 #[tauri::command]
-pub async fn get_rss_preview_image(url: String) -> Option<String> {
-    let (_, mime, bytes) = fetch(preview_url(&url)?, Resource::Image).await?;
-    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+pub async fn get_external_preview_image(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    url: String,
+    kind: PreviewKind,
+    pixels: u32,
+    lease_id: String,
+) -> Result<String, String> {
+    let url = preview_url(&url).ok_or("Invalid preview URL")?;
+    let (limit, edge) = kind.bounds(pixels);
+    // Unlike MXCs, web URLs can change. Refresh the cache key every ten
+    // minutes without overwriting a file still displayed by an older row.
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let interval = START.elapsed().as_secs() / 600;
+    let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, url.as_str().as_bytes());
+    let direct = matches!(kind, PreviewKind::Direct);
+    let key = format!("web:{interval}:{limit}:{direct}:{edge}:{id}");
+    state
+        .attachments
+        .acquire_preview(&key, &lease_id, async {
+            let (_, _, bytes) = fetch(url, Resource::Image(limit))
+                .await
+                .ok_or("Image unavailable")?;
+            let ext = image_extension(&bytes).ok_or("Invalid preview image")?;
+            let target = if direct {
+                Target::DisplayWidth(edge)
+            } else {
+                Target::LongestEdge(edge)
+            };
+            prepare(bytes, ext, target).await
+        })
+        .await
 }
 
 // Only use oEmbed's plain text fields. The actual player URL and poster
@@ -317,6 +384,31 @@ pub async fn get_youtube_preview(video_id: String) -> Option<YouTubePreview> {
 #[cfg(test)]
 mod tests {
     use super::preview_url;
+
+    #[tokio::test]
+    async fn external_previews_use_checked_types_and_bounded_sizes() {
+        use super::{image_extension, PreviewKind, IMAGE_LIMIT, LINK_IMAGE_LIMIT};
+        assert_eq!(image_extension(b"<!doctype html>"), None);
+        assert_eq!(image_extension(b"\x89PNGfake"), None);
+        assert_eq!(image_extension(b"GIF89a"), Some("gif"));
+        assert_eq!(image_extension(b"\0\0\0 ftypavif"), Some("avif"));
+        assert_eq!(PreviewKind::Icon.bounds(u32::MAX), (IMAGE_LIMIT, 192));
+        assert_eq!(PreviewKind::Article.bounds(0), (IMAGE_LIMIT, 64));
+        assert_eq!(PreviewKind::Direct.bounds(8192), (LINK_IMAGE_LIMIT, 4096));
+
+        let mut png = std::io::Cursor::new(Vec::new());
+        avatar_image::DynamicImage::new_rgba8(1024, 512)
+            .write_to(&mut png, avatar_image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        let ext = image_extension(&bytes).unwrap();
+        let (_, edge) = PreviewKind::Article.bounds(192);
+        let (preview, _) = super::prepare(bytes, ext, super::Target::LongestEdge(edge))
+            .await
+            .unwrap();
+        let image = avatar_image::load_from_memory(&preview).unwrap();
+        assert_eq!((image.width(), image.height()), (192, 96));
+    }
 
     #[test]
     fn youtube_previews_request_only_the_video_id_and_return_plain_fields() {

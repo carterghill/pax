@@ -48,7 +48,10 @@ pub async fn get_matrix_image_path(
         .acquire(&identity, &lease_id, async {
             let (bytes, ext) = fetch_matrix_media(&state, &params).await?;
             match edge {
-                Some(edge) => super::image_preview::prepare(bytes, ext, edge).await,
+                Some(edge) => {
+                    use super::image_preview::{prepare, Target};
+                    prepare(bytes, ext, Target::LongestEdge(edge)).await
+                }
                 None => Ok((bytes, ext)),
             }
         })

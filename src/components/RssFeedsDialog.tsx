@@ -11,7 +11,7 @@ import {
   type RoomFeedSubscriptions,
   type SubscriptionChange,
 } from "../features/rss/api";
-import { getRssPreviewImage } from "../features/chat/messages/rssPreview";
+import { useNearViewport, usePreviewImage } from "../features/chat/messages/externalPreview";
 import Dialog from "./Dialog";
 import "./RssFeedsDialog.css";
 
@@ -41,39 +41,18 @@ function displayHost(value: string) {
 
 function FeedArtwork({ imageUrl, iconUrl }: Pick<FeedSearchResult, "imageUrl" | "iconUrl">) {
   const ref = useRef<HTMLDivElement>(null);
-  const [artwork, setArtwork] = useState<{ src: string; icon: boolean } | null>(null);
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      const cover = imageUrl ? await getRssPreviewImage(imageUrl) : null;
-      if (!active) return;
-      if (cover) {
-        setArtwork({ src: cover, icon: false });
-      } else if (iconUrl && iconUrl !== imageUrl) {
-        const icon = await getRssPreviewImage(iconUrl);
-        if (active && icon) setArtwork({ src: icon, icon: true });
-      }
-    }
-    if (typeof IntersectionObserver === "undefined") {
-      void load();
-      return () => { active = false; };
-    }
-    const element = ref.current;
-    if (!element) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!active || !entries.some((entry) => entry.isIntersecting)) return;
-      observer.disconnect();
-      void load();
-    });
-    observer.observe(element);
-    return () => { active = false; observer.disconnect(); };
-  }, [imageUrl, iconUrl]);
+  const nearby = useNearViewport(ref);
+  const [broken, setBroken] = useState(() => new Set<string>());
+  const cover = usePreviewImage(nearby ? imageUrl : null, "cover");
+  const tryIcon = !imageUrl || cover === null || (!!cover && broken.has(cover));
+  const icon = usePreviewImage(nearby && tryIcon && iconUrl !== imageUrl ? iconUrl : null, "icon");
+  const artwork = tryIcon ? icon : cover;
 
   return (
     <div aria-hidden="true" className="rss-feeds-artwork" ref={ref}>
-      {artwork ? (
-        <img alt="" src={artwork.src} className={artwork.icon ? "rss-feeds-artwork-icon" : undefined}
-          onError={() => setArtwork(null)} />
+      {artwork && !broken.has(artwork) ? (
+        <img alt="" src={artwork} className={tryIcon ? "rss-feeds-artwork-icon" : undefined}
+          onError={() => setBroken((previous) => new Set(previous).add(artwork))} />
       ) : <ImageIcon size={24} />}
     </div>
   );
