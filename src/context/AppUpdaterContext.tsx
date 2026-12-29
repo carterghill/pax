@@ -9,7 +9,9 @@ import {
   type ReactNode,
 } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Update } from "@tauri-apps/plugin-updater";
+import { useTheme } from "../theme/ThemeContext";
 
 export type UpdateStatus =
   | "idle"
@@ -51,6 +53,8 @@ function formatError(err: unknown): string {
 }
 
 export function AppUpdaterProvider({ children }: { children: ReactNode }) {
+  const { palette } = useTheme();
+  const windows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
   const [supported, setSupported] = useState(false);
   const [currentVersion, setCurrentVersion] = useState<string | null>(null);
   const [status, setStatus] = useState<UpdateStatus>("idle");
@@ -138,6 +142,12 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
           return;
         }
         setSupported(true);
+        if (windows) {
+          // Dismiss the independent updater only after the new UI has mounted.
+          void invoke("windows_update_ready").catch((err) =>
+            console.warn("[updater] Could not confirm startup:", err),
+          );
+        }
 
         if (!import.meta.env.DEV) {
           startupTimer = window.setTimeout(() => {
@@ -167,7 +177,7 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
         window.clearInterval(periodicTimer);
       }
     };
-  }, [checkForUpdates]);
+  }, [checkForUpdates, windows]);
 
   const relaunchApp = useCallback(async () => {
     try {
@@ -192,6 +202,17 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
     let downloaded = 0;
 
     try {
+      if (windows) {
+        const progress = new Channel<number | null>();
+        progress.onmessage = (percent) => {
+          setProgress(percent);
+          if (percent === 100) setStatus("installing");
+        };
+        await invoke("install_windows_update", { rid: update.rid, palette, progress });
+        // The helper owns installation and restart from here.
+        return;
+      }
+
       await update.downloadAndInstall((event) => {
         if (event.event === "Started") {
           contentLength = event.data.contentLength ?? 0;
@@ -217,7 +238,7 @@ export function AppUpdaterProvider({ children }: { children: ReactNode }) {
     } finally {
       busyRef.current = false;
     }
-  }, [relaunchApp]);
+  }, [palette, relaunchApp, windows]);
 
   const value = useMemo<AppUpdaterState>(
     () => ({

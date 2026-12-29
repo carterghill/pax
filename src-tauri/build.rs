@@ -5,6 +5,47 @@ use std::path::PathBuf;
 #[path = "webrtc-sys-local/windows_nvenc.rs"]
 mod windows_nvenc;
 
+// The updater must outlive pax.exe. Embed a small AnyCPU WPF executable so
+// both Windows release targets can use the same per-user NSIS packaging.
+fn build_windows_updater() {
+    let framework = PathBuf::from(std::env::var_os("WINDIR").expect("Windows build host"))
+        .join("Microsoft.NET/Framework/v4.0.30319");
+    let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("PaxUpdater.exe");
+    for path in [
+        "updater/Updater.cs",
+        "updater/Window.xaml",
+        "icons/icon.ico",
+        "icons/128x128.png",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let result = std::process::Command::new(framework.join("csc.exe"))
+        .args([
+            "/nologo",
+            "/target:winexe",
+            "/platform:anycpu",
+            "/optimize+",
+            "/codepage:65001",
+            "/utf8output",
+            r"/win32icon:icons\icon.ico",
+            r"/resource:icons\128x128.png,logo.png",
+            r"/resource:updater\Window.xaml,Window.xaml",
+            "/reference:System.Xaml.dll",
+        ])
+        .arg(format!("/lib:{}", framework.join("WPF").display()))
+        .arg("/reference:WindowsBase.dll,PresentationCore.dll,PresentationFramework.dll")
+        .arg(format!("/out:{}", output.display()))
+        .arg(r"updater\Updater.cs")
+        .output()
+        .expect("run the Windows .NET Framework C# compiler");
+    assert!(
+        result.status.success(),
+        "Pax updater build failed\n{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 /// Match webrtc-sys-local: find CUDA toolkit with `include/cuda.h` on Linux.
 fn linux_cuda_toolkit_root() -> Option<PathBuf> {
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
@@ -32,6 +73,9 @@ fn main() {
     tauri_build::build();
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "windows" {
+        build_windows_updater();
+    }
     if target_os == "windows" && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Make Tauri's generated resource.lib available to the library test harness.
         println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());

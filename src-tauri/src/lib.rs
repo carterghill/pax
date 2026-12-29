@@ -12,6 +12,8 @@ mod attachments;
 mod app_badge;
 #[cfg(target_os = "linux")]
 mod appimage;
+#[cfg(target_os = "windows")]
+mod windows_update;
 mod call_notifications;
 mod file_cache;
 mod commands;
@@ -516,6 +518,10 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "windows")]
+            windows_update::install_windows_update,
+            #[cfg(target_os = "windows")]
+            windows_update::windows_update_ready,
             #[cfg(target_os = "linux")]
             appimage::appimage_launcher,
             #[cfg(target_os = "linux")]

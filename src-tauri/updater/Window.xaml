@@ -1,0 +1,39 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Pax Update" WindowStyle="None" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" Width="368" SizeToContent="Height"
+        AllowsTransparency="True" Background="Transparent" Topmost="True"
+        FontFamily="Segoe UI" UseLayoutRounding="True">
+  <Border Name="Card" CornerRadius="12" BorderThickness="1" Padding="24,22">
+    <StackPanel>
+      <DockPanel>
+        <Image Name="Logo" Width="44" Height="44" Margin="0,0,14,0"
+               RenderOptions.BitmapScalingMode="HighQuality" />
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Name="Heading" Text="Updating Pax" FontWeight="SemiBold" FontSize="18" />
+          <TextBlock Name="Version" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+      </DockPanel>
+      <Border Name="Track" Height="6" CornerRadius="3" Margin="0,22,0,12">
+        <Border Name="Bar" Width="100" HorizontalAlignment="Left" CornerRadius="3" Background="#23a55a">
+          <Border.RenderTransform>
+            <TranslateTransform />
+          </Border.RenderTransform>
+        </Border>
+      </Border>
+      <TextBlock Name="Status" FontSize="14" FontWeight="SemiBold" Text="Preparing update…" />
+      <TextBlock Name="Detail" FontSize="13" Margin="0,3,0,0" TextWrapping="Wrap"
+                 Text="Pax will reopen automatically." />
+      <Button Name="Dismiss" Visibility="Collapsed" Content="Close" HorizontalAlignment="Right"
+              Margin="0,16,0,0" Padding="18,6" FontSize="13" FontWeight="SemiBold"
+              Background="#7158d8" Foreground="White" Cursor="Hand" IsDefault="True">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter />
+            </Border>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
+    </StackPanel>
+  </Border>
+</Window>
