@@ -1,6 +1,7 @@
 import "./App.css";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { restoreSession, type RestoreWait } from "./utils/restoreSession";
 import MainLayout from "./layouts/MainLayout";
 import { UserAvatarStoreProvider } from "./context/UserAvatarStore";
 import { NotificationSettingsProvider } from "./context/NotificationSettingsContext";
@@ -241,6 +242,7 @@ function App() {
   const autoLoginAttemptedRef = useRef(false);
   const syncStartedRef = useRef(false);
   const [autoLoggingIn, setAutoLoggingIn] = useState(true);
+  const [restoreWait, setRestoreWait] = useState<RestoreWait | null>(null);
 
   const [tab, setTab] = useState<"login" | "signup">("login");
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
@@ -538,15 +540,31 @@ function App() {
   }
 
   useEffect(() => {
+    if (!restoreWait) return;
+    const retry = () => restoreWait.resume(true);
+    const timer = restoreWait.delayMs === null ? undefined : window.setTimeout(retry, restoreWait.delayMs);
+    window.addEventListener("online", retry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [restoreWait]);
+
+  useEffect(() => {
     if (autoLoginAttemptedRef.current || userId || !authConfig) return;
     autoLoginAttemptedRef.current = true;
 
     (async () => {
-      let restoreError: string;
+      let restoreError: string | null = null;
       try {
-        const id = await invoke<string>("restore_session");
-        await enterSession(id);
-        return;
+        const id = await restoreSession(() => {
+          setRestoreWait(null);
+          return invoke<string>("restore_session");
+        }, setRestoreWait);
+        if (id !== null) {
+          await enterSession(id);
+          return;
+        }
       } catch (e) {
         restoreError = String(e);
       }
@@ -562,7 +580,7 @@ function App() {
           setRememberMe(creds.rememberMe);
           if (creds.userId) {
             prefillUsername(creds);
-            if (restoreError.startsWith("PAX_CONVERSION_PENDING:")) {
+            if (restoreError?.startsWith("PAX_CONVERSION_PENDING:")) {
               setConversionOpen(true);
             } else {
               setError(creds.message ?? restoreError);
@@ -681,7 +699,18 @@ function App() {
           <div style={authStyles.logoWrap}>
             <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
           </div>
-          <p style={authStyles.signingIn}>Signing in...</p>
+          {restoreWait ? (
+            <div style={authStyles.form}>
+              <p role="status" style={{ ...authStyles.usernameHint, textAlign: "center" }}>
+                Pax couldn’t verify your saved session with the homeserver.{" "}
+                {restoreWait.delayMs === null
+                  ? "Check your connection and try again."
+                  : `Retrying in ${restoreWait.delayMs / 1000} s…`}
+              </p>
+              <button type="button" style={authStyles.button} onClick={() => restoreWait.resume(true)}>Try again</button>
+              <button type="button" style={authStyles.tab} onClick={() => restoreWait.resume(false)}>Sign in manually</button>
+            </div>
+          ) : <p style={authStyles.signingIn}>Signing in...</p>}
         </div>
         {quitOverlay}
       </>

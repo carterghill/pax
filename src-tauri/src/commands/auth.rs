@@ -1285,6 +1285,7 @@ pub(super) struct PasswordAuthentication {
 #[derive(Clone, Copy)]
 pub(super) enum ProfileUse {
     SignIn,
+    Restore,
     PasswordVerification,
 }
 
@@ -1300,11 +1301,14 @@ async fn discover_sign_in(
     let descriptor = match pax_auth::discover(http, home, user).await {
         Ok(d) => d,
         Err(pax_auth::DiscoveryError::NoPublicProfile)
-            if pinned || matches!(purpose, ProfileUse::SignIn) =>
+            if pinned || matches!(purpose, ProfileUse::SignIn | ProfileUse::Restore) =>
         {
             None
         }
         Err(pax_auth::DiscoveryError::Unavailable(_)) if pinned => None,
+        Err(pax_auth::DiscoveryError::Unavailable(_)) if matches!(purpose, ProfileUse::Restore) => {
+            return Err(RESTORE_UNAVAILABLE.into());
+        }
         Err(e) => return Err(e.into()),
     };
     if descriptor.as_ref().is_some_and(|d| d.state == "converting") {
@@ -1591,7 +1595,7 @@ async fn saved_session_mode(
     config: &crate::AuthConfig,
     pinned: bool,
 ) -> Result<AccountMode, String> {
-    let descriptor = discover_sign_in(http, home, user, pinned, ProfileUse::SignIn).await?;
+    let descriptor = discover_sign_in(http, home, user, pinned, ProfileUse::Restore).await?;
     if pinned || descriptor.as_ref().is_some_and(|d| d.mode == AccountMode::Pax) {
         pax_auth::ensure_trusted(home, config)?;
         if descriptor.is_some_and(|d| d.state == "pending") {
@@ -1602,33 +1606,29 @@ async fn saved_session_mode(
     Ok(AccountMode::Matrix)
 }
 
+// Only signal retry before installing the session. The UI schedules the next
+// attempt after the operation lock is released, reloading any rotated tokens.
+const RESTORE_UNAVAILABLE: &str = "PAX_RESTORE_UNAVAILABLE";
+
 // Validate the session before the installed client's encryption tasks can use its store.
 async fn check_saved_session(
     client: &Client,
     saved: &SavedSession,
 ) -> Result<Option<SessionEnd>, String> {
-    for attempt in 0..3 {
-        match timeout(Duration::from_secs(5), client.whoami()).await {
-            Ok(Ok(response)) => {
-                let same_user = response.user_id.as_str() == saved.user_id;
-                let same_device = response
-                    .device_id
-                    .is_none_or(|id| id.as_str() == saved.device_id);
-                return Ok((!same_user || !same_device).then_some(SessionEnd::Revoked));
-            }
-            Ok(Err(error)) => {
-                log_refresh_failure(&error);
-                if let Some(reason) = session_end(&error) {
-                    return Ok(Some(reason));
-                }
-            }
-            Err(_) => {}
+    match timeout(Duration::from_secs(5), client.whoami()).await {
+        Ok(Ok(response)) => {
+            let same_user = response.user_id.as_str() == saved.user_id;
+            let same_device = response
+                .device_id
+                .is_none_or(|id| id.as_str() == saved.device_id);
+            Ok((!same_user || !same_device).then_some(SessionEnd::Revoked))
         }
-        if attempt < 2 {
-            tokio::time::sleep(Duration::from_millis(500 * (attempt + 1))).await;
+        Ok(Err(error)) => {
+            log_refresh_failure(&error);
+            session_end(&error).map(Some).ok_or_else(|| RESTORE_UNAVAILABLE.into())
         }
+        Err(_) => Err(RESTORE_UNAVAILABLE.into()),
     }
-    Err("Pax could not verify the saved session. Check your connection and try again.".into())
 }
 
 pub(super) async fn restore_tokens(client: &Client, saved: &SavedSession) -> Result<(), String> {
@@ -1681,7 +1681,7 @@ pub async fn restore_session(
         .handle_refresh_tokens()
         .build()
         .await
-        .map_err(|_| "Pax could not connect to the saved homeserver.")?;
+        .map_err(|_| RESTORE_UNAVAILABLE)?;
     persist_refreshed_tokens(&probe, credentials_path(&app)?, saved)?;
     browser::restore(&probe, saved, creds.browser.as_ref())
         .await
@@ -2102,7 +2102,7 @@ mod encryption_tests {
             503,
             json!({"errcode":"M_UNKNOWN", "error":"Test response"}),
         );
-        assert!(check_saved_session(&client, &session).await.is_err());
+        assert_eq!(check_saved_session(&client, &session).await.unwrap_err(), RESTORE_UNAVAILABLE);
     }
 
     #[test]
@@ -2190,7 +2190,7 @@ mod encryption_tests {
         }
 
         server.state.lock().unwrap().profile_status = Some(503);
-        assert!(discover_mode(false).await.is_err());
+        assert_eq!(discover_mode(false).await.unwrap_err(), RESTORE_UNAVAILABLE);
         assert_eq!(discover_mode(true).await.unwrap(), AccountMode::Pax);
 
         server.state.lock().unwrap().profile_status = None;
