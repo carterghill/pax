@@ -17,6 +17,7 @@
         "title": "Pax",
         "width": 900,
         "height": 600,
+        "decorations": false,
         "dragDropEnabled": false
       }
     ],

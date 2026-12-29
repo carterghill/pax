@@ -47,6 +47,70 @@ html, body {
   padding-right: env(safe-area-inset-right, 0px);
 }
 
+:root:has(.pax-titlebar) {
+  --pax-titlebar-height: 32px;
+}
+
+#root:has(> .pax-titlebar) {
+  padding-top: var(--pax-titlebar-height);
+}
+
+.pax-titlebar {
+  --caption-width: 46px;
+  /* Align to the update button unless the panel would run off the left edge. */
+  --update-panel-right: clamp(12px, 100vw - 322px, 3 * var(--caption-width));
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--pax-titlebar-height);
+  display: flex;
+  user-select: none;
+  /* Keep window controls accessible above app overlays and media previews. */
+  z-index: 70000;
+}
+
+.pax-titlebar-drag {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 10px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pax-titlebar-drag img {
+  pointer-events: none;
+}
+
+.pax-caption-button {
+  display: grid;
+  place-items: center;
+  width: var(--caption-width);
+  height: 100%;
+  color: inherit;
+  background: transparent;
+  border: none;
+  transition: background-color 120ms ease;
+}
+
+.pax-caption-button:hover,
+.pax-caption-button[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.pax-caption-close:hover {
+  background: #c42b1c;
+  color: white;
+}
+
+.pax-caption-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
 .pax-space-sidebar-scroll {
   display: flex;
   flex: 1;

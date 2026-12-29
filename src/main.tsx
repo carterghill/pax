@@ -1,4 +1,6 @@
 import AppImageLauncher from "./components/AppImageLauncher";
+import AppUpdateButton from "./components/AppUpdateButton";
+import WindowTitleBar from "./components/WindowTitleBar";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
@@ -17,6 +19,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <ThemeProvider>
       <AppImageLauncher>
         <AppUpdaterProvider>
+          <WindowTitleBar>
+            <AppUpdateButton />
+          </WindowTitleBar>
           <App />
         </AppUpdaterProvider>
       </AppImageLauncher>

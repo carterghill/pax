@@ -360,7 +360,7 @@ export default function SideDrawer({
         onClick={open ? onClose : undefined}
         style={{
           position: "fixed",
-          inset: 0,
+          inset: "var(--pax-titlebar-height, 0px) 0 0",
           backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})`,
           zIndex: SIDE_DRAWER_BACKDROP_Z,
           transition: useTransition
@@ -380,7 +380,7 @@ export default function SideDrawer({
         onTouchCancel={handlePanelTouchEnd}
         style={{
           position: "fixed",
-          top: 0,
+          top: "var(--pax-titlebar-height, 0px)",
           bottom: 0,
           left: side === "left" ? 0 : undefined,
           right: side === "right" ? 0 : undefined,

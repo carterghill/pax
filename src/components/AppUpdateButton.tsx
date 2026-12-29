@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowDownCircle, Download, Loader2, RefreshCw } from "lucide-react";
+import { ArrowDownToLine, Download, Loader2, RefreshCw } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
 import { useAppUpdater } from "../context/AppUpdaterContext";
 import { useOverlayObstruction } from "../hooks/useOverlayObstruction";
@@ -7,16 +7,8 @@ import { useOverlayObstruction } from "../hooks/useOverlayObstruction";
 const UPDATE_GREEN = "#23a55a";
 const UPDATE_RED = "#f23f43";
 
-interface AppUpdateButtonProps {
-  /**
-   * When true, positions the button in the top-right corner of its nearest
-   * positioned ancestor (used on views that do not have a room header bar).
-   */
-  floating?: boolean;
-}
-
-export default function AppUpdateButton({ floating = false }: AppUpdateButtonProps) {
-  const { palette, typography, spacing } = useTheme();
+export default function AppUpdateButton() {
+  const { palette, typography, spacing, resolvedColorScheme } = useTheme();
   const {
     supported,
     status,
@@ -71,7 +63,7 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
   if (!visible || !availableVersion) return null;
 
   const busy = status === "downloading" || status === "installing";
-  const accentColor = status === "error" ? UPDATE_RED : UPDATE_GREEN;
+  const accentColor = status === "error" ? UPDATE_RED : resolvedColorScheme === "dark" ? "#45d990" : "#087847";
 
   const tooltipTitle =
     status === "downloading"
@@ -84,42 +76,25 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
           ? `Pax v${availableVersion} ready — Click to restart`
           : status === "error"
             ? `Update failed — Click to retry`
-            : `Update Ready! (v${availableVersion})`;
+            : `Update Pax to v${availableVersion}`;
 
   const icon = busy ? (
     <Loader2
-      size={20}
-      color={accentColor}
+      size={17}
       style={{ animation: "spin 1s linear infinite" }}
       aria-hidden="true"
     />
   ) : status === "ready" ? (
-    <RefreshCw size={19} color={accentColor} strokeWidth={2.25} aria-hidden="true" />
+    <RefreshCw size={16} strokeWidth={2} aria-hidden="true" />
   ) : (
-    <ArrowDownCircle size={20} color={accentColor} strokeWidth={2.2} aria-hidden="true" />
+    <ArrowDownToLine size={18} strokeWidth={2.25} aria-hidden="true" />
   );
 
   return (
-    <div
-      ref={rootRef}
-      style={
-        floating
-          ? {
-              position: "absolute",
-              top: spacing.unit * 3,
-              right: spacing.unit * 4,
-              zIndex: 40,
-            }
-          : {
-              position: "relative",
-              display: "flex",
-              alignItems: "center",
-              flexShrink: 0,
-            }
-      }
-    >
+    <div ref={rootRef}>
       <button
         type="button"
+        className="pax-caption-button"
         aria-label={tooltipTitle}
         aria-describedby={showTooltip ? tooltipId : undefined}
         aria-expanded={open}
@@ -129,20 +104,7 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        style={{
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: spacing.unit,
-          border: "none",
-          borderRadius: spacing.unit * 1.5,
-          backgroundColor:
-            hovered || open ? `${accentColor}22` : "transparent",
-          cursor: "pointer",
-          transition: "background-color 120ms ease",
-          flexShrink: 0,
-        }}
+        style={{ color: accentColor, cursor: "pointer" }}
       >
         {icon}
       </button>
@@ -155,7 +117,7 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
           style={{
             position: "absolute",
             top: "calc(100% + 8px)",
-            right: 0,
+            right: "var(--update-panel-right)",
             zIndex: 950,
             padding: `${spacing.unit * 1.5}px ${spacing.unit * 2.5}px`,
             borderRadius: 6,
@@ -166,7 +128,8 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
             fontSize: typography.fontSizeSmall,
             fontWeight: typography.fontWeightMedium,
             fontFamily: typography.fontFamily,
-            whiteSpace: "nowrap",
+            maxWidth: "calc(100vw - 24px)",
+            overflowWrap: "anywhere",
             pointerEvents: "none",
           }}
         >
@@ -182,10 +145,13 @@ export default function AppUpdateButton({ floating = false }: AppUpdateButtonPro
           style={{
             position: "absolute",
             top: "calc(100% + 8px)",
-            right: 0,
+            right: "var(--update-panel-right)",
             zIndex: 960,
             width: 310,
             maxWidth: "calc(100vw - 24px)",
+            maxHeight: "calc(100vh - var(--pax-titlebar-height) - 20px)",
+            overflowY: "auto",
+            userSelect: "text",
             padding: spacing.unit * 3.5,
             borderRadius: 10,
             backgroundColor: palette.bgSecondary,

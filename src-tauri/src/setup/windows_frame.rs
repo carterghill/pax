@@ -17,7 +17,7 @@ pub(super) fn install(window: &WebviewWindow) {
         let Some(style) = missing_frame(hwnd) else {
             return;
         };
-        if !matches!(main.is_fullscreen(), Ok(false)) || !matches!(main.is_decorated(), Ok(true)) {
+        if !matches!(main.is_fullscreen(), Ok(false)) {
             return;
         }
 
@@ -31,9 +31,9 @@ pub(super) fn install(window: &WebviewWindow) {
     });
 }
 
-// Tao strips WS_OVERLAPPEDWINDOW for WebView2 fullscreen. If minimized
-// on exit, it can restore placement but skip the style write, even
-// though is_decorated() still reports true.
+// Tao keeps WS_OVERLAPPEDWINDOW on the main HWND even with a custom
+// titlebar, hiding the caption via WM_NCCALCSIZE. WebView2 fullscreen
+// strips these styles and can skip restoring them when minimized on exit.
 fn missing_frame(hwnd: HWND) -> Option<u32> {
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
     (style != 0 && style & (WS_OVERLAPPEDWINDOW | WS_MINIMIZE).0 == 0).then_some(style)

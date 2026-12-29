@@ -21,7 +21,6 @@ import RoomMemberContextMenu, { type MemberMenuTarget } from "../components/Room
 import UserProfileDialog from "../components/UserProfileDialog";
 import { PeerIdentityButton, RoomIdentityWarnings } from "../components/PeerIdentity";
 import RoomDownloadsButton from "../components/RoomDownloadsButton";
-import AppUpdateButton from "../components/AppUpdateButton";
 import RoomHeaderTitle, { RoomHeaderIcon } from "../components/RoomHeaderTitle";
 import SideDrawer from "../components/SideDrawer";
 import { useMessageProjection, useMessages } from "../hooks/useMessages";
@@ -655,7 +654,7 @@ export default function ChatView({
         flexDirection: "column",
         minWidth: 0,
         overflow: "hidden",
-        height: isMobile ? "100%" : "100vh",
+        height: "100%",
       }}>
         <div style={dmBannerStyle}>
           <button
@@ -703,7 +702,6 @@ export default function ChatView({
           <div style={{ display: "flex", alignItems: "center", gap: spacing.unit * 0.5, flexShrink: 0 }}>
             <RoomDownloadsButton roomId={`draft:${draftDm.peerUserId}`} />
             <DmCallButtons unavailable="Open a joined direct message to call" />
-            <AppUpdateButton />
           </div>
         </div>
 
@@ -802,7 +800,7 @@ export default function ChatView({
       minHeight: 0,
       display: "flex",
       flexDirection: "column",
-      height: isMobile ? "100%" : "100vh",
+      height: "100%",
       minWidth: 0,
       overflow: "hidden",
     }}>
@@ -849,7 +847,6 @@ export default function ChatView({
             />
             <RoomDownloadsButton roomId={activeRoom.id} />
             {!callContent && <DmCallButtons onStartCall={onStartCall} unavailable={callUnavailable} />}
-            <AppUpdateButton />
           </div>
         </div>
       ) : (
@@ -911,7 +908,6 @@ export default function ChatView({
             </button>
             <RoomDownloadsButton roomId={activeRoom.id} />
             {isGroupChat && !callContent && <DmCallButtons group onStartCall={onStartCall} unavailable={callUnavailable} />}
-            <AppUpdateButton />
           </div>
         </div>
       )}

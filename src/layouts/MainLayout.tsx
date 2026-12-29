@@ -57,7 +57,6 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { canOpenDirectRoom, effectiveDmTitle, isOneToOneChatUi } from "../utils/dmDisplay";
 import SideDrawer from "../components/SideDrawer";
 import NavBackButton from "../components/NavBackButton";
-import AppUpdateButton from "../components/AppUpdateButton";
 
 import { defaultThemeDefinition } from "../theme/themes";
 
@@ -1558,11 +1557,6 @@ export default function MainLayout({
   const headerCallUnavailable = callUnavailable ?? (
     !(activeDmPeer ? callPermissions?.member : callPermissions?.group) ? "This call is unavailable with the current membership or room permissions" : undefined
   );
-  const hasInlineUpdateButton =
-    !discoverOpen && (
-      (showingDraftDm && Boolean(pendingDm)) ||
-      (activeRoom !== null && activeRoom.membership !== "invited" && !matrixCallInVoiceRoom)
-    );
 
   return (
     <PresenceContext.Provider value={{ manualStatus, setManualStatus, effectivePresence, statusMessage, setStatusMessage }}>
@@ -1615,7 +1609,6 @@ export default function MainLayout({
           flexDirection: "column",
           paddingBottom: isMobile ? "env(safe-area-inset-bottom, 0px)" : 0,
         }}>
-          {!hasInlineUpdateButton && <AppUpdateButton floating />}
           {!inlineCall && (!quietIncoming || viewingCallRoom) && directCallStatus}
           {directCallError && <DirectCallError message={directCallError} onDismiss={clearDirectCallError} />}
           {badgeError && activeRoom?.id === badgeError.roomId && roomBadgeCount(activeRoom) > 0 && (

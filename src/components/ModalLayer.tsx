@@ -32,7 +32,7 @@ export default function ModalLayer({
       onPointerDown={onBackdropPointerDown}
       style={{
         position: "fixed",
-        inset: 0,
+        inset: "var(--pax-titlebar-height, 0px) 0 0",
         zIndex: MODAL_LAYER_Z,
         paddingTop: "env(safe-area-inset-top, 0px)",
         paddingBottom: "env(safe-area-inset-bottom, 0px)",

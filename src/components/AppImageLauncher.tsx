@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Check, FolderOpen, TriangleAlert } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
+import WindowTitleBar from "./WindowTitleBar";
 
 type Mode = "install" | "installed" | "external" | "migrate" | "update" | "downgrade" | "same" | "conflict";
 type PackageChoice = "keep" | "remove";
@@ -47,9 +48,14 @@ export default function AppImageLauncher({ children }: { children?: ReactNode })
     return () => { active = false; };
   }, [startup]);
 
-  if (loading) return null;
+  if (loading) return startup ? <WindowTitleBar /> : null;
   if (!preview) return startup ? children : error ? <p role="alert">Installation unavailable. {error}</p> : null;
-  return <InstallationPanel preview={preview} startup={startup} onChange={setPreview} />;
+  return (
+    <>
+      {startup && <WindowTitleBar title={preview.offerRemoval ? "Pax installation" : "Install Pax"} />}
+      <InstallationPanel preview={preview} startup={startup} onChange={setPreview} />
+    </>
+  );
 }
 
 export function InstallationPanel({ preview: p, startup, onChange }: {
