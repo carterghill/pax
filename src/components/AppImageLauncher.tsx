@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Check, FolderOpen, TriangleAlert } from "lucide-react";
 import { useTheme } from "../theme/ThemeContext";
-import WindowTitleBar from "./WindowTitleBar";
 
 type Mode = "install" | "installed" | "external" | "migrate" | "update" | "downgrade" | "same" | "conflict";
 type PackageChoice = "keep" | "remove";
@@ -48,14 +47,9 @@ export default function AppImageLauncher({ children }: { children?: ReactNode })
     return () => { active = false; };
   }, [startup]);
 
-  if (loading) return startup ? <WindowTitleBar /> : null;
+  if (loading) return null;
   if (!preview) return startup ? children : error ? <p role="alert">Installation unavailable. {error}</p> : null;
-  return (
-    <>
-      {startup && <WindowTitleBar title={preview.offerRemoval ? "Pax installation" : "Install Pax"} />}
-      <InstallationPanel preview={preview} startup={startup} onChange={setPreview} />
-    </>
-  );
+  return <InstallationPanel preview={preview} startup={startup} onChange={setPreview} />;
 }
 
 export function InstallationPanel({ preview: p, startup, onChange }: {
@@ -150,7 +144,7 @@ export function InstallationPanel({ preview: p, startup, onChange }: {
       <div style={{ margin: "auto", display: "grid", gap: 14, width: "100%", maxWidth: startup ? 460 : undefined,
         minWidth: 0, gridTemplateColumns: "minmax(0,1fr)", overflowWrap: "anywhere" }}>
         {startup ? <header style={{ textAlign: "center" }}>
-          <img src="/logoIris.png" width={72} height={72} alt="" />
+          <img src="/logoIrisAlt.png" width={72} height={72} alt="" />
           <h1 style={{ fontSize: 24, marginTop: 7, color: palette.textHeading }}>{title}</h1>
           <span style={{ color: palette.textSecondary }}>Pax {duplicate ? "installer " : ""}{p.version}</span>
         </header> : <h3>Installation</h3>}

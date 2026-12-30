@@ -8,6 +8,9 @@ mod vault;
 
 pub(crate) use vault::{session_key, Key};
 
+#[cfg(target_os = "macos")]
+pub(crate) use vault::macos;
+
 #[cfg(target_os = "android")]
 pub(crate) use vault::initialize_android;
 

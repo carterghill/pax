@@ -14,10 +14,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "Pax",
+        "title": "pax",
         "width": 900,
         "height": 600,
-        "decorations": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
         "dragDropEnabled": false
       }
     ],

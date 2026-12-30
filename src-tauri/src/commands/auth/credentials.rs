@@ -72,12 +72,20 @@ pub(super) fn write_locked(
     creds: &SavedCredentials,
     load: LoadKey,
 ) -> Result<(), String> {
+    write_record(path, creds, || cipher(path, true, load))
+}
+
+fn write_record(
+    path: &Path,
+    creds: &SavedCredentials,
+    get_cipher: impl FnOnce() -> Result<XChaCha20Poly1305, String>,
+) -> Result<(), String> {
     let error = "Could not protect the saved login.";
     let plain = Zeroizing::new(serde_json::to_vec(creds).map_err(|_| error)?);
     if creds.session.is_none() {
         return pax_auth::atomic_write(path, &plain);
     }
-    let cipher = cipher(path, true, load)?;
+    let cipher = get_cipher()?;
     let mut nonce = [0; 24];
     OsRng.try_fill_bytes(&mut nonce).map_err(|_| error)?;
     let encrypted = cipher
@@ -101,10 +109,25 @@ pub(super) fn write_locked(
 // Migration and refresh must hold the same lock through the atomic rename.
 // Otherwise a concurrent read could restore an old token after rotation or logout.
 pub(super) fn read_locked(path: &Path, load: LoadKey) -> Result<Option<SavedCredentials>, String> {
-    let Some((creds, legacy)) = decode_file(path, load)? else {
+    read_and_update_locked(path, load, |_| false)
+}
+
+// Token rotation can use the same cipher that authenticated the file. Drop it
+// before releasing the credentials lock, and always generate a new nonce.
+pub(super) fn read_and_update_locked(
+    path: &Path,
+    load: LoadKey,
+    update: impl FnOnce(&mut SavedCredentials) -> bool,
+) -> Result<Option<SavedCredentials>, String> {
+    let Some((mut creds, cipher)) = decode_file(path, load)? else {
         return Ok(None);
     };
-    if legacy && creds.session.is_some() {
+    let changed = update(&mut creds);
+    if let Some(cipher) = cipher {
+        if changed {
+            write_record(path, &creds, || Ok(cipher))?;
+        }
+    } else if creds.session.is_some() {
         write_locked(path, &creds, load)
             .map_err(|e| format!("The previous login is still stored in plain text. {e}"))?;
     }
@@ -117,7 +140,10 @@ pub(crate) fn read_only(path: &Path) -> Result<Option<SavedCredentials>, String>
     Ok(decode_file(path, crypto_store::session_key)?.map(|(creds, _)| creds))
 }
 
-fn decode_file(path: &Path, load: LoadKey) -> Result<Option<(SavedCredentials, bool)>, String> {
+fn decode_file(
+    path: &Path,
+    load: LoadKey,
+) -> Result<Option<(SavedCredentials, Option<XChaCha20Poly1305>)>, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => Zeroizing::new(bytes),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -130,7 +156,8 @@ fn decode_file(path: &Path, load: LoadKey) -> Result<Option<(SavedCredentials, b
                 return Err("Unsupported saved login version. Update Pax to continue.".into());
             }
             let ciphertext = STANDARD.decode(record.ciphertext).map_err(|_| INVALID)?;
-            let plain = cipher(path, false, load)?
+            let cipher = cipher(path, false, load)?;
+            let plain = cipher
                 .decrypt(
                     XNonce::from_slice(&record.nonce),
                     Payload {
@@ -140,9 +167,9 @@ fn decode_file(path: &Path, load: LoadKey) -> Result<Option<(SavedCredentials, b
                 )
                 .map_err(|_| INVALID)?;
             serde_json::from_slice(&Zeroizing::new(plain))
-                .map(|creds| Some((creds, false)))
+                .map(|creds| Some((creds, Some(cipher))))
                 .map_err(|_| INVALID.into())
         }
-        Record::Legacy(creds) => Ok(Some((creds, true))),
+        Record::Legacy(creds) => Ok(Some((creds, None))),
     }
 }

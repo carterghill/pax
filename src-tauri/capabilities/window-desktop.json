@@ -3,11 +3,9 @@
   "identifier": "window-desktop",
   "description": "Main window titlebar controls",
   "windows": ["main"],
-  "platforms": ["macOS", "windows", "linux"],
+  "platforms": ["macOS"],
   "permissions": [
     "core:window:allow-start-dragging",
-    "core:window:allow-minimize",
-    "core:window:allow-toggle-maximize",
-    "core:window:allow-close"
+    "core:window:allow-toggle-maximize"
   ]
 }

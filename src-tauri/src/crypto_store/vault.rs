@@ -28,7 +28,7 @@ fn decode(bytes: Vec<u8>) -> Result<Key, String> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn entry(base: &Path, purpose: Purpose) -> Result<keyring::Entry, String> {
+fn item(base: &Path, purpose: Purpose) -> Result<(&'static str, String), String> {
     use sha2::{Digest, Sha256};
 
     let base = base.canonicalize().map_err(super::store_error)?;
@@ -37,7 +37,13 @@ fn entry(base: &Path, purpose: Purpose) -> Result<keyring::Entry, String> {
         Purpose::Matrix => "com.carter.pax.matrix-crypto",
         Purpose::Session => "com.carter.pax.session-v1",
     };
-    keyring::Entry::new(service, &format!("{id:x}")).map_err(vault_error)
+    Ok((service, format!("{id:x}")))
+}
+
+#[cfg(not(target_os = "android"))]
+fn entry(base: &Path, purpose: Purpose) -> Result<keyring::Entry, String> {
+    let (service, account) = item(base, purpose)?;
+    keyring::Entry::new(service, &account).map_err(vault_error)
 }
 
 #[cfg(target_os = "linux")]
@@ -69,7 +75,12 @@ async fn keyring_runs_outside_tokio_during_session_restore() {
     assert_eq!(result.unwrap_err(), "credential store locked");
 }
 
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+use macos::load_key;
+
+#[cfg(not(any(target_os = "android", target_os = "linux", target_os = "macos")))]
 use load_keyring_key as load_key;
 
 #[cfg(not(target_os = "android"))]
@@ -97,6 +108,10 @@ fn load_keyring_key(base: &Path, create: bool, purpose: Purpose) -> Result<Key, 
 
 #[cfg(not(target_os = "android"))]
 fn vault_error(error: keyring::Error) -> String {
+    #[cfg(target_os = "macos")]
+    if macos::needs_approval(&error) {
+        return macos::APPROVAL_REQUIRED.into();
+    }
     if matches!(error, keyring::Error::NoEntry) {
         "The local encryption key is missing from your system credential store.".into()
     } else {

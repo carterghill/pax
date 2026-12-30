@@ -532,7 +532,6 @@ pub fn run() {
             commands::auth::logout,
             commands::auth::get_access_token,
             commands::auth::save_credentials,
-            commands::auth::load_credentials,
             commands::auth::clear_saved_credentials,
             commands::auth::discovery::discover_homeserver,
             commands::auth::browser::browser_login,

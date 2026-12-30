@@ -6215,6 +6215,7 @@ dependencies = [
  "rmp-serde",
  "rusqlite",
  "screenshots",
+ "security-framework 3.7.0",
  "semver",
  "serde",
  "serde_json",

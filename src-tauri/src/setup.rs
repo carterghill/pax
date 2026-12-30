@@ -95,7 +95,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tauri::image::Image::from_bytes(include_bytes!("../../public/logoWhiteAltBig.png"))
                 .map_err(|e| format!("tray icon: {e}"))?;
         let menu = tauri::menu::MenuBuilder::new(app)
-            .text("tray_show", "Show Pax")
+            .text("tray_show", "Show pax")
             .text("tray_quit", "Quit")
             .build()?;
 
@@ -103,7 +103,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tauri::tray::TrayIconBuilder::with_id(commands::tray_indicator::PAX_TRAY_ICON_ID)
                 .menu(&menu)
                 .icon(tray_icon)
-                .tooltip("Pax")
+                .tooltip("pax")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "tray_show" => {
                         if let Some(win) = app.get_webview_window("main") {

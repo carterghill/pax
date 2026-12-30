@@ -9,6 +9,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # On macOS, -ObjC linker flag is required for Objective-C runtime support
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "link-args=-ObjC"]
+runner = ["../scripts/macos-signing.sh", "run"]
 
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-args=-ObjC"]
+runner = ["../scripts/macos-signing.sh", "run"]

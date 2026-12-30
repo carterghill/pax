@@ -68,15 +68,15 @@ export default function AppUpdateButton() {
   const tooltipTitle =
     status === "downloading"
       ? progress !== null
-        ? `Downloading Pax v${availableVersion} (${progress}%)`
-        : `Downloading Pax v${availableVersion}…`
+        ? `Downloading pax v${availableVersion} (${progress}%)`
+        : `Downloading pax v${availableVersion}…`
       : status === "installing"
-        ? `Installing Pax v${availableVersion}…`
+        ? `Installing pax v${availableVersion}…`
         : status === "ready"
-          ? `Pax v${availableVersion} ready — Click to restart`
+          ? `pax v${availableVersion} ready — Click to restart`
           : status === "error"
             ? `Update failed — Click to retry`
-            : `Update Pax to v${availableVersion}`;
+            : `Update pax to v${availableVersion}`;
 
   const icon = busy ? (
     <Loader2
@@ -141,7 +141,7 @@ export default function AppUpdateButton() {
         <div
           ref={popoverRef}
           role="dialog"
-          aria-label={`Update Pax to v${availableVersion}`}
+          aria-label={`Update pax to v${availableVersion}`}
           style={{
             position: "absolute",
             top: "calc(100% + 8px)",
@@ -172,7 +172,7 @@ export default function AppUpdateButton() {
                 color: palette.textHeading,
               }}
             >
-              Pax v{availableVersion} is available
+              pax v{availableVersion} is available
             </div>
             {releaseNotes && (
               <div

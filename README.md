@@ -40,11 +40,23 @@ Run `npm ci` from the checkout to install the JavaScript dependencies. For devel
 | `npm run build:linux:packages` | Linux with Docker | Debian and pacman packages for ARM64 and x86_64 under `src-tauri/target/linux-packages/`. |
 | `npm run build:windows` | Windows ARM64 or x64 | One installer per architecture (x64 and ARM64) in `release/windows/` with automatic NVENC detection. |
 
+### macOS Keychain and local builds
+
+Run `npm run setup:mac-signing` once on each development Mac. It creates a self-signed **Pax Local Development** identity with a non-exportable private key in your login Keychain. It leaves system trust and existing Keychain permissions unchanged. If macOS asks to let `codesign` use this key, check the key name before choosing **Always Allow**. Run the setup command again to check for the existing identity.
+
+With this identity installed, `npm start` and `tauri dev` sign the debug app as `com.carter.pax.dev`. The file-based Keychain can tie approval to a self-signed executable's code hash. Cargo's macOS runner therefore builds a small `pax-dev-keychain` executable next to `target/debug/pax` and reuses it across Rust rebuilds. It checks the requesting process's signature against your development certificate and the pax identifier before returning a key through a private socket. Only run development builds from trusted source code. [Apple’s explanation of Keychain partition checks](https://developer.apple.com/forums/thread/845980)
+
+When prompted, choose **Unlock saved login** in pax. Check that the requester is your local `pax-dev-keychain` helper and the item is `com.carter.pax.session-v1` or `com.carter.pax.matrix-crypto`. Choose **Always Allow** for each item's approval to persist. Changing the helper or signing identity, locking the Keychain, or revoking access can require further approval. Canceling leaves both keys intact. [Apple’s Keychain access controls](https://developer.apple.com/documentation/security/access-control-lists)
+
+Run `bash scripts/test-macos-keychain.sh` to verify access from two signed builds and rejection of a differently signed client using a disposable Keychain. The test requires the local signing identity.
+
+Direct launches outside the Cargo runner, builds without a local identity and packaged apps access the Keychain directly. Local `npm run build:mac` bundles use the same certificate with the app identifier `com.carter.pax` unless you set `APPLE_SIGNING_IDENTITY`. Self-signed and ad hoc bundles may prompt again after a rebuild.
+
 ### macOS distribution
 
-Share the DMG from `src-tauri/target/release/bundle/dmg/`. The default build ad-hoc signs the complete app before packaging it. On first launch of a downloaded copy, macOS may require approval under **System Settings → Privacy & Security → Open Anyway**.
+Share the DMG from `src-tauri/target/release/bundle/dmg/`. For distribution with Apple verification, set `APPLE_SIGNING_IDENTITY` to your installed Developer ID Application identity and configure notarization credentials. Use the same Apple team and bundle identifier for both architectures and future updates. Local self-signing does not provide Apple verification.
 
-For distribution with Apple verification, set `APPLE_SIGNING_IDENTITY` to your installed Developer ID Application identity and configure notarization credentials before running the same build command. [Tauri macOS signing guide](https://v2.tauri.app/distribute/sign/macos/)
+For GitHub Actions, supply `APPLE_CERTIFICATE` (base64-encoded Developer ID Application .p12), `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY` as repository secrets. For notarization, also supply `APPLE_ID`, `APPLE_PASSWORD` (app-specific) and `APPLE_TEAM_ID`. Keep the Tauri updater signing key separate. Without code-signing secrets, the workflow warns and builds ad hoc. Users may then need to approve each update in Keychain and allow the downloaded app under **System Settings → Privacy & Security → Open Anyway**. [Tauri macOS signing guide](https://v2.tauri.app/distribute/sign/macos/)
 
 ### Windows setup
 

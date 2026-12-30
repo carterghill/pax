@@ -60,6 +60,11 @@ interface LoginDetails {
   message: string | null;
 }
 
+type RestoreError =
+  | { kind: "noSavedLogin" }
+  | { kind: "signedOut"; details: LoginDetails | null; message: string }
+  | { kind: "unreadable" | "keychain"; message: string };
+
 function App() {
   useMessageUpdates();
   const { palette, typography, spacing, resolvedColorScheme } = useTheme();
@@ -234,6 +239,7 @@ function App() {
   const [assignedId, setAssignedId] = useState<string | null>(null);
   const [rememberMe, setRememberMe] = useState(false);
   const [savedLoginUnreadable, setSavedLoginUnreadable] = useState(false);
+  const [keychainMessage, setKeychainMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const authBusyRef = useRef(false);
@@ -331,10 +337,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!autoLoggingIn && !userId && authConfig?.default_homeserver && !methods && !serverError && !checkingServer) {
+    if (!autoLoggingIn && !keychainMessage && !userId && authConfig?.default_homeserver && !methods && !serverError && !checkingServer) {
       void discover(authConfig.default_homeserver);
     }
-  }, [authConfig, userId, autoLoggingIn, methods, serverError, checkingServer, discover]);
+  }, [authConfig, userId, autoLoggingIn, keychainMessage, methods, serverError, checkingServer, discover]);
 
   function changeServer() {
     setMethods(null);
@@ -550,51 +556,73 @@ function App() {
     };
   }, [restoreWait]);
 
+  const restoreLogin = useCallback(async (allowKeychainPrompt: boolean) => {
+    if (authBusyRef.current) return;
+    authBusyRef.current = true;
+    setAutoLoggingIn(true);
+    setKeychainMessage(null);
+    setError(null);
+    try {
+      const id = await restoreSession(async () => {
+        setRestoreWait(null);
+        try {
+          return await invoke<string>("restore_session", { allowKeychainPrompt });
+        } catch (error) {
+          const failure = error as RestoreError | null;
+          if (failure?.kind === "signedOut" && failure.message === "PAX_RESTORE_UNAVAILABLE") {
+            const creds = failure.details;
+            if (creds) {
+              if (!authConfig?.default_homeserver) setServerInput(creds.homeserver);
+              setRememberMe(creds.rememberMe);
+              if (creds.userId) prefillUsername(creds);
+            }
+            throw failure.message;
+          }
+          throw error;
+        }
+      }, setRestoreWait);
+      if (id !== null) await enterSession(id);
+    } catch (e) {
+      if (!e || typeof e !== "object" || !("kind" in e)) {
+        setError(String(e));
+        return;
+      }
+      const failure = e as RestoreError;
+      if (failure.kind === "noSavedLogin") return;
+      if (failure.kind === "keychain") {
+        setKeychainMessage(failure.message);
+      } else if (failure.kind === "unreadable") {
+        setSavedLoginUnreadable(true);
+        setError(failure.message);
+      } else if (failure.kind === "signedOut") {
+        const creds = failure.details;
+        if (!creds) {
+          setError(failure.message);
+          return;
+        }
+        if (!authConfig?.default_homeserver) setServerInput(creds.homeserver);
+        setRememberMe(creds.rememberMe);
+        if (creds.userId) {
+          prefillUsername(creds);
+          if (failure.message.startsWith("PAX_CONVERSION_PENDING:")) {
+            setConversionOpen(true);
+          } else {
+            setError(creds.message ?? failure.message);
+          }
+        }
+      }
+    } finally {
+      authBusyRef.current = false;
+      setRestoreWait(null);
+      setAutoLoggingIn(false);
+    }
+  }, [authConfig, enterSession, prefillUsername]);
+
   useEffect(() => {
     if (autoLoginAttemptedRef.current || userId || !authConfig) return;
     autoLoginAttemptedRef.current = true;
-
-    (async () => {
-      let restoreError: string | null = null;
-      try {
-        const id = await restoreSession(() => {
-          setRestoreWait(null);
-          return invoke<string>("restore_session");
-        }, setRestoreWait);
-        if (id !== null) {
-          await enterSession(id);
-          return;
-        }
-      } catch (e) {
-        restoreError = String(e);
-      }
-
-      try {
-        const creds = await invoke<LoginDetails | null>("load_credentials");
-        if (creds) {
-          // Only restore the saved homeserver if no compile-time default is
-          // configured — PAX_HOMESERVER is the source of truth when set.
-          if (!authConfig?.default_homeserver) {
-            setServerInput(creds.homeserver);
-          }
-          setRememberMe(creds.rememberMe);
-          if (creds.userId) {
-            prefillUsername(creds);
-            if (restoreError?.startsWith("PAX_CONVERSION_PENDING:")) {
-              setConversionOpen(true);
-            } else {
-              setError(creds.message ?? restoreError);
-            }
-          }
-        }
-      } catch (error) {
-        setSavedLoginUnreadable(true);
-        setError(String(error));
-      }
-    })().finally(() => {
-      setAutoLoggingIn(false);
-    });
-  }, [userId, authConfig, enterSession, prefillUsername]);
+    void restoreLogin(false);
+  }, [userId, authConfig, restoreLogin]);
 
   async function forgetUnreadableLogin() {
     if (authBusyRef.current) return;
@@ -692,14 +720,27 @@ function App() {
     );
   }
 
-  if (autoLoggingIn) {
+  if (autoLoggingIn || keychainMessage) {
     return (
       <>
         <div style={authStyles.container}>
           <div style={authStyles.logoWrap}>
-            <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
+            <img src="/logoWhiteAlt.png" alt="pax" style={authStyles.logoImg} />
           </div>
-          {restoreWait ? (
+          {keychainMessage ? (
+            <div style={{ ...authStyles.form, textAlign: "center" }}>
+              <p style={authStyles.usernameHint}>
+                {keychainMessage} Your saved login and encrypted messages use separate keys.
+                macOS may ask you to approve each one.
+              </p>
+              <button type="button" style={authStyles.button} onClick={() => void restoreLogin(true)}>
+                Unlock saved login
+              </button>
+              <button type="button" style={authStyles.tab} onClick={() => setKeychainMessage(null)}>
+                Back to sign in
+              </button>
+            </div>
+          ) : restoreWait ? (
             <div style={authStyles.form}>
               <p role="status" style={{ ...authStyles.usernameHint, textAlign: "center" }}>
                 Pax couldn’t verify your saved session with the homeserver.{" "}
@@ -721,7 +762,7 @@ function App() {
     <>
     <div style={authStyles.container}>
       <div style={authStyles.logoWrap}>
-        <img src="/logoIrisWhite.png" alt="Pax" style={authStyles.logoImg} />
+        <img src="/logoWhiteAlt.png" alt="pax" style={authStyles.logoImg} />
       </div>
 
       {methods && (
@@ -989,7 +1030,7 @@ function AuthedApp({
     return (
       <div style={loadingStyles.container}>
         <div style={loadingStyles.logoWrap}>
-          <img src="/logoIrisWhite.png" alt="Pax" style={loadingStyles.logoImg} />
+          <img src="/logoWhiteAlt.png" alt="pax" style={loadingStyles.logoImg} />
         </div>
         <p style={loadingStyles.signingIn}>Loading rooms...</p>
       </div>

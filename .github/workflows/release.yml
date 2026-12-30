@@ -114,15 +114,39 @@ jobs:
 
       - name: Build macOS app, DMG, and updater bundle
         env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           PAX_UPDATE_TARGET: darwin-${{ matrix.arch }}
         run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_CERTIFICATE$APPLE_CERTIFICATE_PASSWORD$APPLE_SIGNING_IDENTITY" ]]; then
+            echo "::warning::Ad hoc signing. macOS may require Keychain approval after updating Pax."
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+          elif [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" || -z "$APPLE_SIGNING_IDENTITY" || "$APPLE_SIGNING_IDENTITY" == "-" ]]; then
+            echo "::error::Set APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY together."
+            exit 1
+          fi
+          if [[ -z "$APPLE_ID$APPLE_PASSWORD$APPLE_TEAM_ID" ]]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          elif [[ -z "$APPLE_ID" || -z "$APPLE_PASSWORD" || -z "$APPLE_TEAM_ID" || -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            echo "::error::Notarization needs a signing identity and all three Apple account secrets."
+            exit 1
+          fi
           npx tauri build \
             --target ${{ matrix.arch }}-apple-darwin \
             --bundles app,dmg \
             --config src-tauri/tauri.release.conf.json \
             -- --locked
+          if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            codesign --verify --strict --deep -R='identifier "com.carter.pax" and anchor apple generic' \
+              "src-tauri/target/${{ matrix.arch }}-apple-darwin/release/bundle/macos/pax.app"
+          fi
 
       - name: Stage macOS release artifacts
         env:

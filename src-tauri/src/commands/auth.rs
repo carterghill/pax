@@ -603,11 +603,6 @@ pub fn save_credentials(app: tauri::AppHandle, homeserver: String) -> Result<(),
     write_credentials(&path, &creds)
 }
 
-#[tauri::command]
-pub fn load_credentials(app: tauri::AppHandle) -> Result<Option<LoginDetails>, String> {
-    Ok(read_credentials(&app)?.map(|creds| creds.login_details(true)))
-}
-
 pub(super) fn read_credentials(app: &tauri::AppHandle) -> Result<Option<SavedCredentials>, String> {
     read_credentials_at(&credentials_path(app)?)
 }
@@ -672,7 +667,7 @@ fn persist_refreshed_tokens_with(
                 let updated = SavedSession::from_client(&client)?;
                 // A request from a replaced client can still finish refreshing.
                 // Write only if the file still contains this client's previous token.
-                if let Some(mut creds) = credentials::read_locked(&path, load)? {
+                credentials::read_and_update_locked(&path, load, |creds| {
                     if creds.homeserver.trim_end_matches('/')
                         == client.homeserver().as_str().trim_end_matches('/')
                         && creds.session.as_ref().is_some_and(|saved| {
@@ -682,9 +677,10 @@ fn persist_refreshed_tokens_with(
                         })
                     {
                         creds.session = Some(updated.clone());
-                        credentials::write_locked(&path, &creds, load)?;
+                        return true;
                     }
-                }
+                    false
+                })?;
                 *previous = updated.access_token;
                 Ok(())
             }),
@@ -1635,28 +1631,106 @@ pub(super) async fn restore_tokens(client: &Client, saved: &SavedSession) -> Res
     browser::restore(client, saved, None).await
 }
 
+// Return only the sign-in hints from the first read. Retrying a denied read to
+// prefill the form used to open another Keychain dialog immediately.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RestoreError {
+    NoSavedLogin,
+    SignedOut {
+        details: Option<LoginDetails>,
+        message: String,
+    },
+    Unreadable {
+        message: String,
+    },
+    #[cfg(target_os = "macos")]
+    Keychain {
+        message: String,
+    },
+}
+
+impl RestoreError {
+    fn saved(message: String, creds: Option<&SavedCredentials>) -> Self {
+        #[cfg(target_os = "macos")]
+        if message.ends_with(crypto_store::macos::APPROVAL_REQUIRED) {
+            return Self::Keychain {
+                message: crypto_store::macos::approval_message(message),
+            };
+        }
+        match creds {
+            Some(creds) => Self::SignedOut {
+                details: Some(creds.login_details(true)),
+                message,
+            },
+            None => Self::Unreadable { message },
+        }
+    }
+}
+
+impl From<String> for RestoreError {
+    fn from(message: String) -> Self {
+        Self::SignedOut {
+            details: None,
+            message,
+        }
+    }
+}
+
 /// Resume a saved device session without a password request or an initial sync.
 #[tauri::command]
 pub async fn restore_session(
     state: State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
-) -> Result<String, String> {
+    allow_keychain_prompt: Option<bool>,
+) -> Result<String, RestoreError> {
     let _operation = state.encryption.operation.lock().await;
+    #[cfg(target_os = "macos")]
+    let _quiet =
+        (!allow_keychain_prompt.unwrap_or(false)).then(crypto_store::macos::QuietRestore::start);
+    #[cfg(not(target_os = "macos"))]
+    let _ = allow_keychain_prompt;
     // A fresh page can attach to a session already installed in this process,
     // including a sign-in whose credentials were never saved to disk.
     if *state.sync_running.lock().await {
         let client = super::get_client(&state).await?;
-        let user = client.user_id().ok_or("Missing account ID")?;
-        if super::account_conversion::read_journal(&app, client.homeserver().as_str(), user.as_str())?
-            .is_some_and(|journal| !journal.record.complete)
+        let user = client
+            .user_id()
+            .ok_or_else(|| "Missing account ID".to_owned())?;
+        if super::account_conversion::read_journal(
+            &app,
+            client.homeserver().as_str(),
+            user.as_str(),
+        )?
+        .is_some_and(|journal| !journal.record.complete)
         {
-            return Err(super::account_conversion::PENDING_MESSAGE.into());
+            return Err(RestoreError::SignedOut {
+                details: Some(LoginDetails {
+                    homeserver: client.homeserver().to_string(),
+                    user_id: Some(user.to_string()),
+                    remember_me: credentials_path(&app)?.exists(),
+                    message: None,
+                }),
+                message: super::account_conversion::PENDING_MESSAGE.into(),
+            });
         }
         return Ok(user.to_string());
     }
     #[cfg(target_os = "android")]
     let _cold_store = crate::call_notifications::android::COLD_STORE.lock().await;
-    let creds = read_credentials(&app)?.ok_or("No saved credentials")?;
+    let creds = read_credentials(&app)
+        .map_err(|message| RestoreError::saved(message, None))?
+        .ok_or(RestoreError::NoSavedLogin)?;
+    restore_saved_session(&state, &app, &creds)
+        .await
+        .map_err(|message| RestoreError::saved(message, Some(&creds)))
+}
+
+async fn restore_saved_session(
+    state: &AppState,
+    app: &tauri::AppHandle,
+    creds: &SavedCredentials,
+) -> Result<String, String> {
     if state
         .auth_config
         .default_homeserver
@@ -1668,7 +1742,7 @@ pub async fn restore_session(
         return Err("Saved session is for a different homeserver".into());
     }
     if let Some(ended) = creds.reauthentication.as_ref() {
-        if let Err(error) = discard_revoked_device(&app, &creds) {
+        if let Err(error) = discard_revoked_device(app, creds) {
             log::error!("Failed to discard invalidated Matrix device: {error}");
         }
         return Err(ended.reason.message().into());
@@ -1682,7 +1756,7 @@ pub async fn restore_session(
         .build()
         .await
         .map_err(|_| RESTORE_UNAVAILABLE)?;
-    persist_refreshed_tokens(&probe, credentials_path(&app)?, saved)?;
+    persist_refreshed_tokens(&probe, credentials_path(app)?, saved)?;
     browser::restore(&probe, saved, creds.browser.as_ref())
         .await
         .map_err(|_| "Could not read the saved Matrix session.")?;
@@ -1700,10 +1774,10 @@ pub async fn restore_session(
             creds.browser.clone(),
         );
         *state.reauthentication.lock().await = Some(ended.clone());
-        if let Err(error) = remember_session_end(&app, &ended, &session) {
+        if let Err(error) = remember_session_end(app, &ended, &session) {
             log::error!("Could not clear invalidated Matrix credentials: {error}");
         }
-        if let Err(error) = discard_revoked_device(&app, &ended) {
+        if let Err(error) = discard_revoked_device(app, &ended) {
             log::error!("Failed to discard invalidated Matrix device: {error}");
         }
         return Err(reason.message().into());
@@ -1711,13 +1785,13 @@ pub async fn restore_session(
     if creds.pax_enrollment_pending {
         return Err(PAX_SETUP_REQUIRED.into());
     }
-    if super::account_conversion::read_journal(&app, &creds.homeserver, &session.user_id)?
+    if super::account_conversion::read_journal(app, &creds.homeserver, &session.user_id)?
         .is_some_and(|journal| !journal.record.complete)
     {
         return Err(super::account_conversion::PENDING_MESSAGE.into());
     }
     let pinned = creds.account_mode == AccountMode::Pax
-        || pax_auth::read_enrollment(&app, &creds.homeserver, &session.user_id)?
+        || pax_auth::read_enrollment(app, &creds.homeserver, &session.user_id)?
             .is_some_and(|enrollment| enrollment.registered || enrollment.ready);
     let mode = if creds.browser.is_some() {
         if pinned { return Err("This account requires password sign-in.".into()); }
@@ -1733,12 +1807,12 @@ pub async fn restore_session(
         .await?
     };
 
-    if mode == AccountMode::Pax && !sqlite_path_for_restore(&app, &creds)?.exists() {
+    if mode == AccountMode::Pax && !sqlite_path_for_restore(app, creds)?.exists() {
         return Err(PAX_RECOVERY_REQUIRED.into());
     }
-    stop_previous_session(&state).await;
+    stop_previous_session(state).await;
     let client = restore_authenticated_client(
-        &app,
+        app,
         &creds.homeserver,
         &session,
         store_dir,
@@ -1759,16 +1833,16 @@ pub async fn restore_session(
             .is_some_and(|status| status.is_complete())
             && client.encryption().backups().are_enabled().await;
         if !recovery_ready
-            && !super::encryption::identity::refresh_known_change(&app, &client).await
+            && !super::encryption::identity::refresh_known_change(app, &client).await
         {
             return Err(PAX_RECOVERY_REQUIRED.into());
         }
     }
     if mode != creds.account_mode {
-        save_client_session(&app, &client, store_dir, mode)?;
+        save_client_session(app, &client, store_dir, mode)?;
     }
     install_session(
-        &state,
+        state,
         client,
         mode,
         store_dir.to_owned(),
@@ -1805,6 +1879,64 @@ mod encryption_tests {
 
     fn test_key(_: &Path, _: bool) -> Result<crypto_store::Key, String> {
         Ok(zeroize::Zeroizing::new([42; 32]))
+    }
+
+    #[test]
+    fn restore_failure_returns_only_login_hints_without_a_second_read() {
+        let creds: SavedCredentials = serde_json::from_value(json!({
+            "homeserver": "https://example.org",
+            "session": old_saved_session(),
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(RestoreError::saved("offline".into(), Some(&creds))).unwrap(),
+            json!({
+                "kind": "signedOut", "message": "offline",
+                "details": {
+                    "homeserver": "https://example.org", "userId": USER,
+                    "rememberMe": true, "message": null,
+                }
+            }),
+        );
+        assert!(matches!(
+            RestoreError::saved("invalid".into(), None),
+            RestoreError::Unreadable { .. }
+        ));
+        #[cfg(target_os = "macos")]
+        for saved in [None, Some(&creds)] {
+            let error = RestoreError::saved(crypto_store::macos::APPROVAL_REQUIRED.into(), saved);
+            assert!(matches!(error, RestoreError::Keychain { .. }));
+        }
+    }
+
+    #[test]
+    fn updating_an_encrypted_session_uses_one_keychain_read_and_a_fresh_nonce() {
+        let dir = pax_auth::tests::TestDir::new();
+        let path = dir.0.join(CREDENTIALS_FILENAME);
+        let creds = serde_json::from_value(json!({
+            "homeserver": "https://example.org",
+            "session": old_saved_session(),
+        }))
+        .unwrap();
+        credentials::write_locked(&path, &creds, test_key).unwrap();
+        let nonce = || {
+            let record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            record["nonce"].clone()
+        };
+        let original = nonce();
+        let existing_only = |path: &Path, create: bool| {
+            assert!(!create, "a refresh must not reopen the key for writing");
+            test_key(path, create)
+        };
+        credentials::read_and_update_locked(&path, existing_only, |saved| {
+            saved.session.as_mut().unwrap().access_token = "rotated".into();
+            true
+        })
+        .unwrap();
+        assert_ne!(nonce(), original);
+        let saved = credentials::read_locked(&path, test_key).unwrap().unwrap();
+        assert_eq!(saved.session.unwrap().access_token, "rotated");
     }
 
     #[test]
